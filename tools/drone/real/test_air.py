@@ -9,6 +9,7 @@ import numpy as np
 
 import air
 import air_report
+import passages
 import score
 
 
@@ -51,6 +52,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(lab[ids[1]], lab[ids[2]])
         self.assertAlmostEqual(air_report.upper(0, 100), 100 * (1 - 0.05**0.01), 5)
         self.assertIsNone(air_report.upper(0, 0))
+
+    def test_passage(self):
+        for length in (1, 8):
+            narrow = passages.room(80, length, False)
+            self.assertEqual(
+                (narrow["current"], narrow["simple"], narrow["three_15"]), (1, 0, 1)
+            )
+            self.assertEqual(passages.room(100, length, False)["simple"], 1)
+            self.assertEqual(passages.room(80, length, True)["four_45"], 0)
 
     def test_votes(self):
         trace = {"targets": set(), "all_votes": True}

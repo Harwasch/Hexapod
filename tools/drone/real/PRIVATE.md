@@ -9,7 +9,7 @@ tools/drone/real/film VIDEO --private DIR
 tools/drone/real/own --list --private DIR
 ```
 
-Both entry points run through `~/.cache/drone-scan/bin/compile` once. Allow for queue time separately. They compose the same trusted local tracker `e24edbfc2` and distances `b0046a143` as the [TUM gate](README.md) in scratch space. The input is passed to the queued job over stdin. The Swift process gets only scan keys, calibration, flight luma, clocks and the selected motion packets. The optional refined poses and held-out depth stay in the scorer.
+Both entry points run through `~/.cache/drone-scan/bin/compile` once. Allow for queue time separately. They compose the trusted local tracker (`f1ab79924` for own, `e24edbfc2` for film) and distances `b0046a143` in scratch space. The input is passed to the queued job over stdin. The Swift process gets only scan keys, calibration, flight luma, clocks and the selected motion packets. The optional refined poses and held-out depth stay in the scorer.
 
 - Only stdout is for sharing. It contains one JSON object with fixed measurement labels. Values are counts, percentages, centimetres, degrees, relative durations in seconds and distances in pixels. Empty samples give empty arrays or null. All quantile arrays are p50, p68, p95, p99 and maximum in that order. Count flags use 1 for yes. No input labels, image identifiers, locations or error messages are copied out. Keep the private directory local.
 - Exit 0 requires all eight app runs to pass. Exit 1 gives measured failures or an unqualified film. Exit 2 means the named stage failed, including invalid input, unavailable isolation, low disk or a timeout. Do not accept a partial or empty report.
@@ -148,3 +148,32 @@ All nine single-cell controls opened the planted cell in the scratch Survey buil
 In the invented app replay, retain one scaled pose in five. The prefix depth run with helpers had 26/49 phone violations at exposure. Ten locks had both references, including five violations. All five disappeared with the planted 52 cm reference jump removed. This removed all 216.886 cm of summed paired excess. The other 21 phone violations remain unmatched. The prefix scan had 77 phone conflicts and 64 with refinement. Subtracting these totals would confound reference changes with missing witnesses.
 
 The small arithmetic control includes a reference change perpendicular to the residual, a new violation and a missing pose. It removed 3 of 9 cm of paired excess. Separate cell controls preserve a repeated contradiction under an unchanged reference and leave a one-witness correction unresolved. These controls verify sensitivity to the specified patterns. They cannot estimate attribution accuracy on real objects.
+
+## Scan policies and living-room regression
+
+```sh
+tools/drone/real/own RECORDING --private ONE
+tools/drone/real/own RECORDING --private TWO --poses POSES
+tools/drone/real/own RECORDING --private THREE --tracker e24edbfc2
+```
+
+Use a new directory each time. The app default is `f1ab79924`. The optional `--tracker` takes an unambiguous, trusted local commit ID of 8–40 hex digits. It is checked before queueing and the full commit is checked again in the worker. A changed tracker interface or new rejection branch may need a new scratch adapter. An incompatible build fails closed. No commit or input name appears in the JSON.
+
+See `blocks.depth_scan.policies`, `blocks.pictures_scan.policies` and the corresponding `prefix` groups. Each rule has one common price on the unchanged phone map. `free` and `hull` are remaining cells. `lost` and `hull_lost` measure reductions from current. Both `original` and, if provided, `refined` report remaining conflicts, hull exposure, affected connected components of the solid reference and the closest qualifying conflict to the angular cut. Null gap means no other eligible wrong cell with an angle to compare. The JSON includes all [frozen alternatives](AIR.md) for audit, including failed ones. Only the original gate decides the exit status.
+
+For each mode see `offline_subset`. Use the same split, telemetry, pose reference and tracker commit for repeat comparisons. The denominator is all pictures correctly registered offline within 20 cm and 5°. `placed` counts usable tracker locks on that subset. `within` also requires exposure position inside the stated bound. `missed` counts the remainder without locks. The `miss` quantiles use those misses alone.
+
+- `features` counts detected corners. `matches` is the largest direct descriptor association count against any accepted scan view. `inliers` counts metric points of the fit returned by the tracking update before publication. Rejected hypotheses inside search are excluded. Early exits have zero returned inliers. If scan admission itself fails, inspect `checks` for `scan-refused`. No features are processed in that case.
+- `match_area_pct` and `inlier_area_pct` give the percentage of occupied tiles on an 8×6 grid of the current picture. The best direct associations and the returned fit can come from different views. A repeated point inside an occupied tile adds no area.
+- `nearest_cm` measures the distance from the reference camera centre to the nearest input scan centre. `view_deg` uses the full rotation difference to that same camera, including roll. `laplacian_variance` is a sharpness proxy sensitive to texture. `brightness` is mean decoded 8-bit luma.
+- `position_sources` counts locks by the returned fit. `phone_scan` includes direct metric fixes and full scan searches, `later_map` covers local and revisit fits from the growing map, `carried_flow` follows points from the previous image whose original provenance may be mixed, and `relative_only` uses temporary bearing motion. `unknown_source` is reserved for locks outside the observed fit path. The same flags are one-hot on locked rows of the local position table. The subset has its own `source` counts.
+
+### Generated regression
+
+```sh
+d="$HOME/.cache/drone-scan"
+export HEAVY_CPUS=4 HEAVY_MEM=7G OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+"$d/bin/compile" timeout -k 5 1120 "$d/real-env/bin/python" -IB tools/drone/real/room_check.py --tracker f1ab79924
+```
+
+The scene is procedural, with a wall and two nearer panels. A fixed seed generates irregular marks. The renderer starts at the decoded phone crop and supplies the same split, depth screening, 10 Hz feed, compression, motion helpers, tracker and isolated offline worker as `own`. Change `--marks` and `--contrast` for detector yield, `--spread` for concentration, `--roll` and `--yaw` in degrees for appearance changes, `--gap-cm` for depth travel, `--blur` for Gaussian sigma on the 640-wide input and `--light` for background luma. These parameters affect several measured quantities at once. Compare the printed quantiles after changing them. No room measurements, pictures, poses or descriptors are required.

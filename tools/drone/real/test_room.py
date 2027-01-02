@@ -1,6 +1,8 @@
 """Private output controls using invented numbers only."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,5 +84,55 @@ class Tests(unittest.TestCase):
         self.assertFalse(np.array_equal(a, room_check.wall(2, *params[1:])))
 
 
+def compiled():
+    """Only through the queue. Share one scratch build across invented tests."""
+    import air_plants
+    import compose
+    import private_reference
+    import synthetic
+
+    room_check.cv2.setNumThreads(1)
+    with tempfile.TemporaryDirectory(dir=private_reference.MOUNT) as tmp:
+        root = Path(tmp)
+        compose.CACHE = root / "build"
+        exe = compose.build(
+            private_gate.tracker_commit(private_gate.DEFAULT_TRACKER),
+            compose.resolve("b0046a143"),
+        )
+        air_plants.run(exe)
+        result = room_check.run(exe, root, {})
+        comparison = result["prefix"]["depth_helpers"]["offline_subset"]
+        assert comparison["correct"] > 0
+        assert comparison["missed"] + comparison["placed"] == comparison["correct"]
+        # Use an independent generated movie and a sparse model in the same
+        # orientation and scale as the private reader, with no input discovery.
+        synthetic.make(root / "take")
+        synthetic.perfect(root / "model")
+        model = root / "model" / "images.txt"
+        model.write_text(
+            "".join(s + "\n\n" for s in model.read_text().splitlines()[::10])
+        )
+        source = personal.Input(root / "take", root / "model")
+        report = private_gate.replay(source, exe, private_gate.workspace(root / "app"))
+        assert private_gate.numeric(report)
+        assert "PRIVATE_CANARY" not in json.dumps(report, allow_nan=False)
+        for split in ("prefix", "blocks"):
+            for mode in ("depth", "pictures"):
+                row = report[split][mode + "_helpers"]
+                assert sum(row["position_sources"].values()) == row["locks"]
+                print(split, mode, row["position_sources"], flush=True)
+                policies = report[split][mode + "_scan"]["policies"]
+                for rule in policies.values():
+                    for ref in ("original", "refined"):
+                        assert rule[ref]["wrong"] <= policies["current"][ref]["wrong"]
+                    assert rule["free"] + rule["lost"] == policies["current"]["free"]
+                    assert (
+                        rule["hull"] + rule["hull_lost"] == policies["current"]["hull"]
+                    )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--compiled"]:
+        compiled()
+    else:
+        unittest.main()

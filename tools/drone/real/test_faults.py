@@ -20,7 +20,7 @@ import private_gate
 import score
 
 
-def planted(kind, exe=None):
+def planted(kind, exe=None, counterfactual=None):
     # Test the same 16 cm cube at 104 cm with a fresh independent scene
     # for each intervention. The scan looks straight through its centre.
     rec = personal.Run.__new__(personal.Run)
@@ -101,6 +101,13 @@ def planted(kind, exe=None):
     trace = {"targets": audit.targets}
     if exe:
         out = score.run(exe, rec, True, mono, False, audit=trace)
+        if counterfactual is not None:
+            import air
+
+            details = air.evaluate(rec, mono, {cell}, trace, {"original": {code}})
+            counterfactual.update(
+                {name: row["original"]["wrong"] for name, row in details.items()}
+            )
         if cell not in set(map(tuple, out[2][:, :3])):
             raise AssertionError("planted cube was not freed")
     else:
