@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import detail_blocks
 import focus_region
 import live
 import mesh_lods
@@ -23,6 +24,7 @@ from contracts import StageContext
 from errors import QualityGateError
 from plan import plan_recipe, remote_only
 from recipe import load_recipe
+from scripts.make_blocks_room import build as build_room
 
 
 def glb(path: Path, triangles: int) -> None:
@@ -475,3 +477,52 @@ def test_a_switched_off_stage_needs_no_machine() -> None:
     off = {s.id: s for s in plan_recipe(recipe.with_params({"quick": {"enabled": False}})).stages}
     assert runners.for_stage(on) is remote
     assert runners.for_stage(off["quick"]) is runners.cpu
+
+
+def _blocks_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **params: Any) -> Any:
+    fake_openmvs(monkeypatch, faces=2_000_000)
+    ctx = context(tmp_path, **params)
+    (tmp_path / "work").mkdir()
+    outcome = mesh_lods.build(ctx)
+    out = ctx.output("real")
+    return out, json.loads((out / "real.json").read_text()), outcome.metrics, ctx
+
+
+def test_detail_blocks_stay_off_until_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(detail_blocks, "cut", lambda *_: pytest.fail("cut without being asked"))
+    out, document, metrics, _ = _blocks_build(tmp_path, monkeypatch)
+    assert "blocks" not in document and "blocks" not in metrics
+    assert not (out / "model.blocks").exists()
+
+
+def test_detail_blocks_are_one_file_named_in_the_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room, cut = build_room(density=1, step=0.2, page=512), detail_blocks.cut
+    monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
+    monkeypatch.setattr(
+        detail_blocks, "cut", lambda _, folder: cut(room, folder, detail_blocks.Settings(512))
+    )
+    out, document, metrics, _ = _blocks_build(tmp_path, monkeypatch, detail_blocks=True)
+    blocks = document["blocks"]
+    assert (out / blocks["file"]).read_bytes()[:4] == b"TVBK"
+    assert blocks["file"].endswith(".blocks")
+    assert blocks["bounds"] == document["lods"][1]["bounds"]
+    assert blocks["triangles"] == len(detail_blocks.read(room).faces)
+    assert blocks["count"] == metrics["blocks"] > 1
+    assert [level["lod"] for level in document["lods"]] == [0, 1]
+
+
+def test_blocks_that_cannot_be_cut_leave_the_finished_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(*_: Any) -> None:
+        raise RuntimeError("gltfpack failed")
+
+    monkeypatch.setattr(detail_blocks, "cut", fails)
+    out, document, _, ctx = _blocks_build(tmp_path, monkeypatch, detail_blocks=True)
+    assert "blocks" not in document and len(document["lods"]) == 2
+    assert not (out / "model.blocks").exists()
+    assert "no detail blocks" in ctx.log_path.read_text()

@@ -15,6 +15,9 @@ surface, refinement and texture, then publishes levels the web can draw at once:
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
 
+With `detail_blocks: true` (off in every recipe) the finest level is also cut into blocks a
+viewer loads bit by bit, one file named under `blocks` in `real.json`.
+
 Surfaces no photo saw are coloured from the surfaces around them (`paint_gaps`).
 
 GLBs are plain glTF 2.0 (gltfpack without `-c`/`-tc`: KHR_mesh_quantization only) with
@@ -28,6 +31,8 @@ import dataclasses
 import json
 import math
 import struct
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +40,8 @@ import numpy as np
 from PIL import Image
 
 import arkit_ingest
+import block_pack
+import detail_blocks
 import fill_depth
 import focus_region
 import lidar_surface
@@ -414,6 +421,11 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
             levels.append(_level(out, 1, work / "lod1.obj", fine_limit))
     focus_doc = None if focus is None else {"center": focus[0].tolist(), "radiusM": float(focus[1])}
     document = {"schema": SCHEMA, "frame": "capture", "focus": focus_doc, "lods": levels}
+    blocks = None
+    if focus is None and levels[-1]["lod"] == 1 and bool(ctx.param("detail_blocks", False)):
+        blocks = _blocks(ctx, out, levels[-1])
+    if blocks is not None:
+        document["blocks"] = blocks
     (out / DOCUMENT).write_text(json.dumps(document))
     if focus is None and ctx.recipe == "photo-mesh":
         try:
@@ -430,8 +442,34 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
             **({} if size is None else {"trueScale": json.dumps(size, sort_keys=True)}),
             **{f"lod{level['lod']}Triangles": int(level["triangles"]) for level in levels},
             **{f"lod{level['lod']}Bytes": int(level["bytes"]) for level in levels},
+            **({} if blocks is None else {"blocks": blocks["count"], "blocksS": blocks["seconds"]}),
         }
     )
+
+
+def _blocks(ctx: StageContext, out: Path, level: dict[str, Any]) -> dict[str, Any] | None:
+    """The finest level as detail blocks, one file. The levels are made and paid for, and show
+    the same model, so whatever goes wrong here leaves them as they are."""
+    started = time.monotonic()
+    target = out / "model.blocks"
+    try:
+        with tempfile.TemporaryDirectory(dir=ctx.work_dir) as folder:
+            tileset = detail_blocks.cut((out / level["file"]).read_bytes(), Path(folder))
+            count = block_pack.pack(Path(folder), target)
+    except Exception as error:
+        target.unlink(missing_ok=True)
+        ctx.log(f"no detail blocks: {error!r}"[:300])
+        return None
+    seconds = round(time.monotonic() - started, 1)
+    ctx.log(f"{count} detail blocks in {seconds} s\n{detail_blocks.summary(tileset)}")
+    return {
+        "file": target.name,
+        "triangles": tileset["asset"]["extras"]["sourceTriangles"],
+        "bounds": level["bounds"],
+        "bytes": target.stat().st_size,
+        "count": count,
+        "seconds": seconds,
+    }
 
 
 #: Up to this many photos the quick build paints at full resolution (1.1 s a photo); a

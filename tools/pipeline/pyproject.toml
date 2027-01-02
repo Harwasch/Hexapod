@@ -14,6 +14,8 @@ dependencies = [
   # import, so the choice is pinned now and tests/test_ffmpeg.py holds it to it.
   "imageio-ffmpeg>=0.5",
   "pillow>=10",
+  # detail_blocks.py finds the color nearest to a point of a simplified surface.
+  "scipy>=1.14",
 ]
 
 [dependency-groups]
@@ -137,7 +139,7 @@ module = [
 follow_imports = "silent"
 
 [[tool.mypy.overrides]]
-module = ["imageio_ffmpeg.*"]
+module = ["imageio_ffmpeg.*", "scipy.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
