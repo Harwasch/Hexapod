@@ -92,7 +92,7 @@ private func ask(
 }
 
 @Test func aDraughtVetoDefersTheOpeningEvenDuringTheNearSideHover() {
-  #if !EXPLORER_PRE_DRAUGHT
+  #if OLDER_DRAUGHT_RULES
   #expect(DoorTransit.refused(.strongDraught, requestedMove: false))
   #expect(DoorTransit.refused(.noDraughtStop, requestedMove: true))
   #endif

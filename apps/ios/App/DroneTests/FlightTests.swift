@@ -169,6 +169,7 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
   private(set) var moved = false
   private var output: AsyncStream<DroneEvent>.Continuation?
   private var flight = Telemetry.Flight.grounded
+  private var height = 0.0
   private var budget = ReturnBudget.seconds(0)
   private var clear = true
   private var holdLaunch = false
@@ -222,13 +223,17 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
   func emit(_ only: Telemetry.Flight? = nil) {
     guard linked else { return }
     let now = clock.now
-    let state = only ?? flight
+    var state = only ?? flight
     let up = state != .grounded
+    // It climbs as a drone does. A jump of a metre is a lost position to the guard.
+    let rises = up && height < 1
+    height = up ? min(1, height + 0.04) : 0
+    if rises && state == .flying { state = .takingOff }
     output?.yield(
       .telemetry(
         Telemetry(
-          receivedAt: now, flight: state, motorsOn: up, batteryPercent: charge, height: up ? 1 : 0,
-          velocity: .zero, attitude: .zero)))
+          receivedAt: now, flight: state, motorsOn: up, batteryPercent: charge, height: height,
+          velocity: World(0, rises ? 1 : 0, 0), attitude: .zero)))
     output?.yield(
       .video(VideoUnit(codec: .hevc, receivedAt: now, keyframe: true, annexB: Data([1]))))
   }
@@ -292,8 +297,15 @@ actor Aircraft: Drone, DroneTracking, FlightExplorer, DroneDecoder, OpeningRefus
   private var refused = false
   private var walled = false
   func wall() { walled = true }
-  func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) -> FlightOrder {
+  private var pondering: Duration?
+  /// The next wish takes this long, as planning a whole room does.
+  func ponder(_ time: Duration) { pondering = time }
+  func order(pose: PoseEstimate, telemetry: Telemetry, now: Double?) async -> FlightOrder {
     clock.call("order")
+    if now != nil, let time = pondering {
+      pondering = nil
+      try? await Task.sleep(for: time)
+    }
     let space = freeSpace()
     guard let now else {
       return FlightOrder(FlightWish(phase: .hover), space: space, home: budget)
@@ -982,7 +994,7 @@ func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
   let shown = try #require(await safety.previewMission(draft))
   #expect(await safety.confirmByPersonPress(shown, current: draft, using: controls) != nil)
   var reason = ""
-  for _ in 0..<400 where !["battery", "started"].contains(reason) {
+  for _ in 0..<400 where !["noWayHome", "started"].contains(reason) {
     try await Task.sleep(for: .milliseconds(40))
     let now = ProcessInfo.processInfo.systemUptime
     var report = sample(now)
@@ -997,5 +1009,23 @@ func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
       reason = "started"
     } catch DroneFailure.refused(let why) { reason = why }
   }
-  #expect(reason == (home == .noKnownWayHome ? "battery" : "started"))
+  #expect(reason == (home == .noKnownWayHome ? "noWayHome" : "started"))
+}
+
+/// Waiting for the plan starved the guard of positions, and it landed.
+@Test func theDroneHoldsItsPlaceWhileThePlanTakesLong() async throws {
+  let s = try await flying()
+  await s.aircraft.ponder(.milliseconds(300))
+  let before = await s.aircraft.wishes.count
+  for _ in 0..<100 {
+    try await s.step()
+    if await s.aircraft.wishes.count > before + 1 { break }
+    #expect(await s.screen.stage == .explore)
+  }
+  #expect(await s.aircraft.lands == 0)
+  try await s.pump(for: 1)
+  #expect(await s.screen.stage == .explore)
+  #expect(await s.aircraft.wishes.count > before + 10)
+  s.mission.stop()
+  try await s.land()
 }

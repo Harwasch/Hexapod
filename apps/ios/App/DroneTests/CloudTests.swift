@@ -1,4 +1,5 @@
 import DroneKit
+import DroneSimulated
 import Testing
 
 @testable import DroneSupport
@@ -84,3 +85,42 @@ import Testing
       })
   }
 #endif
+
+/// What the phone saw is grey until the drone has been there, and no grey is left between colours.
+@Test func aColourTakesThePlaceOfTheGreyAroundIt() {
+  var cloud = DroneCloud()
+  func look(_ time: Double, at x: Double, before: Bool) {
+    let frame = CameraFrame(
+      time: time, width: 8, height: 8, luma: Array(repeating: 128, count: 64), lens: testLens)
+    let view = DepthView(
+      time: time, width: 8, height: 8, metres: Array(repeating: 2, count: 64), lens: testLens,
+      camera: Pose(position: World(x, 0, 0), rotation: .init(0, 0, 0, 1)), relativeError: 0.01)
+    cloud.add(view, frame: frame, before: before)
+  }
+  look(1, at: 0, before: true)
+  let grey = cloud.points.count
+  #expect(grey > 0 && cloud.points.allSatisfy { $0.position.w == 2 })
+  // The wall it looks at faces the camera.
+  #expect(cloud.points.allSatisfy { $0.normal.z > 0.99 })
+  look(2, at: 0.03, before: false)
+  #expect(cloud.points.contains { $0.position.w == 0 })
+  #expect(!cloud.points.contains { $0.position.w > 1 })
+  look(3, at: 20, before: false)
+  #expect(cloud.points.allSatisfy { $0.position.w < 1 })
+}
+
+/// The home people see first: lived in, with air to start in and nothing in the door.
+@Test func theFurnishedHomeLeavesTheDroneItsWay() throws {
+  let bare = SimulatedWorld(home: 2)
+  var home = bare
+  home.furnish()
+  #expect(home.boxes.count > bare.boxes.count + 40)
+  let door = try #require(home.doorway)
+  for height in stride(from: 0.2, through: 1.4, by: 0.2) {
+    #expect(home.clearance(at: World(0, height, 0), halfExtents: World(0.12, 0.03, 0.12)) >= 0.05)
+  }
+  for step in stride(from: -0.8, through: 0.8, by: 0.2) {
+    let p = World(door.x, 1.23, door.z + step)
+    #expect(home.clearance(at: p, halfExtents: World(0.12, 0.03, 0.12)) > 0.5)
+  }
+}

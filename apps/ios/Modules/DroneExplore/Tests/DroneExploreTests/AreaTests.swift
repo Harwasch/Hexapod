@@ -228,7 +228,7 @@ private final class Visit {
       pose: pose, telemetry: state.telemetry, pictureAt: state.video?.time ?? -.infinity,
       space: explorer.freeSpace(), appAt: state.now, command: tick == 8 ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
-    explorer.observeGuard(decision.reason, at: state.now, windAllowance: core.windAllowance)
+    explorer.observeGuard(decision.reason, at: state.now, windAllowance: profile.wind)
     return decision
   }
 
@@ -285,7 +285,7 @@ private struct Outcome: Sendable {
   /// takeoff there can be no in-flight observation or crossing. Require that
   /// specific veto, never count silence or a failed launch as a room scan.
   var draughtVeto: Bool {
-    guard launch?.reason == .noDraughtStop else { return false }
+    guard launch?.reason == .blocked else { return false }
     #expect(launch?.action == FlightGuardCore.Action.none)
     #expect(farthest == .infinity && strayed == 0)
     #expect(outlines == 1 && question == nil)
@@ -375,7 +375,7 @@ private func doorwayReplay(_ home: Int, _ choice: MissionAnswer.Choice) throws {
 }
 
 @Test(arguments: [1, 5]) func aYesLetsTheDroneThroughTheDoorway(home: Int) async throws {
-  let flight = try await fly(home, says: .scan, seconds: 400, explorer: DroneExplorer())
+  let flight = try await fly(home, says: .scan, seconds: 400, explorer: DroneExplorer(tour: true, still: true))
   try doorwayReplay(home, .scan)
   if flight.draughtVeto { return }
   let q = try #require(flight.question)
@@ -386,7 +386,7 @@ private func doorwayReplay(_ home: Int, _ choice: MissionAnswer.Choice) throws {
 }
 
 @Test(arguments: [1, 5]) func aNoKeepsItInTheRoom(home: Int) async throws {
-  let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer())
+  let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer(tour: true, still: true))
   try doorwayReplay(home, .notNow)
   if flight.draughtVeto { return }
   #expect(flight.question != nil && flight.outlines == 1)

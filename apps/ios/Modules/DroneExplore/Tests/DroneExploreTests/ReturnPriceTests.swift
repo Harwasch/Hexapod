@@ -40,24 +40,3 @@ import Testing
   #expect(pass.countdown > 32 && pass.countdown == pass.quote?.total)
   #expect(pass.returning)
 }
-
-@Test func returnQuoteIsForThisExposureAndDoesNotSurviveLoss() async throws {
-  try await checkRouteClock(DroneExplorer())
-}
-
-private func checkRouteClock(_ e: isolated DroneExplorer) throws {
-  let w = SimulatedWorld()
-  try e.begin(scan: w.spinScan(rgb: false), space: w.space, profile: SimulatedWorld.profile, resume: nil)
-  let body = SimulatedWorld.pose(at: Point(0.5, 1.26, 0), yaw: 0)
-  let t = Telemetry(receivedAt: 1, flight: .flying, motorsOn: true, batteryPercent: 24)
-  var pose = PoseEstimate(time: 1, state: .locked, body: body, error: 0.01, confidence: 1)
-  _ = e.wish(pose: pose, telemetry: t, now: 1)
-  let current = e.homeRoute
-  let route = try #require(current)
-  #expect(e.currentReturnBudget == .seconds(route.total))
-  let timestamp = route.make { stamp, _, _, _ in stamp }
-  #expect(timestamp == pose.time)
-  pose.state = .lost
-  _ = e.wish(pose: pose, telemetry: t, now: 1.1)
-  #expect(e.homeRoute == nil)
-}

@@ -61,6 +61,7 @@ public struct FlightGuardCore: Sendable {
     "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
     "hold-time", "land-start", "land-speed", "land-stop", "place", "draught",
+    "airflow", "outline", "transition", "spin-match",
   ]
   /// Assumed until measured: the longest an aircraft takes to show that it
   /// follows a LAND (s), and the slowest it then comes down (m/s).

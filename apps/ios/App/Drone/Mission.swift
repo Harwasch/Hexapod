@@ -98,14 +98,9 @@ struct GuardStatus: Sendable, Equatable {
   /// The guard flies by a position it has accepted.
   var placed = false
 
-  /// Without clear ground below, Stop hovers, and so does a landing that finds no clear spot. Every
-  /// other landing sends LAND at once. The joined guard hovers in more cases: it should say itself
-  /// when it has sent LAND, and this goes.
+  /// A landing hovers until the guard sends LAND. From then on it comes down, whatever is below.
   static func descends(_ decision: FlightGuardCore.Decision) -> Bool {
-    guard decision.landing else { return false }
-    if [.land, .forceLand, .confirmLanding].contains(decision.action) { return true }
-    return decision.helpReason != .noSafeDiversion
-      && !(decision.reason == .stopped && decision.helpReason == .landingSiteUnverified)
+    decision.landing && decision.landSent
   }
 }
 
@@ -1158,11 +1153,15 @@ actor DroneMission {
       if talk?.guide.mission == mission { (areas, closedOff) = (found.areas, found.closed) }
     }
     let home = await explorer.returnBudget()
-    for request in advance(ended ?? display.flow.stage, home) { consult(request) }
+    for request in advance(ended ?? talking, home) { consult(request) }
     await present()
     await follow()
     await redirect()
   }
+
+  /// The stage as the questions see it. None comes up while the guard lands, but after one that ended
+  /// in flight they go on.
+  private var talking: DroneStage { display.flow.mayFlyOn ? .held : display.flow.stage }
 
   /// Not in `survey`: a guide holds doors, whose places may not live across an await.
   private func advance(_ stage: DroneStage, _ home: ReturnBudget) -> [MissionGuide.Request] {
@@ -1183,7 +1182,7 @@ actor DroneMission {
     guard let doors, let frame = doorFrame(observation) else { return }
     let views = await doors.look(frame)
     guard flying else { return }
-    talk?.see(views, display.flow.stage, now: clock())
+    talk?.see(views, talking, now: clock())
     await present()
   }
 

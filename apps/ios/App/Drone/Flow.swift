@@ -100,8 +100,8 @@ enum FlightHelp: String, Sendable {
     switch reason {
     case .noSafeDiversion: self = .spot
     case .reentryBlocked: self = .edge
-    // By name, because only the coming landing guard has this case.
-    default: self = "\(reason)" == "noWayHome" ? .wayBack : .below
+    case .noWayHome: self = .wayBack
+    default: self = .below
     }
   }
 }
@@ -140,6 +140,8 @@ struct DroneFlow: Sendable {
   private var lastPhase = FlightWish.Phase.hover
   /// The guard's own landing, when it was last reported. Nil for one a person asked for.
   private var landingSince: Double?
+  /// The guard's landing may still end in flight, so nobody should take it for the end of the flight.
+  var mayFlyOn: Bool { landingSince != nil && stage == .land }
   /// When it last flew somewhere or turned.
   private var moved: Double?
   private var tracking = PoseEstimate.State.searching

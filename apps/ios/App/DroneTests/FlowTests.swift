@@ -242,8 +242,8 @@ private struct NoUDP: Neo2UDP {
   real.proven = FlightGuardCore.requiredProof
   #expect(DroneEntry.missing(real).isEmpty)
   // A test the guard adds later needs nothing here.
-  let more = FlightGuardCore.requiredProof.union(["hold-time"])
-  #expect(DroneEntry.missing(real, of: more) == ["Hold time"])
+  let more = FlightGuardCore.requiredProof.union(["cold-start"])
+  #expect(DroneEntry.missing(real, of: more) == ["Cold start"])
   // The bench test alone is not enough: the numbers have to be in the profile too.
   real.lens.calibrated = false
   real.fullStick = nil
@@ -536,4 +536,49 @@ private func asked() throws -> (check: LandingCheck, question: LandingQuestion) 
   defaults.set(true, forKey: DroneEntry.key)
   action()?()
   #expect(opened == 1)
+}
+
+private func flyingFlow() -> DroneFlow {
+  var flow = placedFlow()
+  flow.receive(sample(1), now: 1)
+  #expect(flow.slide(1, now: 1) == true)
+  flow.receive(sample(1.1, .flying), now: 1.1)
+  flow.tracked(estimate(1.1), phase: .explore, now: 1.1)
+  #expect(flow.stage == .explore)
+  return flow
+}
+
+/// The guard lands for a lost picture, and flies on when the picture is back. The screen says both.
+@Test func aLandingThatEndsInFlightGoesBackToFlying() {
+  var flow = flyingFlow()
+  for (time, landing, stage) in [
+    (1.2, true, DroneStage.land), (1.6, false, .land), (2.4, false, .explore),
+  ] {
+    flow.receive(sample(time, .flying), now: time)
+    flow.tracked(estimate(time), phase: .explore, now: time)
+    flow.heed(landing: landing, help: nil, now: time)
+    #expect(flow.stage == stage && flow.mayFlyOn == (stage == .land))
+  }
+}
+
+@Test func aLandingAPersonAskedForIsNotTakenBack() {
+  var flow = flyingFlow()
+  flow.heed(landing: true, help: nil, now: 1.1)
+  flow.stop()
+  for time in [1.2, 2.4, 4.0] {
+    flow.receive(sample(time, .flying), now: time)
+    flow.heed(landing: time < 2, help: nil, now: time)
+    #expect(flow.stage.needsStop && flow.stage != .explore && !flow.mayFlyOn)
+  }
+}
+
+@Test func aShortStopForAPictureIsStillExploring() {
+  var flow = flyingFlow()
+  for step in 1...40 {
+    let time = 1.1 + 0.1 * Double(step)
+    flow.receive(sample(time, .flying), now: time)
+    flow.tracked(estimate(time), phase: .hover, now: time)
+    let stage = time < 4.15 ? DroneStage.explore : .lock
+    #expect(flow.stage == stage)
+  }
 }

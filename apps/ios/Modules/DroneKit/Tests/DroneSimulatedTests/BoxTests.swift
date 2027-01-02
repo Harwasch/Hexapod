@@ -3,6 +3,13 @@ import DroneSimulated
 import Foundation
 import Testing
 
+/// These rooms were measured out for a drone of 28 x 12 x 28 cm, larger than the made-up home's.
+private var boxProfile: DroneProfile {
+  var profile = SimulatedWorld.profile
+  profile.halfExtents = [0.14, 0.06, 0.14]
+  return profile
+}
+
 private typealias Point = SIMD3<Double>
 private let speeds = [0.0, 0.1, 0.3, 0.6]
 
@@ -43,7 +50,7 @@ private struct Flight {
   var radio: Point?
   var wish = FlightWish(phase: .hover)
 
-  init(profile: DroneProfile = SimulatedWorld.profile) throws {
+  init(profile: DroneProfile = boxProfile) throws {
     let controls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
     core = FlightGuardCore(profile: profile, controls: controls)
     let area = Area(AreaProposal(id: "test", name: "test", source: .drawn,
@@ -168,7 +175,7 @@ private func expectedHalf(_ speed: Double, age: Double = 0.073, u: Double = 0.24
 
 @Test func boxHardwareAndHighWindKeepJoinedProof() throws {
   for real in [true, false] {
-    var profile = SimulatedWorld.profile
+    var profile = boxProfile
     profile.simulated = !real
     profile.wind = real ? 0 : 0.46
     if real {
@@ -458,7 +465,7 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
 }
 
 @Test func boxRealProbeUsesUnchangedCap() throws {
-  var profile = SimulatedWorld.profile
+  var profile = boxProfile
   profile.simulated = false
   profile.proven = FlightGuardCore.requiredProof
   var f = try Flight(profile: profile)
