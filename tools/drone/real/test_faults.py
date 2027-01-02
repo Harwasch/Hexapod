@@ -75,6 +75,11 @@ def planted(kind, exe=None):
             actual[:, 76:] = 2.4
         if kind == "moved" and i < 3:
             actual[:] = 2.4
+        if kind == "box":
+            # Finite front face traverses a stationary camera's view.
+            actual[:] = 2.4
+            left = 8 if i < 3 else 54
+            actual[22:59, left : left + 36] = 1.04
         if kind == "corner":
             actual[:] = 1.09
             positions[i] += [0.047, 0.057, 0.0]
@@ -124,6 +129,11 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result["far_cause"][cause], 1)
                 if cause == "pair_depth":
                     self.assertEqual(result["stereo_baseline"]["15_25"], 1)
+
+    def test_box_enters_cell(self):
+        result = planted("box")
+        self.assertEqual(result["cause"]["moved"], 1)
+        self.assertEqual(result["quantiles"]["later_solid_exposures"][0], 3)
 
     def test_sparse_is_not_a_correction(self):
         self.assertEqual(planted("sparse")["insufficient_common"], 1)

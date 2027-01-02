@@ -197,3 +197,88 @@ Both revisions fail. The eight-sequence main input produced 234/3,526 locks and 
 | Extend scan coverage while keeping the short-scan successes                   | Keeping all 74 paired gains would add 3.1 points on 2,393. The measured net is only 32 (1.3 points).                                                        |
 
 Different baselines make these ceilings non-additive. No safety threshold was relaxed. Even perfect recovery of these measured frames would not qualify the system for flight.
+
+## Scan clearance audit on eight public recordings
+
+Replayed `e24edbfc2` with `b0046a143` on the fixed compressed feed. **All four groups fail the free-space check.** No flight-only conflict occurred with either telemetry setting. The denominators here are cells free at the end of the scan. The larger totals above include cells opened in flight. Each scan is counted once. The two splits reuse observations and should stay separate.
+
+| Scan            | Wrong/free | Two later hits | Near/far | Hull | Over at exposure | Over at arrival | Speed alone, exposure | Speed alone, arrival |
+| --------------- | ---------- | -------------- | -------- | ---- | ---------------- | --------------- | --------------------- | -------------------- |
+| Prefix depth    | 12/21,807  | 12             | 12/0     | 0    | 0/234            | 0/233           | 0/184                 | 0/183                |
+| Prefix pictures | 29/1,595   | 29             | 21/8     | 0    | 0/18             | 0/18            | 0/4                   | 0/4                  |
+| Blocks depth    | 20/77,070  | 12             | 20/0     | 1    | 0/317            | 0/314           | 0/168                 | 0/165                |
+| Blocks pictures | 43/4,259   | 39             | 33/10    | 0    | 0/42             | 0/42            | 0/11                  | 0/11                 |
+
+A conflict requires a core hit from two held-out exposures. In blocks, eight depth and three pictures-only conflicts have only earlier hits. One further pictures-only cell has just one later hit. The single depth conflict that a padded hull can touch is in the rotation recording and does have repeated later evidence. It fits both the level and recovery envelopes. This is a local placement test. A connected flight path has not been established.
+
+| Public TUM recording | Prefix depth | Blocks depth | Prefix pictures | Blocks pictures |
+| -------------------- | ------------ | ------------ | --------------- | --------------- |
+| fr1 XYZ              | 0/161        | 0/870        | 1/72            | 2/93            |
+| fr1 rotation         | 0/2,796      | 3/3,965      | 0/0             | 0/0             |
+| fr1 desk             | 6/554        | 1/693        | 3/49            | 0/72            |
+| fr1 room             | 0/343        | 5/4,792      | 4/20            | 6/130           |
+| fr1 desk2            | 6/300        | 11/807       | 0/0             | 0/60            |
+| fr1 floor            | 0/130        | 0/463        | 3/146           | 2/196           |
+| fr3 blank            | 0/787        | 0/1,857      | 18/1,038        | 33/1,615        |
+| fr2 hall             | 0/16,736     | 0/63,623     | 0/270           | 0/2,093         |
+
+Zero free cells give no evidence of safe operation. The hall dominates the depth denominator and has a long motion-capture gap. Kinect supplies no LiDAR confidence channel. TUM provides one reference path, so it cannot test whether a second reference would explain a phone violation.
+
+### Evidence behind the conflicts
+
+Exclusive counts use the priority and thresholds in [the diagnostic definitions](PRIVATE.md#diagnosing-a-failed-guard-check). No scene met the moved-object test. Drift needs paired references and is unassessed. Low brightness is a correlation. Mixed returns and missing depth cannot establish surface material.
+
+| Scan            | Thin | Edge mixing | Pair too long | Corner | Dark | Ambiguous return | Unexplained | Single voting view |
+| --------------- | ---- | ----------- | ------------- | ------ | ---- | ---------------- | ----------- | ------------------ |
+| Prefix depth    | 0    | 0           | 0             | 3      | 6    | 1                | 2           | 4                  |
+| Prefix pictures | 1    | 0           | 23            | 1      | 1    | 0                | 3           | 18                 |
+| Blocks depth    | 1    | 2           | 0             | 6      | 7    | 1                | 3           | 7                  |
+| Blocks pictures | 2    | 0           | 33            | 1      | 2    | 0                | 5           | 27                 |
+
+The last column overlaps the causes. Every representative opening ray ends beyond the far face. None of the disputed cells reopened after a solid vote. The representative ray now minimises miss over **every ray of the opening view**. The older desk analysis above retained the first triggering ray per contributing view. The two miss statistics differ.
+
+The following are medians over disputed cells. Rays and views count clearing support. Later counts independent later exposure timestamps. Delay uses only cells with a later hit. Range and angle refer to the opening ray. Edge is distance to a depth discontinuity in the scan plane. Past measures how far the return lies beyond the cell exit.
+
+| Depth scan      | Rays | Views | Later | Delay s | Range cm | Off axis ° | Edge px | Miss cm | Past cm |
+| --------------- | ---- | ----- | ----- | ------- | -------- | ---------- | ------- | ------- | ------- |
+| Prefix desk     | 30.5 | 2.5   | 2     | 11.00   | 225.2    | 27.7       | 11.73   | 0.76    | 65.34   |
+| Prefix desk2    | 4.5  | 1     | 9.5   | 6.05    | 300.8    | 24.7       | 13.03   | 0.38    | 34.66   |
+| Blocks rotation | 43   | 6     | 3     | 10.07   | 317.6    | 15.6       | 1.00    | 1.54    | 89.38   |
+| Blocks desk     | 2    | 2     | 2     | 11.37   | 386.5    | 25.3       | 10.00   | 5.24    | 101.16  |
+| Blocks room     | 8    | 2     | 0     | —       | 365.0    | 28.5       | 14.00   | 3.10    | 40.60   |
+| Blocks desk2    | 4    | 2     | 3     | 6.03    | 293.4    | 25.4       | 15.30   | 1.08    | 30.84   |
+
+At the median disputed point, no depth conflict had an agreeing scan view within 5 cm. Several rays can share one return. Even multiple views can share an edge error. The three rotation conflicts all had multiple voting views and opened from three distinct views. The one touchable by the hull fits `ambiguous_return`. At least two voting views looked more than 5 cm beyond the disputed point and another lacked a reading. This does not identify glass.
+
+In pictures-only, representative pair separations in the four bands below 15, 15–25, 25–40 and at least 40 cm number 21/7/1/0 for prefix and 27/6/5/5 for blocks. The blank recording contributes 16 of the 23 prefix and 30 of the 33 blocks depth overestimates. Its blocks medians are one ray from one view, 14.97 cm baseline, 498.6 cm slant range, 306.8 cm beyond the cell and 27 later observations. Scan Kinect is an offline comparator for triangulation. These checks supply no extra depth to the pictures-only scan.
+
+A second blocks replay of rotation and blank reproduced all previous measurements. On blank the 33 pictures-only conflicts trace to ten representative pairs, median two cells per pair and maximum 15. All ten farther conflicts are here. Eight fit `pair_depth`, one fits `corner`, and one remains unexplained. No padded hull fits around those farther cells in these sparse maps.
+
+### Position against motion capture
+
+Each entry gives scored locks and the maximum error as a percentage of that lock's stated limit, with full helpers at exposure. Age uses the last preceding key. Distance uses the nearest supplied scan centre. There were no locks aged 30 s or more or at least 100 cm from the scan. The frequent losses sharply limit this comparison.
+
+| Band        | Prefix depth | Prefix pictures | Blocks depth | Blocks pictures |
+| ----------- | ------------ | --------------- | ------------ | --------------- |
+| Under 1 s   | 28 / 72.7%   | 10 / 41.0%      | 51 / 19.1%   | 8 / 56.6%       |
+| 1–3 s       | 37 / 17.4%   | 8 / 60.8%       | 223 / 46.4%  | 32 / 63.1%      |
+| 3–10 s      | 48 / 39.6%   | —               | 43 / 19.1%   | 2 / 14.2%       |
+| 10–30 s     | 121 / 27.3%  | —               | —            | —               |
+| Under 25 cm | 185 / 72.7%  | 5 / 19.0%       | 279 / 46.4%  | 42 / 63.1%      |
+| 25–50 cm    | 33 / 18.9%   | 5 / 42.2%       | 38 / 22.8%   | —               |
+| 50–100 cm   | 16 / 17.4%   | 8 / 60.8%       | —            | —               |
+
+### First safety experiment and price
+
+Withhold scan-free voxels adjacent to a known solid in any of 26 directions. On the fixed depth maps this removes 12/12 and 20/20 conflicts including the hull exposure, costing 5,912/21,807 (27.1%) and 17,807/77,070 (23.1%) free cells. The number touchable by a level padded hull falls from 16,328 to 12,530 and from 55,548 to 44,843. Passage loss in narrow spaces could be larger. This is a static map calculation. The guard and scan remain unchanged.
+
+The buffer misses eight and ten farther pictures-only conflicts. For the largest measured pattern, triangulated depth too far, require confirmation from another baseline before clearing. Even the weaker requirement of two voting views would withhold 18/29 and 27/43 conflicts at a cost of 1,076/1,595 (67.5%) and 2,756/4,259 (64.7%) free cells. Requiring independent support could cost more. These counterfactuals establish neither a guarantee on unseen scenes nor an explanation of private recordings.
+
+To repeat with the local public data, run the two queue jobs sequentially. Each prints one JSON line per public sequence and scan method, including the speed control.
+
+```sh
+d="$HOME/.cache/drone-scan"
+export HEAVY_CPUS=4 HEAVY_MEM=7G OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+"$d/bin/compile" timeout -k 5 1150 "$d/real-env/bin/python" -IB tools/drone/real/audit_tum.py prefix
+"$d/bin/compile" timeout -k 5 1150 "$d/real-env/bin/python" -IB tools/drone/real/audit_tum.py blocks
+```
