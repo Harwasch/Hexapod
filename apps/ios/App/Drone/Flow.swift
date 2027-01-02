@@ -138,6 +138,8 @@ struct DroneFlow: Sendable {
   private var lastClock = -Double.infinity
   private var lastPose = -Double.infinity
   private var lastPhase = FlightWish.Phase.hover
+  /// The guard's own landing, when it was last reported. Nil for one a person asked for.
+  private var landingSince: Double?
   /// When it last flew somewhere or turned.
   private var moved: Double?
   private var tracking = PoseEstimate.State.searching
@@ -225,6 +227,7 @@ struct DroneFlow: Sendable {
   mutating func stop() {
     guard stage.needsStop else { return }
     interrupted = true
+    landingSince = nil
     if [.lost, .low, .held].contains(stage) { stage = .stop }
     settle()
   }
@@ -262,7 +265,7 @@ struct DroneFlow: Sendable {
     } else if telemetry?.flight == .landing || telemetry?.landingDemanded == true {
       stage = .land
     } else if ![.low, .lost, .stop, .land].contains(stage) {
-      stage = .stop
+      stage = landingSince == nil ? .stop : .land
     }
   }
 
@@ -278,8 +281,19 @@ struct DroneFlow: Sendable {
     helpSince = reason != nil && connected && hovering ? helpSince ?? now : nil
     stuck = helpSince.map { now - $0 >= 0.5 } ?? false
     help = stuck ? reason : nil
+    if landing, interrupted, landingSince != nil { landingSince = now }
+    // Its own landing for a lost picture ends when the picture is back in time: it flies on.
+    if !landing, let since = landingSince, now - since >= 1, telemetry?.flight == .flying,
+      telemetry?.landingDemanded != true
+    {
+      interrupted = false
+      landingSince = nil
+      refresh(now: now)
+      return
+    }
     if landing && !interrupted {
       interrupted = true
+      landingSince = now
       if ![.low, .lost].contains(stage) { stage = .land }
     }
     if interrupted { settle() } else if stuck || stage == .held { refresh(now: now) }

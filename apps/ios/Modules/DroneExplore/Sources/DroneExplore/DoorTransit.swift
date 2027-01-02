@@ -21,7 +21,13 @@ struct DoorTransit {
   private let overlap: TrackerOverlap?
   private var sampling = false
   private var sample = 0
-  init(_ door: Passage, at now: Double, overlap: TrackerOverlap? = nil) {
+  /// How long it listens to the air before it goes through.
+  private let patience: Double
+  init(
+    _ door: Passage, at now: Double, overlap: TrackerOverlap? = nil,
+    patience: Double = AirSurvey.duration
+  ) {
+    self.patience = patience
     self.overlap = overlap
     self.door = door
     deadline = now + 16
@@ -154,7 +160,7 @@ struct DoorTransit {
       }
       stage = .measuring
       sampleStart = now
-      deadline = now + AirSurvey.duration + 1
+      deadline = now + patience + 1
       return hold
     }
     guard abs(angle) <= 0.06, lateral.length <= 0.05 else {
@@ -168,7 +174,7 @@ struct DoorTransit {
       }
       seconds += min(0.2, now - previous)
       let elapsed = now - sampleStart
-      guard elapsed >= AirSurvey.duration || (measured && elapsed >= 16) else { return hold }
+      guard elapsed >= patience || (measured && elapsed >= 16) else { return hold }
       guard
         provedSpeed(map: map, pose: pose, telemetry: t, profile: profile, now: now, backing: false)
           > 0

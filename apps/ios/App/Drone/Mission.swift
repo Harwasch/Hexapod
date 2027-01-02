@@ -289,6 +289,38 @@ final class MissionSnapshot: Sendable {
   init(_ display: MissionDisplay) { self.display = display }
 }
 
+/// The first of two answers; the later one is dropped.
+private final class FirstAnswer: Sendable {
+  private enum State { case empty, waiting(CheckedContinuation<FlightOrder?, Never>), given(FlightOrder?), done }
+  private let state = Mutex(State.empty)
+  func give(_ order: FlightOrder?) {
+    let waiter: CheckedContinuation<FlightOrder?, Never>? = state.withLock {
+      switch $0 {
+      case .empty: $0 = .given(order)
+      case .waiting(let waiter):
+        $0 = .done
+        return waiter
+      case .given, .done: break
+      }
+      return nil
+    }
+    waiter?.resume(returning: order)
+  }
+  func answer() async -> FlightOrder? {
+    await withCheckedContinuation { waiter in
+      let given: FlightOrder?? = state.withLock {
+        if case .given(let order) = $0 {
+          $0 = .done
+          return .some(order)
+        }
+        $0 = .waiting(waiter)
+        return nil
+      }
+      if let given { waiter.resume(returning: given) }
+    }
+  }
+}
+
 /// One actor per battery. Incoming telemetry bypasses decoding, tracking and networking.
 /// Stop has its own path directly to the guard, including while the launch ACK is suspended.
 actor DroneMission {
@@ -539,7 +571,8 @@ actor DroneMission {
     let old = latest
     for _ in 0..<20 where latest === old { try? await Task.sleep(for: .milliseconds(50)) }
     guard let latest, DroneFlow.fresh(latest.frame.time, at: clock()) else { return }
-    await steer(latest, plan(latest, asked: nil))
+    guard let order = await plan(latest, asked: nil) else { return }
+    await steer(latest, order)
   }
 
   /// Read at the moment of the slide, not when the screen was last drawn.
@@ -943,6 +976,11 @@ actor DroneMission {
     }
   }
 
+  /// The explorer hasn't answered yet.
+  private var thinking = false
+  /// The last order, without its movement.
+  private var held: FlightOrder?
+
   private func drain() async {
     defer { busy = false }
     while let arrival = newest, prepared {
@@ -960,7 +998,7 @@ actor DroneMission {
       let observation = await track(frame, arrival)
       guard prepared, DroneFlow.fresh(frame.time, at: clock()) else { continue }
       if let depth = observation.depth {
-        await explorer.observe(depth)
+        if !thinking { await explorer.observe(depth) }
         display.depth = depth
       }
       await guide(observation)
@@ -978,19 +1016,46 @@ actor DroneMission {
     return Observation(frame, mark, arrival, pose, await tracking.takeDepth())
   }
 
-  private func plan(_ observation: Observation, asked: Double?) async -> FlightOrder {
-    await explorer.order(
-      pose: observation.pose, telemetry: observation.telemetry, now: asked)
+  /// Nil when it takes longer than a picture may wait. Planning a whole room can take seconds, and the
+  /// guard would take the missing pictures for a lost position. The answer then comes too late to be
+  /// flown: it began where the drone no longer is.
+  private func plan(_ observation: Observation, asked: Double?) async -> FlightOrder? {
+    thinking = true
+    let box = FirstAnswer()
+    Task {
+      let order = await explorer.order(
+        pose: observation.pose, telemetry: observation.telemetry, now: asked)
+      thinking = false
+      box.give(order)
+    }
+    let patience = Task {
+      try await Task.sleep(for: .milliseconds(200))
+      box.give(nil)
+    }
+    defer { patience.cancel() }
+    return await box.answer()
+  }
+
+  /// Keep the place by every new picture while the explorer is still planning.
+  private func wait(_ observation: Observation) async {
+    guard let held, DroneFlow.fresh(observation.frame.time, at: clock()) else { return }
+    latest = observation
+    record(observation, phase: .hover, now: clock())
+    await steer(observation, held)
+    sendPreview(observation, now: clock())
+    publish()
   }
 
   /// The same calls in the same order as the simulated flights in tools/drone/e2e.
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
+    if thinking { return await wait(observation) }
     // A paused explorer isn't asked, so it doesn't take the wait for a place it can't reach.
     let asking = !cancelled.withLock({ $0 }) && !display.flow.paused
       && observation.pose.state == .locked && observation.telemetry.flight == .flying
     let asked = asking ? clock() : nil
-    let order = await plan(observation, asked: asked)
+    guard let order = await plan(observation, asked: asked) else { return await wait(observation) }
+    held = order.holding
     let now = clock()
     guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)

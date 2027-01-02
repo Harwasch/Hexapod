@@ -637,6 +637,14 @@
           ).font(.counter(.body))
         }
         slider
+      case .swap where console.rehearses:
+        // Nothing was recorded, so there is no battery to change and no file to copy.
+        Button {
+          impact(.light)
+          console.flyAgain()
+        } label: {
+          Text("Fly again").panelAction()
+        }.accessibilityIdentifier("drone.again")
       case .swap where console.display.flow.recovered:
         // Nothing of that flight is left on this phone to match files with. A new one starts at
         // the camera, with its place.

@@ -78,6 +78,9 @@ public struct SimulatedWorld: Sendable {
   }()
   public let home: Int
   public let seed: UInt64
+  /// Quiet walls and soft light, for people to look at. The speckled ones are for finding a place in
+  /// pictures.
+  public var calm = false
   public internal(set) var slope = 0.0
   public internal(set) var wind = SIMD3<Double>.zero
   var draught: (start: Double, velocity: V)?
@@ -178,6 +181,83 @@ public struct SimulatedWorld: Sendable {
     space = ScanSpace(
       outline: [.init(-w, far), .init(w, far), .init(w, d), .init(-w, d)],
       floor: 0, ceiling: h, throughDoorways: split)
+  }
+
+  /// Home 2 as a place somebody lives in, for people to watch. Nothing stands in the middle, where
+  /// the drone starts.
+  public mutating func furnish() {
+    guard home == 2, let far = boxes.first?.low.z else { return }
+    let w = space.outline[2].x
+    let d = space.outline[2].y
+    var rng = Noise(state: seed &+ 77)
+    var more: [SimBox] = []
+    func add(_ a: V, _ b: V, _ f: SimBox.Finish, _ color: Int) { more.append(SimBox(a, b, f, color)) }
+    func plant(_ x: Double, _ z: Double, _ height: Double) {
+      add(V(x - 0.16, 0, z - 0.16), V(x + 0.16, 0.34, z + 0.16), .enamel, 0xd9cdb8)
+      add(V(x - 0.015, 0.34, z - 0.015), V(x + 0.015, height - 0.2, z + 0.015), .oak, 0x6b4a31)
+      for i in 0..<16 {
+        let a = Double(i) * 2.4
+        let r = 0.06 + 0.15 * abs(rng.sample())
+        let y = 0.55 + (height - 0.6) * (Double(i) + 0.5) / 16
+        let c = V(x + r * cos(a), y, z + r * sin(a))
+        add(
+          c - V(0.09, 0.025, 0.07), c + V(0.09, 0.025, 0.07), .turf,
+          [0x5f8a4e, 0x7ba35c, 0x47703f][i % 3])
+      }
+    }
+    func cushion(_ x: Double, _ y: Double, _ z: Double, _ color: Int) {
+      add(V(x, y, z), V(x + 0.42, y + 0.34, z + 0.12), .textile, color)
+    }
+    // The living room: a rug with a border, a low table, cushions on the sofa, chairs at the table.
+    add(V(-2.55, 0, 0.45), V(0.55, 0.006, d - 0.98), .textile, 0xb4553a)
+    add(V(-2.47, 0, 0.53), V(0.47, 0.009, d - 1.06), .textile, 0xe8dcc6)
+    add(V(-1.95, 0.36, 0.72), V(-0.95, 0.41, 1.22), .oak, 0xa26a3f)
+    for x in [-1.9, -1.04] {
+      for z in [0.76, 1.14] { add(V(x, 0, z), V(x + 0.04, 0.36, z + 0.04), .brass, 0x453e35) }
+    }
+    add(V(-1.6, 0.41, 0.86), V(-1.3, 0.44, 1.06), .enamel, 0x2f5d62)
+    add(V(-1.2, 0.41, 0.9), V(-1.11, 0.52, 0.99), .enamel, 0xf2e6d0)
+    cushion(-2.85, 0.48, d - 0.46, 0xd98a3d)
+    cushion(-2.4, 0.48, d - 0.46, 0xe8dcc6)
+    cushion(0.1, 0.48, d - 0.46, 0xc4603c)
+    let a = w - 1.12
+    let b = d - 1.84
+    for z in [b + 0.18, b + 0.86] {
+      add(V(a - 0.34, 0.43, z), V(a + 0.08, 0.47, z + 0.42), .oak, 0xc08a55)
+      add(V(a - 0.34, 0.47, z), V(a - 0.30, 0.86, z + 0.42), .oak, 0xc08a55)
+      for x in [a - 0.33, a + 0.04] {
+        for u in [z + 0.01, z + 0.38] { add(V(x, 0, u), V(x + 0.03, 0.43, u + 0.03), .oak, 0x8a5c36) }
+      }
+    }
+    add(V(a + 0.42, 0.81, b + 0.5), V(a + 0.7, 0.87, b + 0.78), .enamel, 0xe3ceac)
+    for i in 0..<4 {
+      let x = a + 0.48 + Double(i % 2) * 0.1
+      let z = b + 0.55 + Double(i / 2) * 0.1
+      add(V(x, 0.87, z), V(x + 0.08, 0.93, z + 0.08), .enamel, [0xd9542f, 0xe7a233, 0x8aa84b, 0xc63f2e][i])
+    }
+    plant(w - 0.35, -d + 0.4, 1.45)
+    plant(-w + 0.38, -d + 0.38, 1.05)
+    // The bedroom behind the door: a bed on the right, a rug, a plant and books on the sideboard.
+    let back = -d - 0.12
+    let middle = (far + 0.55 + back) / 2
+    add(V(w - 2.05, 0.12, middle - 0.72), V(w - 0.04, 0.4, middle + 0.72), .oak, 0x9a6a41)
+    add(V(w - 2.02, 0.4, middle - 0.68), V(w - 0.1, 0.56, middle + 0.68), .textile, 0xf0e7d8)
+    add(V(w - 2.04, 0.44, middle - 0.71), V(w - 0.95, 0.59, middle + 0.71), .textile, 0x3f6b6a)
+    add(V(w - 0.08, 0.12, middle - 0.76), V(w, 1.05, middle + 0.76), .oak, 0x9a6a41)
+    for z in [middle - 0.6, middle + 0.06] {
+      add(V(w - 0.52, 0.56, z), V(w - 0.12, 0.7, z + 0.54), .textile, 0xfaf4e8)
+    }
+    add(V(-1.0, 0, middle - 0.75), V(w - 1.7, 0.008, middle + 0.75), .textile, 0xd9b98a)
+    for i in 0..<9 {
+      let x = -w + 0.35 + Double(i) * 0.07
+      add(
+        V(x, 0.85, far + 0.1), V(x + 0.06, 1.1 + 0.05 * rng.sample(), far + 0.32), .enamel,
+        [0xc4603c, 0xe3ceac, 0x2f5d62, 0xcba16c][i % 4])
+    }
+    add(V(-0.7, 0.85, far + 0.14), V(-0.42, 1.18, far + 0.4), .enamel, 0xe8dcc6)
+    add(V(0.5, 1.2, far), V(1.5, 1.95, far + 0.04), .enamel, 0x343136)
+    add(V(0.55, 1.25, far + 0.04), V(1.45, 1.9, far + 0.05), .art, 0xc4603c)
+    boxes += more
   }
 
   public mutating func closeDoor() {

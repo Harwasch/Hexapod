@@ -29,7 +29,7 @@ private func grain(_ u: Double, _ v: Double, _ seed: UInt64) -> Double {
 }
 
 extension SimBox {
-  fileprivate func colour(_ p: V, axis: Int, seed: UInt64) -> V {
+  fileprivate func colour(_ p: V, axis: Int, seed: UInt64, calm: Bool = false) -> V {
     let u = axis == 0 ? p.z : p.x
     let v = axis == 1 ? p.z : p.y
     let coarse = grain(u * 4, v * 4, seed)
@@ -38,6 +38,8 @@ extension SimBox {
     var k = 1.0
     switch finish {
     case .wire, .blank: return c
+    case .plaster where calm: k += coarse * 0.02 + fine * 0.025
+    case .textile where calm: k += coarse * 0.05 + fine * 0.12
     case .plaster:
       // Mottled limewash with flecks and alternating hand-printed motifs.
       k += coarse * 0.17 + fine * 0.23 + grain(u * 8, v * 8, seed) * 0.26
@@ -73,6 +75,47 @@ extension SimBox {
     k *= (axis == 0 ? 0.77 : axis == 1 ? 0.98 : 0.89) + daylight
     if axis != 1 { k *= min(1, 0.67 + max(0, p.y) * 1.25) }
     return c * k
+  }
+}
+
+/// Soft shadow under furniture and in corners, and the glow of the lamp.
+private struct SoftLight {
+  private let low, high: V
+  private let stands: [SimBox]
+  private let lamp: V?
+  init(_ world: SimulatedWorld) {
+    let a = world.space.outline[0]
+    let b = world.space.outline[2]
+    low = V(a.x, world.space.floor, world.doorway?.z ?? a.y)
+    high = V(b.x, world.space.ceiling, b.y)
+    stands = world.boxes.dropFirst().filter {
+      $0.low.y < 0.05 && $0.high.y < 1.3 && $0.high.y > 0.05 && $0.finish != .plaster
+        && ($0.high.x - $0.low.x) * ($0.high.z - $0.low.z) > 0.04
+    }
+    lamp = world.boxes.first { $0.finish == .light }.map { ($0.low + $0.high) / 2 }
+  }
+  func light(_ c: V, at p: V, axis: Int, on box: SimBox) -> V {
+    if box.finish == .light { return V(255, 226, 168) }
+    var k = 1.0
+    for i in 0..<3 where i != axis {
+      let gap = min(abs(p[i] - low[i]), abs(p[i] - high[i]))
+      k -= 0.16 * exp(-gap / 0.22)
+    }
+    if axis == 1, p.y < 0.05 {
+      var near = Double.infinity
+      for other in stands where other != box {
+        let x = max(0, other.low.x - p.x, p.x - other.high.x)
+        let z = max(0, other.low.z - p.z, p.z - other.high.z)
+        near = min(near, x * x + z * z)
+      }
+      k -= 0.34 * exp(-near.squareRoot() / 0.16)
+    }
+    var out = c * k
+    if let lamp {
+      let d = p - lamp
+      out *= V(1, 1, 1) + V(0.30, 0.21, 0.08) * (1 / (1 + 1.4 * (d * d).sum()))
+    }
+    return out
   }
 }
 
@@ -218,17 +261,20 @@ extension SimulatedWorld {
         }
       }
       if shade {
+        let soft = calm ? SoftLight(self) : nil
         for y in 0..<h {
           let base = start + dy * Double(y)
           for x in 0..<w {
             let j = y * w + x
             let f = faces[j]
             let p = cam.origin + (base + dx * Double(x)) * Double(z[j])
-            var c =
-              f < 0
-              ? V(163, 209, 236)
-              : boxes[f / 3].colour(p, axis: f % 3, seed: seed).clamped(
-                lowerBound: .zero, upperBound: V(repeating: 255))
+            var c = V(163, 209, 236)
+            if f >= 0 {
+              let box = boxes[f / 3]
+              c = box.colour(p, axis: f % 3, seed: seed, calm: calm)
+              if let soft { c = soft.light(c, at: p, axis: f % 3, on: box) }
+              c = c.clamped(lowerBound: .zero, upperBound: V(repeating: 255))
+            }
             if f == -2 {
               let noise = grain(p.x * 2 + p.z * 2, p.y * 3, seed)
               c = V(75, 108, 81) * (1 + noise * 0.48)

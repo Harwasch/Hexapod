@@ -83,6 +83,8 @@ actor SimulatedFlight: Drone, DroneDecoder, DroneTracking {
       camera: moment.camera, width: 160, height: 90, time: moment.time)
     view.relativeError = 0.01
     view.positionBound = 0.03
+    // The place is known without looking for anything to recognise.
+    view.texture = 1
     depth = view
     return PoseEstimate(
       time: moment.time, state: .locked, body: moment.body, camera: moment.camera,
@@ -98,6 +100,12 @@ actor SimulatedFlight: Drone, DroneDecoder, DroneTracking {
 /// The made-up place, with the quick look around by phone that comes before every flight.
 struct SimulatedPlace: Sendable {
   let world: SimulatedWorld
+  /// The same home as the person sees it.
+  var seen: SimulatedWorld {
+    var world = world
+    world.calm = true
+    return world
+  }
   let room: SpinRoom
   /// As if the person had put it down: on the floor the look around found.
   let launch: Pose
@@ -132,12 +140,42 @@ struct SimulatedPlace: Sendable {
       FlightGuard.app(drone: $0, controls: $1)
     }
   ) -> DroneMission {
-    let flight = SimulatedFlight(world)
-    let explorer = DroneExplorer(tour: true)
+    let flight = SimulatedFlight(seen)
+    let explorer = DroneExplorer(tour: true, still: true)
     return DroneMission(
       aircraft: flight, tracking: flight, explorer: explorer, decoder: flight, preview: preview,
       flow: flow, ceiling: room.flightCeiling, map: { await explorer.missionMap() },
       doors: SpinDoors(room, registrationError: 0), guardFactory: guardFactory)
+  }
+}
+
+/// Everything a simulated flight needs before its screen opens.
+struct Rehearsal: Sendable {
+  let place: SimulatedPlace
+  /// What the look around by phone already shows.
+  let cloud: DroneCloud
+
+  init(home: Int) throws {
+    var world = SimulatedWorld(home: home)
+    world.furnish()
+    place = try SimulatedPlace(world)
+    var cloud = DroneCloud()
+    let seen = place.seen
+    for frame in place.room.frames {
+      let view = frame.depth
+      let picture = seen.render(
+        camera: view.camera, lens: view.lens, width: frame.picture.width,
+        height: frame.picture.height, time: view.time)
+      cloud.add(view, frame: picture.picture, before: true)
+    }
+    self.cloud = cloud
+  }
+  /// The phone was just here: found, connected, and waiting for a drone.
+  var flow: DroneFlow {
+    var flow = DroneFlow()
+    flow.start()
+    flow.mapped()
+    return flow
   }
 }
 

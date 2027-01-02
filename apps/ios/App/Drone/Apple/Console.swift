@@ -89,12 +89,15 @@
     private var mission: DroneMission?
     private var simulatedAircraft = false
     private var services: DroneServices?
+    /// Set for a flight with a made-up drone in a made-up home.
+    private let rehearsal: Rehearsal?
+    var rehearses: Bool { rehearsal != nil }
     private let hold = LandingHold(PhoneBackground())
     private var away = false
     private var observation: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var samples = [FlightSample]()
-    private var cloud = DroneCloud()
+    private var cloud = LiveCloud(DroneCloud())
     private var generation = UUID()
     var stage: DroneStage { display.flow.stage }
     var simulated: Bool { services == nil || simulatedAircraft }
@@ -112,6 +115,7 @@
     #if DEBUG
       private var demo = DroneWalkthrough()
       init(arguments: [String]) {
+        rehearsal = nil
         demo.miss = arguments.contains("--drone-miss")
         demo.lose = arguments.contains("--drone-lose")
         demo.door = arguments.contains("--drone-door")
@@ -122,7 +126,34 @@
     /// A flight nobody saw end comes first. It goes straight to finding and landing that drone.
     init(services: DroneServices, journal: FlightJournal = .device) {
       self.services = services
+      rehearsal = nil
       if let flight = journal.pending() { display.flow = .unresolved(leg: flight.leg) }
+    }
+
+    /// Nothing to spin and nothing to pair: it opens with the drone on the floor of its home. From
+    /// there on it is the same mission, guard and screen as for a real one.
+    init(_ rehearsal: Rehearsal) {
+      self.rehearsal = rehearsal
+      services = .rehearsing(rehearsal)
+      begin(rehearsal)
+    }
+
+    private func begin(_ rehearsal: Rehearsal) {
+      display = MissionDisplay(flow: rehearsal.flow)
+      room = rehearsal.place.room
+      cloud = LiveCloud(rehearsal.cloud)
+      points = rehearsal.cloud.points
+      revision += 1
+      lastDepth = nil
+      samples = []
+      receipt = nil
+      error = false
+    }
+
+    func flyAgain() {
+      guard let rehearsal, let services, stage == .swap || stage == .missing else { return }
+      begin(rehearsal)
+      connect(services)
     }
 
     func run() async {
@@ -132,7 +163,7 @@
           revision += 1
         }
       #endif
-      if stage == .unresolved, mission == nil, let services { connect(services) }
+      if stage == .unresolved || rehearses, mission == nil, let services { connect(services) }
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(50))
         tick += 0.05
@@ -396,7 +427,7 @@
               return cloud
             }.value
             try Task.checkCancellation()
-            cloud = initial
+            cloud = LiveCloud(initial)
             points = initial.points
             revision += 1
             room = plan
@@ -496,6 +527,11 @@
         for await snapshot in next.displays {
           let value = snapshot.display
           guard !Task.isCancelled, generation == id else { break }
+          // A made-up drone already stands where the person would have put it.
+          if let place = rehearsal?.place, value.flow.stage == .place {
+            await settle(next, place)
+            continue
+          }
           display = value
           if value.flow.stage.needsStop {
             busy = false
@@ -505,21 +541,26 @@
             depth.time > (lastDepth ?? -.infinity)
           {
             lastDepth = depth.time
-            let current = cloud
-            let updated = await Task.detached {
-              var copy = current
-              copy.add(depth, frame: frame)
-              return copy
-            }.value
+            let updated = await cloud.add(depth, frame: frame)
             guard generation == id else { break }
-            cloud = updated
-            points = updated.points
+            points = updated
             revision += 1
           }
         }
       }
     }
     private var lastDepth: Double?
+    private var settled: UUID?
+
+    private func settle(_ mission: DroneMission, _ place: SimulatedPlace) async {
+      guard settled != generation else { return }
+      settled = generation
+      do {
+        let scan = try await Task.detached { try place.room.scan(launch: place.launch) }.value
+        try await mission.place(
+          scan: scan, space: place.room.space, plan: FlightPlan(.room(place.room)))
+      } catch { self.error = true }
+    }
 
     func swap() {
       #if DEBUG

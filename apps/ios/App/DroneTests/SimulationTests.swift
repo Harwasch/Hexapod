@@ -13,15 +13,15 @@ import Testing
   let seconds = Double(env["SIM_SECONDS"] ?? "") ?? 12
   let homes = (env["SIM_HOMES"] ?? "0").split(separator: ",").compactMap { Int($0) }
   for home in homes {
-    let place = try SimulatedPlace(SimulatedWorld(home: home))
+    let prepared = Date()
+    let ready = try Rehearsal(home: home)
+    let place = ready.place
     func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+    note("prepared in \(Date().timeIntervalSince(prepared)) s, \(ready.cloud.points.count) points")
     note("room \(place.room.floor) \(place.room.ceiling) \(place.room.limits) \(place.launch)")
     let scan = try place.room.scan(launch: place.launch)
-    var flow = DroneFlow()
-    flow.start()
-    flow.mapped()
     let watched = Mutex<FlightGuard?>(nil)
-    let mission = place.mission(flow: flow) { drone, controls in
+    let mission = place.mission(flow: ready.flow) { drone, controls in
       let made = FlightGuard.app(drone: drone, controls: controls)
       watched.withLock { $0 = made }
       return made
@@ -36,7 +36,13 @@ import Testing
     let start = ProcessInfo.processInfo.systemUptime
     let clock = { ProcessInfo.processInfo.systemUptime - start }
     var last = MissionDisplay(flow: DroneFlow())
-    var cloud = DroneCloud()
+    var cloud = ready.cloud
+    func draw(_ name: String) throws {
+      guard let out = env["SIM_OUT"] else { return }
+      let data = cloud.points.withUnsafeBytes { Data($0) }
+      try data.write(to: URL(fileURLWithPath: out + "/cloud-\(home)-\(name).bin"))
+    }
+    try draw("start")
     await mission.connect()
     let limit = Task {
       try await Task.sleep(for: .seconds(seconds + 100))
@@ -59,6 +65,7 @@ import Testing
       let reason = "\(String(describing: await safety.decision?.reason))"
       if Int(clock()) / 10 != Int(lastNote) / 10 {
         lastNote = clock()
+        if Int(lastNote) / 10 == 3 { try draw("early") }
         note("\(Int(clock())) \(reason) \(now.progress.coverage) \(cloud.points.count) \(moved) \(at ?? .zero)")
       }
       if now.flow.stage.rawValue == "Landing", lastReason != "Landing" {
@@ -95,6 +102,7 @@ import Testing
       if clock() > seconds + 90 { break }
     }
     mission.stop()
+    try draw("end")
     let text =
       "home \(home) coverage \(last.progress.coverage) points \(cloud.points.count) moved \(moved) "
       + "battery \(last.flow.telemetry?.batteryPercent ?? -1) landed \(landed)\n"

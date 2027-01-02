@@ -27,7 +27,7 @@
       private static let shader = """
         #include <metal_stdlib>
         using namespace metal;
-        struct Point { float4 position, color; };
+        struct Point { float4 position, color, normal; };
         struct Pixel { float4 pos [[position]]; float size [[point_size]]; float4 tint; };
         vertex Pixel project(device const Point* points [[buffer(0)]], constant float4* u [[buffer(1)]],
           uint i [[vertex_id]]) {
@@ -39,7 +39,9 @@
           bool perspective = flags.y > 0;
           float k = perspective ? view.z/max(.15f,-d) : view.z;
           float2 xy = float2(x*k+flags.z, y*k-view.w)*2/view.xy;
-          if ((!perspective && raw.w<0) || (perspective && d>-.15)) xy.x = 5;
+          float3 n = points[i].normal.xyz;
+          bool away = dot(n,n) < .25f || (n.z*rot.x+n.x*rot.y)*rot.z+n.y*rot.w < -.05f;
+          if ((!perspective && (raw.w<0 || away)) || (perspective && d>-.15)) xy.x = 5;
           bool pending = raw.w>flags.x, edge = pending && raw.w<flags.x+.032;
           float4 sample = points[i].color;
           float grey = 30.f/255.f + dot(sample.rgb,float3(.13));

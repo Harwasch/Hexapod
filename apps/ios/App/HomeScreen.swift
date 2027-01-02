@@ -846,6 +846,7 @@ private struct ReconstructionStatus: View {
   @State private var diagnostics = false
   @State private var storage = ""
   @State private var showStorage = false
+  @State private var flying = false
 
   init(registry: PieceRegistry, connect: (() -> Void)? = nil,
     scanFromStorage: ((ScanTarget?) -> Void)? = nil, showAccount: Bool = false) {
@@ -923,6 +924,11 @@ private struct ReconstructionStatus: View {
       NavigationLink { GlobeScreen(registry: registry) } label: {
         row("Globe", "globe", HexStyle.ink)
       }.accessibilityIdentifier("settings.globe")
+      divider
+      Button { flying = true } label: {
+        row("Fly the drone", "paperplane", HexStyle.ink, value: "Simulated")
+      }.accessibilityIdentifier("settings.fly")
+        .fullScreenCover(isPresented: $flying) { RehearsalScreen() }
       divider
       toggle("Auto-join places", "mappin", HexStyle.mute, $join)
         .accessibilityIdentifier("settings.join")

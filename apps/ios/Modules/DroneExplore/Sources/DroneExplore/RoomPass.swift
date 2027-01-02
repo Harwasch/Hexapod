@@ -15,6 +15,8 @@ struct RoomPass {
   private var pending: [RoomView]
   private var completed = [RoomView]()
   private var pass = 1
+  /// Another room waits: leave once every wall has been seen, without the finer passes.
+  var goesOn = false
   private let finishing: Bool
   private var pictures: RoomFinish?
   private var close: RoomFinish?
@@ -542,6 +544,10 @@ struct RoomPass {
         }
         if close == nil {
           print("ROOM_END", now, pass, completed.count)
+          if goesOn {
+            reason = "next room"
+            return nil
+          }
           if finishing {
             let witnesses = pictures?.witnesses ?? 0
             if surface.advance(witnesses: witnesses) {

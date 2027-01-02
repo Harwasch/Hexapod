@@ -5,22 +5,36 @@ import Foundation
 struct DronePoint: Sendable {
   var position: SIMD4<Float>
   let color: SIMD4<Float>
+  /// The way the surface faces, or zero where that isn't known. Seen from outside the room, those, ceilings
+  /// and the nearest walls are left out, so the inside stays in view.
+  let normal: SIMD4<Float>
 
-  init(_ p: World, _ rgb: World, fraction: Double = 0, sparkle: Double = 1) {
+  init(
+    _ p: World, _ rgb: World, fraction: Double = 0, sparkle: Double = 1, normal: World = .zero
+  ) {
+    self.normal = SIMD4(Float(normal.x), Float(normal.y), Float(normal.z), 0)
     position = SIMD4(Float(p.x), Float(p.y), Float(p.z), Float(fraction))
     color = SIMD4(Float(rgb.x), Float(rgb.y), Float(rgb.z), Float(sparkle))
   }
 }
 
-/// Fixed spatial budget. A newer depth replaces the same cell without duplicating it.
+/// Fixed spatial budget. A newer depth replaces the same cell without duplicating it. What the phone
+/// saw before the flight is grey until the drone has been there.
 struct DroneCloud: Sendable {
   private var index = [SIMD3<Int>: Int]()
   private(set) var points = [DronePoint]()
   private var last = -Double.infinity
+  /// What the phone saw, by cells of 8 cm.
+  private var earlier = [SIMD3<Int>: [Int]]()
+  /// A cell and the six it touches, so no grey is left between colours.
+  private static let around = [
+    SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(-1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, -1, 0),
+    SIMD3(0, 0, 1), SIMD3(0, 0, -1),
+  ]
   let limit: Int
-  init(limit: Int = 200_000) { self.limit = limit }
+  init(limit: Int = 800_000) { self.limit = limit }
 
-  mutating func add(_ view: DepthView, frame: CameraFrame) {
+  mutating func add(_ view: DepthView, frame: CameraFrame, before: Bool = false) {
     guard view.usable, view.time > last, view.time == frame.time, frame.usable,
       view.lens == frame.lens
     else { return }
@@ -28,7 +42,7 @@ struct DroneCloud: Sendable {
     let step = max(1, view.metres.count / 20_000)
     for i in stride(from: 0, to: view.metres.count, by: step) {
       guard let point = view.sample(i) else { continue }
-      let key = SIMD3<Int>((point * 50).rounded(.toNearestOrEven))
+      let key = SIMD3<Int>((point * 40).rounded(.toNearestOrEven))
       let x = (2 * (i % view.width) + 1) * frame.width / (2 * view.width)
       let y = (2 * (i / view.width) + 1) * frame.height / (2 * view.height)
       let pixel = y * frame.width + x
@@ -39,14 +53,65 @@ struct DroneCloud: Sendable {
       } else {
         color = World(repeating: Double(frame.luma[pixel]))
       }
-      let sample = DronePoint(point, color / 255)
+      var normal = Self.normal(view, i, point)
+      if normal == .zero, let j = index[key] {
+        let known = points[j].normal
+        normal = World(Double(known.x), Double(known.y), Double(known.z))
+      }
+      let sample = DronePoint(point, color / 255, fraction: before ? 2 : 0, normal: normal)
+      let cell = SIMD3<Int>((point * 12.5).rounded(.down))
+      if !before, !earlier.isEmpty {
+        for side in Self.around {
+          guard let old = earlier.removeValue(forKey: cell &+ side) else { continue }
+          for j in old where points[j].position.w > 1 { points[j].position.w = -1 }
+        }
+      }
       if let j = index[key] {
         points[j] = sample
       } else if points.count < limit {
         index[key] = points.count
+        if before { earlier[cell, default: []].append(points.count) }
         points.append(sample)
       }
     }
+  }
+}
+
+/// Keeps the growing cloud in one place, so a picture costs its own points and not a copy of all.
+actor LiveCloud {
+  private var cloud: DroneCloud
+  init(_ cloud: DroneCloud) { self.cloud = cloud }
+  func add(_ view: DepthView, frame: CameraFrame) -> [DronePoint] {
+    cloud.add(view, frame: frame)
+    return cloud.points
+  }
+}
+
+extension DroneCloud {
+  /// From the neighbours in the same picture, towards the camera. Across an edge in depth they belong
+  /// to different things, and then it is unknown.
+  private static func normal(_ view: DepthView, _ i: Int, _ point: World) -> World {
+    let x = i % view.width, y = i / view.width
+    let toCamera = view.camera.position - point
+    func length(_ w: World) -> Double { (w * w).sum().squareRoot() }
+    let reach = 0.1 * length(toCamera)
+    // Either neighbour will do where the other one lies across an edge.
+    func step(_ dx: Int, _ dy: Int) -> World? {
+      for sign in [1, -1] {
+        let a = x + sign * dx, b = y + sign * dy
+        guard a >= 0, a < view.width, b >= 0, b < view.height,
+          let p = view.sample(b * view.width + a)
+        else { continue }
+        let d = (p - point) * Double(sign)
+        if length(d) < reach { return d }
+      }
+      return nil
+    }
+    guard let u = step(1, 0), let v = step(0, 1) else { return .zero }
+    let n = World(v.y * u.z - v.z * u.y, v.z * u.x - v.x * u.z, v.x * u.y - v.y * u.x)
+    guard length(n) > 1e-9 else { return .zero }
+    let unit = n / length(n)
+    return (unit * toCamera).sum() < 0 ? -1 * unit : unit
   }
 }
 

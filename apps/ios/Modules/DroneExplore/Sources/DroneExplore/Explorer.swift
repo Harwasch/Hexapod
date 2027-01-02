@@ -123,11 +123,21 @@ public actor DroneExplorer: DroneExploring {
   private var steeringGoal: Point?
 
   /// `tour` scans a room as a whole instead of view by view. Only a simulated drone gets it.
-  public init(trackerAware: Bool = true, tour: Bool = false) {
+  /// `still` shortens the wait at a door, for made-up homes that have no draught at all.
+  public init(trackerAware: Bool = true, tour: Bool = false, still: Bool = false) {
     self.trackerAware = trackerAware
+    self.still = still
     tourMode = tour ? "4" : ProcessInfo.processInfo.environment["DRONE_ROOM_TOUR"]
   }
   private let tourMode: String?
+  private let still: Bool
+  /// The mission grew while the first room was being scanned.
+  private var nextRoom = false
+  /// The middle of the next room and the proved way back from there, once it is on its way.
+  private var hop: (centre: Point, back: [Point], room: RoomFlight)?
+  private var hopUntil = -Double.infinity
+  /// Set while the tour runs in a room behind a door.
+  private var base: (centre: Point, back: [Point])?
 
   public func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double)
     async throws
@@ -148,6 +158,13 @@ public actor DroneExplorer: DroneExploring {
       && plan?.mission.detail == mission.detail && plan?.ceiling == next.ceiling
       && plan?.mission.heightLimit == mission.heightLimit
       && plan?.mission.order == mission.order
+    // A person said yes to the next room. That doesn't change the plan for this one.
+    let grows =
+      plan.map {
+        mission.scan.count > $0.mission.scan.count && mission.scan.starts(with: $0.mission.scan)
+          && $0.mission.detail == mission.detail && $0.ceiling == next.ceiling
+          && $0.mission.heightLimit == mission.heightLimit
+      } == true
     if var active = pass, !active.returning, !keep {
       active.replace(
         with: mission, ceiling: min(next.ceiling, survey?.volume.space.ceiling ?? next.ceiling))
@@ -160,6 +177,10 @@ public actor DroneExplorer: DroneExploring {
     survey?.volume.limit = next.ceiling
     survey?.recount()
     if keep { return }
+    if room != nil, grows, !returning {
+      nextRoom = true
+      return
+    }
     if room != nil {
       mandatoryReturn = true
       room?.revised?.interrupt(.changed, now: lastTime)
@@ -181,6 +202,9 @@ public actor DroneExplorer: DroneExploring {
 
   public func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) throws {
     room = nil
+    nextRoom = false
+    hop = nil
+    base = nil
     survey = nil
     guard space.valid, scan.launch.sane, space.allows(scan.launch.position.flat, margin: 0.25),
       scan.launch.position.y >= space.floor, scan.launch.position.y + 1.5 < space.ceiling,
@@ -496,6 +520,11 @@ public actor DroneExplorer: DroneExploring {
   }
 
   private func deferStation(_ view: Viewpoint, reason: String, now: Double) {
+    if hop != nil, now < hopUntil {
+      // The line to the next room is proved. Settle and try it again.
+      blockedLeg = nil
+      return
+    }
     deferredStations.append((view.position, path.first, now + 20))
     searchReason = reason
     target = nil
@@ -565,11 +594,15 @@ public actor DroneExplorer: DroneExploring {
       reason == .explorer && (0..<profile.wind).contains(windAllowance) ? time : -.infinity
   }
 
+  /// On the proved line to the next room and back in a made-up home: there is no draught to listen
+  /// for at the door, and the guard still checks every step.
+  private var straightOn: Bool { still && profile?.simulated == true && (hop != nil || base != nil) }
+
   private func doorway(
     _ request: FlightWish, pose: PoseEstimate, telemetry: Telemetry,
     now: Double, profile: DroneProfile, map: Volume
   ) -> FlightWish? {
-    guard let p = pose.body?.position, pose.source == .camera, pose.camera != nil,
+    guard !straightOn, let p = pose.body?.position, pose.source == .camera, pose.camera != nil,
       !positioning, !padPass.active, !inspectingPad,
       request.phase == .explore || request.phase == .goHome
     else { return nil }
@@ -585,7 +618,8 @@ public actor DroneExplorer: DroneExploring {
       else {
         return skip(opening, at: now, goingHome: goingHome)
       }
-      transit = DoorTransit(opening, at: now)
+      transit = DoorTransit(
+        opening, at: now, patience: still && profile.simulated ? 3 : AirSurvey.duration)
       guidance.passage = nil
       drift = DriftControl()
     }
@@ -699,9 +733,9 @@ public actor DroneExplorer: DroneExploring {
       wish = crossing
       if wish.phase == .land || wish.phase == .hover { return wish }
     }
-    let touring = room != nil && !returning
+    let touring = (room != nil && !returning) || straightOn
     let stage: (pass: CameraPass, pitch: Double)?
-    if touring, let room, let pitch = wish.gimbalPitch {
+    if room != nil, !returning, let room, let pitch = wish.gimbalPitch {
       stage = (.room(room.serial), pitch)
     } else {
       stage = cameraPass(at: body.position, wish: wish, profile: profile)
@@ -751,7 +785,7 @@ public actor DroneExplorer: DroneExploring {
         wish = alternative
       }
       if let transit { wish = transit.constrain(wish) }
-      if drift.expired && touring {
+      if drift.expired && touring && !returning && room != nil {
         room?.skip("settle timeout", now: now)
       } else if drift.expired && transit != nil {
         transit?.refuse(at: now)
@@ -823,6 +857,90 @@ public actor DroneExplorer: DroneExploring {
     let path: [Point]
     let back: [Point]
     let slow: Bool
+  }
+
+  /// The most open place behind the door that was asked about, and the way there and back.
+  private func nextStart(from p: Point, map: Volume, box: Point, yaw: Double)
+    -> (hop: (centre: Point, back: [Point], room: RoomFlight), path: [Point])?
+  {
+    guard let room, let mission = plan?.mission else { return nil }
+    let first = room.planner
+    let rooms = Array(mission.scan.dropFirst())
+    let routes = Routes(map: map, box: box, from: p, home: home)
+    let corners = [Point(0.8, 0, 0.8), Point(-0.8, 0, 0.8), Point(0.8, 0, -0.8), Point(-0.8, 0, -0.8)]
+    var best: (score: Double, centre: Point, path: [Point])?
+    for node in routes.nodes {
+      let q = routes.point(node)
+      guard abs(q.y - home.y) < 0.17, !first.mission.scan.contains(where: { $0.includes(q) }),
+        rooms.contains(where: { $0.includes(q) })
+      else { continue }
+      let open = corners.reduce(0.0) { sum, d in
+        sum + (map.clear(q, q + d, box) ? 1 : map.clear(q, q + d * 0.5, box) ? 0.4 : 0)
+      }
+      let score = open + (map.fits(q, box + 0.2) ? 0.5 : 0)
+      guard score > (best?.score ?? 0.9) else { continue }
+      let way = routes.path(to: q)
+      if !way.isEmpty { best = (score, q, way) }
+    }
+    if let found = best, let way = centred(found.path, from: p, map: map, box: box) {
+      best?.path = way
+    }
+    guard let best else { return nil }
+    let planner = RoomTour(first, next: rooms, centre: best.centre)
+    var flight = RoomFlight(planner: planner, sketch: room.sketch, map: map)
+    flight.revised = RoomPass(home: best.centre)
+    flight.revised?.goesOn = true
+    let out = Array(best.path.dropLast().reversed())
+    let direct = out.last.map { map.clear($0, home, box) } ?? true
+    let back = out + (direct ? [home] : [p, home])
+    return ((best.centre, back, flight), best.path)
+  }
+
+  /// Through the middle of the door, not along the lattice. The leg that leaves the first room is
+  /// moved sideways to where it has the most air on both sides, and starts where the drone is well
+  /// inside both areas it may fly in, so that it never hangs between the two.
+  private func centred(_ path: [Point], from p: Point, map: Volume, box: Point) -> [Point]? {
+    guard let mission = plan?.mission, let first = room?.planner.mission.scan.first,
+      let i = path.indices.first(where: {
+        first.includes($0 == 0 ? p : path[$0 - 1]) && !first.includes(path[$0])
+      })
+    else { return nil }
+    let a = i == 0 ? p : path[i - 1]
+    let b = path[i]
+    let along = abs(b.x - a.x) > abs(b.z - a.z) ? 0 : 2
+    var ahead = Point.zero
+    ahead[along] = b[along] > a[along] ? 1 : -1
+    let side = along == 0 ? Point(0, 0, 1) : Point(1, 0, 0)
+    // Both ways of counting the same air: in the map, and in what the person allowed.
+    let areas = mission.mayFly.map {
+      Mission(scan: [$0], mayFly: [$0], heightLimit: mission.heightLimit)
+    }
+    func inside(_ q: Point) -> Double {
+      let air = areas.compactMap { area in
+        (0...12).last { area.allows(q, halfExtents: box + Point(0.04, 0, 0.04) * Double($0)) }
+      }.sorted()
+      guard air.count > 1, let most = air.last else { return -1 }
+      return 0.08 * Double(air[air.count - 2]) + 0.04 * Double(most)
+    }
+    var best: (score: Double, way: [Point])?
+    for step in 0...16 {
+      let shift = Double((step + 1) / 2) * (step % 2 == 0 ? 0.08 : -0.08)
+      let r = b + side * shift
+      guard i + 1 == path.count || map.clear(r, path[i + 1], box),
+        let margin = [0.0, 0.08, 0.16, 0.24, 0.32, 0.4, 0.48].last(where: {
+          map.clear(a + side * shift, r, box + side * $0)
+        })
+      else { continue }
+      for back in 0...14 {
+        let q = a + side * shift - ahead * (0.08 * Double(back))
+        let score = margin + inside(q)
+        guard score > (best?.score ?? -2), map.clear(p, q, box), map.clear(q, r, box) else {
+          continue
+        }
+        best = (score, [q, r] + Array(path[(i + 1)...]))
+      }
+    }
+    return best?.way
   }
 
   /// A failed search must leave the active return leg intact.
@@ -1025,7 +1143,7 @@ public actor DroneExplorer: DroneExploring {
     let map = survey.volume
     // Keep tracing through the return. A later noWayHome can be a
     // different cell, even after a valid quote at the last survey wish.
-    room?.quote.sample(map: map, p: p, home: home, box: box, now: now)
+    room?.quote.sample(map: map, p: p, home: base?.centre ?? home, box: box, now: now)
     if started == nil {
       started = now
       sinceProgress = now
@@ -1078,25 +1196,49 @@ public actor DroneExplorer: DroneExploring {
         reacquireUntil = 0
       }
     }
+    if hop != nil, now < hopUntil { sinceProgress = now }
+    if let hop, room == nil, !returning, transit == nil, (p - hop.centre).length < 0.15 {
+      room = hop.room
+      base = (hop.centre, hop.back)
+      self.hop = nil
+    }
     if room != nil && !returning {
       sinceProgress = now
       target = nil
       path = []
       air.stop()
-      if map.clear(p, home, box) {
-        routeHome = [home]
+      let middle = base?.centre ?? home
+      if map.clear(p, middle, box) {
+        routeHome = base.map { [$0.centre] + $0.back } ?? [home]
         returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
       } else {
         routeHome = []
       }
-      if let wish = room?.next(survey: survey, pose: pose, telemetry: t, body: body,
-        now: now, remaining: remaining, interval: interval, minimum: box) {
+      let goOn =
+        nextRoom && crossed.isEmpty && !routeHome.isEmpty
+        && remaining > returnSeconds + 2 * DoorTransit.allowance + 100
+      room?.revised?.goesOn = goOn || base != nil
+      let extra = base.map { FlightBudget.travel(from: $0.centre, path: $0.back) } ?? 0
+      if !(goOn && now - (started ?? now) > 60), let wish = room?.next(survey: survey, pose: pose, telemetry: t, body: body,
+        now: now, remaining: remaining - extra, interval: interval, minimum: box) {
         searchReason = room?.reason
         if let aim = room?.aim { path = [aim.position] }
         return wish
       }
-      mandatoryReturn = true
-      headHome(room?.reason ?? "tour")
+      if goOn, let next = nextStart(from: p, map: map, box: box, yaw: body.yaw) {
+        // This room has been seen all around and the next one was asked for.
+        nextRoom = false
+        room = nil
+        hop = next.hop
+        hopUntil = now + 40
+        target = .init(position: next.hop.centre, yaw: body.yaw, pitch: 0, score: 1)
+        path = next.path
+        visited.append(p)
+        closest = .infinity
+      } else {
+        mandatoryReturn = true
+        headHome(room?.reason ?? "tour")
+      }
     }
     if !air.finished && trackerAware {
       if !returning, !padPass.active, remaining > returnSeconds + 70,
@@ -1381,6 +1523,14 @@ public actor DroneExplorer: DroneExploring {
         let look = FlightWish(phase: .turn, turn: 0.18, gimbalPitch: 0)
         if searchUntil > now && canLook && pose.time - searchPicture < 0.4 {
           return look
+        }
+        if hop != nil {
+          // The door or the way to it said no.
+          hop = nil
+          mandatoryReturn = true
+          headHome("next room closed")
+          path = routeHome
+          return hover
         }
         if let plan = stationPlan(
           from: p, pose: pose, telemetry: t, now: now, survey: survey,

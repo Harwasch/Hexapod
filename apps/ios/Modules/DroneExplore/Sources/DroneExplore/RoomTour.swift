@@ -33,6 +33,18 @@ struct RoomTour {
     else { return nil }
   }
 
+  /// The same look around in a room behind a door, about a place that was already proved there. What
+  /// was added is seldom a rectangle, so nothing may be planned from its outline: every leg is still
+  /// proved in the map, as in the first room.
+  init(_ first: RoomTour, next rooms: [Area], centre: Point) {
+    mission = Mission(scan: rooms, mayFly: rooms, heightLimit: first.mission.heightLimit)
+    profile = first.profile
+    roof = first.roof
+    home = centre
+    low = centre - Point(1.2, centre.y - first.low.y, 1.2)
+    high = Point(centre.x + 1.2, first.high.y, centre.z + 1.2)
+  }
+
   // Flood only the speculative graph. Keep its edges for routing around
   // obstacles. Even an optimistic shortcut must respect the whole permission.
   func solve(
