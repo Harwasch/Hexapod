@@ -95,6 +95,7 @@ def replay(source, exe, work):
 
     import capture
     import diagnosis
+    import faults
     import personal
     import private_reference
     import score
@@ -152,6 +153,7 @@ def replay(source, exe, work):
             phase = "split"
             rec = personal.Run(source, whole)
             ref, thin, res = personal.geometry(rec)
+            audit_cells = faults.CellAudit(rec, ref[0])
             overlap = diagnosis.coverage(rec)
             budget(work)
             phase = "reference"
@@ -170,12 +172,25 @@ def replay(source, exe, work):
                 for helpers in (True, False):
                     phase = "tracker"
                     flags = (True, mono, "helpers" if helpers else True)
-                    audit = {}
+                    audit = {"targets": audit_cells.targets} if helpers else {}
                     out = score.run(exe, rec, *flags, audit=audit)
                     phase = "score"
                     data, losses = personal.measure(
                         rec, flags, out, audit, ref, thin, overlap, correct
                     )
+                    phase = "diagnosis"
+                    evidence = audit_cells.measure(mono, out, audit)
+                    # Avoid duplicating scan statistics on the speed-only pass.
+                    scan = evidence.pop("scan")
+                    if helpers:
+                        group["pictures_scan" if mono else "depth_scan"] = scan
+                    active = scan["refined" if rec.refined else "original"]
+                    require(
+                        active["count"] == data["spin_wrong"]
+                        and active["count"] + evidence["flight_only_reference_wrong"]
+                        == data["wrong"]
+                    )
+                    data["diagnosis"] = evidence
                     group[
                         ("pictures_" if mono else "depth_")
                         + ("helpers" if helpers else "speed")
@@ -202,7 +217,7 @@ def replay(source, exe, work):
                         )
                     del out, audit
                     budget(work)
-            del rec
+            del rec, audit_cells
     os.link(work / "counts.csv", work.parent / "counts.csv")
     return result
 
@@ -222,7 +237,7 @@ def run(kind, source, poses, dest):
     work = workspace(dest)
     # The replay has two simultaneous anonymous streams, stdout and
     # diagnostics. A truncated stream fails the score parser.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (600_000_000, 600_000_000))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (380_000_000, 380_000_000))
     try:
         budget(work)
         # No media is open or resident during compilation.
@@ -283,7 +298,15 @@ def main():
     args.append(str(dest))
     # Keep user paths out of the scheduler and systemd command line.
     job = subprocess.run(
-        [QUEUE, "timeout", "1750", sys.executable, "-IB", __file__, "--queued"],
+        [
+            QUEUE,
+            "timeout",
+            "1170" if kind == "own" else "1750",
+            sys.executable,
+            "-IB",
+            __file__,
+            "--queued",
+        ],
         cwd=HERE,
         input=json.dumps(args).encode(),
         stdout=subprocess.PIPE,

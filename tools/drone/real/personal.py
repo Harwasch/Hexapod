@@ -142,6 +142,10 @@ class Input:
         if poses is not None:
             rp, rq, good = capture.refined(poses, len(rows))
             both = prefix[good[prefix]]
+            if not len(both):
+                # A sparse reconstruction can miss every planned key.
+                # Only the reserved prefix may establish the common gauge.
+                both = np.flatnonzero(good & valid & (self.t < 3))
             capture.check(len(both) > 0)
             j = both[0]
             align = q[j] * rq[j].inv()
@@ -236,6 +240,8 @@ class Run(tum.Recording):
             grid[j] = np.rint(flatten(depth) * 5000)
             self.labels[j] = flatten(category)
         self.truth = np.broadcast_to(grid, (2, *grid.shape))
+        self.all_depth = np.flatnonzero(grid.any(axis=1))
+        self.luma = np.stack([flatten(source.frames[i]) for i in ids])
         self.witnesses = np.flatnonzero(grid.any(axis=1) & self.pose[2])
 
 

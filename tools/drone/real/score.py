@@ -113,10 +113,12 @@ def cell_vote(row, audit):
     if tag == b"b":
         audit["blocked"].add(cell)
         audit["votes"].pop(code, None)
+        audit["support"].pop(code, None)
         return
     stamp, opens, pixels = tail[0].split(maxsplit=2)
     if int(opens):
         audit["blocked"].discard(cell)
+    audit["support"][code] = audit["support"].get(code, 0) + 1
     if code in audit["targets"]:
         ids = np.fromstring(pixels, dtype=np.int32, sep=" ")
         audit["votes"].setdefault(code, []).append((float(stamp), int(opens), ids))
@@ -138,7 +140,7 @@ def parse(log, trace, n, audit=None):
     refused = ended = False
     track_cells = audit is not None and "targets" in audit
     if track_cells:
-        audit.update(blocked=set(), votes={})
+        audit.update(blocked=set(), votes={}, support={})
     for row in log:
         if track_cells and row[:2] in (b"c ", b"b "):
             cell_vote(row, audit)
