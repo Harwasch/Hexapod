@@ -1,6 +1,6 @@
 # Rebuilding the creek
 
-Run in `apps/home`. The bake uses Blender 4.2.3 in background mode on the CPU, Node with this workspace installed and a Python command called `hwpy` with NumPy, SciPy and Pillow. Set `BLENDER` to the executable if it is installed elsewhere. The builder uses four threads. Keep one build running at a time because the lighting passes share scratch space.
+Run in `apps/home`. The bake uses Blender 4.2.3 in background mode on the CPU, Node with this workspace installed and a Python command called `hwpy` with NumPy, SciPy and Pillow. Set `BLENDER` to the executable if it is installed elsewhere. The reference environment has Python 3.14.4, NumPy 2.5.3, SciPy 1.18.1, Pillow 12.3.0 and Node 22.23.3. The builder uses four threads. Keep one build running at a time because the lighting passes share scratch space.
 
 ```sh
 export CREEK_CACHE="$HOME/.cache/home-places"
@@ -27,7 +27,7 @@ cmp src/places/creek/survey.json "$CREEK_GRID"
 - Geometry uses metres, Z up, with a 13 m by 11.96 m footprint. The exporter scales world positions by 5/13. The gear rig works in local metres with the same scale applied by the cast.
 - The bed and banks are one continuous triangle grid. The collision survey samples the same diagonal of each quad. The opaque water uses the shaded gravel below it, sky reflections and two moving ripple scales. Stones break the surface. The section extends down to 1.24 m below the path.
 - Cycles traces a diffuse grey terrain and the rest of the geometry under a warm sun and sky. OpenImageDenoise filters the ground pass. A second diffuse bake filters direct and indirect illumination along connected edges. The Simulate bake moves all the loose pieces clear of the terrain before computing light so moving them leaves an unmarked floor.
-- The atlas holds terrain at the top left, four strips of exposed soil below it and small surface charts down the right. A bent shoot uses an 8 px square of its own for colour and scan coverage. Its column selects one of sixteen 128 px leaf masks in the lower right. The shader, depth passes and picking share the mapping. The colour fills the square past the silhouette. Each mask gets its own coverage adjustment per mip level.
+- The atlas holds terrain at the top left, four strips of exposed soil below it and small surface charts down the right. A bent shoot uses an 8 px square of its own for colour and scan coverage. Its column selects one of sixteen 128 px leaf masks in the lower right. The shader, depth passes and picking share the mapping. The colour fills the square past the silhouette. Each mask gets its own coverage adjustment per mip level. The green channel tracks whether a scan texel overlaps a leaf, even when several blades fit under one texel. The depth test still uses the visible silhouette. The live cameras affect the top of the land and the stream. The exposed cross-section keeps its own light.
 - The encoder uses the page's existing mesh streams. The bounds in each part header are computed after quantisation. `check.py` unpacks the delivered streams, compares the vertices to the source, checks contact, indexed edge closure and overlapping boxes for the loose parts, and enforces the size limits.
 
 ## Simulate

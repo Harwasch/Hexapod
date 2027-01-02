@@ -4,6 +4,7 @@ An 8 px square in the light map per shoot, so scanning one never paints another.
 Its column selects one of sixteen high-resolution silhouettes in the atlas corner.
 """
 
+from itertools import pairwise
 from math import cos, sin
 from random import Random
 
@@ -30,41 +31,65 @@ def silhouettes():
             draw.line((px(a), px(b)), fill=rgb, width=w)
 
         def leaf(p, theta, draw=draw, cotton=cotton):
-            # Twig spans about 46 cm, leaves 5-10 cm by 1-2.6 cm on willow.
-            l = r(0.094, 0.146) if cotton else r(0.11, 0.209)
-            w = l * (r(0.34, 0.46) if cotton else r(0.078, 0.15))
+            # Each stem bears its own blades. Narrow, alternate willow
+            # blades along one whip. Separate petioles for the cottonwood.
+            length = r(0.131, 0.196) if cotton else r(0.15, 0.222)
+            width = length * (r(0.35, 0.47) if cotton else r(0.071, 0.103))
             axis = np.array([sin(theta), cos(theta)])
             side = axis[::-1] * [-1, 1]
-            e = p + axis * l
-            h = p + axis * l * (0.31 if cotton else 0.53) + side * w * r(-0.5, 0.5)
-            rgb = rng.randint(128, 226)
-            for j in [-1, 1]:
-                polygon = [
-                    p,
-                    p + axis * l * 0.1 + side * w * j * (0.75 if cotton else 0.25),
-                    h + side * w * j,
-                    h * 0.55 + e * 0.45 + side * w * j * (0.54 if cotton else 0.76),
-                    e,
-                ]
-                draw.polygon([px(v) for v in polygon], fill=rgb + j * 22)
-            vein(p, h, min(255, rgb + 44), 1)
+            start = p + axis * (0.047 if cotton else 0.013)
+            vein(p, start, 170, 3)
+            bend = side * width * r(-0.72, 0.72) * (0.28 if cotton else 1)
+            rgb = rng.randint(143, 218)
+            ts = np.linspace(0, 1, 10)
+            rib = [start + axis * length * t + bend * 4 * t * (1 - t) for t in ts]
+            for s in (-1, 1):
+                edge = []
+                for point, t in zip(rib, ts):
+                    w = (
+                        min(6 * t, 1.23 * (1 - t))
+                        if cotton
+                        else sin(t * 3.14159) ** 0.84
+                    )
+                    edge.append(point + s * side * width * w)
+                draw.polygon([px(v) for v in rib + edge[::-1]], fill=rgb + s * 24)
+            for a, b in pairwise(rib):
+                vein(a, b, min(255, rgb + 36), 1)
 
-        def branch(p, angle, l, count, fork):
-            for j in range(count):
-                theta = angle + r(-0.16, 0.16)
-                q = p + np.array([sin(theta), cos(theta)]) * l / count
-                vein(p, q, 126 if fork else 152, 4 if fork else 2)
-                s = (-1) ** j
-                if fork and j % 2 == 0 and j < count - 3:
-                    branch(q, angle + s * r(0.49, 0.96), r(0.185, 0.33), 7, False)
-                else:
-                    leaf(q, angle + s * r(0.52, 1.37))
+        p = np.array([0.5, 0.003])
+        count = rng.randint(7, 10) if cotton else rng.randint(13, 17)
+        lean = r(-0.14, 0.14)
+        for j in range(count):
+            t = (j + 1) / count
+            angle = lean + 0.19 * t * sin(i + 1.83 * t) + r(-0.052, 0.052)
+            q = p + np.array([sin(angle), cos(angle)]) * (
+                (0.74 + 0.12 * sin(3.11 * j + i)) / count
+            )
+            vein(p, q, 144 + int(32 * t), max(4, int(7 - 3 * t)))
+            opening = r(0.92, 1.46) if cotton else r(0.72, 1.44) - 0.36 * t
+            if shrub:
+                opening *= 0.8
+            leaf(q, angle + (-1) ** j * opening)
+            p = q
+        leaf(p, lean)
+        # Small laterals splay away from the main leader, leaving a clear
+        # channel between shoots. A mixture of single and forked tips
+        # preserves the fine silhouette without making the crown transparent.
+        for s in (-1, 1):
+            if not cotton and ((i % 4 == 0) or (i % 4 == 1 and s > 0)):
+                continue
+            p = np.array([0.5, 0.033 if s < 0 else 0.12])
+            q = p + np.array([s * r(0.22, 0.28), r(0.182, 0.27)])
+            vein(p, q, 133, 5)
+            p = q
+            for j in range(5 if cotton else 8):
+                angle = lean + 0.18 * s - 0.082 * j * s
+                q = p + np.array([sin(angle), cos(angle)]) * r(0.037, 0.056)
+                vein(p, q, 167, 4)
+                if j % 2 == 0 or not cotton:
+                    leaf(q, angle + s * (1 if j % 2 == 0 else -0.75) * r(0.56, 0.99))
                 p = q
             leaf(p, angle)
-
-        branch(np.array([0.5, 0.008]), r(-0.077, 0.077), r(0.73, 0.82), 15, True)
-        if shrub:
-            branch(np.array([0.5, 0.016]), r(-0.32, 0.32), 0.59, 11, False)
         image.paste(im, ((i % 4) * 512, (i // 4) * 512))
     return image.resize((512, 512), Image.Resampling.LANCZOS)
 
@@ -75,9 +100,14 @@ def sprig(m, p, vec, kind, tint):
     variant = {"willow": 0, "cotton": 8, "mulefat": 12}[kind] + r.randrange(
         8 if kind == "willow" else 4
     )
-    width = 0.49 * np.linalg.norm(vec)
+    willow = kind == "willow"
+    if willow:
+        vec = unit(vec - UP * 0.093) * (0.325 + 0.346 * np.linalg.norm(vec))
+    elif kind == "cotton":
+        vec = unit(vec) * (0.164 + 0.51 * np.linalg.norm(vec))
+    width = (0.48 if willow else 0.46) * np.linalg.norm(vec)
     side = unit(np.cross(vec, xy(r.random() * 6.28, 1, r.uniform(-1, 1)))) * width
-    curve = UP * r.uniform(0.01, 0.08)
+    curve = UP * r.uniform(0.009, 0.052) * (1.34 if willow else 0.56)
     rows = []
     cols = []
     for s in (0, 0.47, 1):

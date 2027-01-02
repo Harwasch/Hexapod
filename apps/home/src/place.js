@@ -97,7 +97,7 @@
     void main(){ w=lo+p*sz; uv=t; vec3 o=off; if(wind.x>0.){ float h=max(w.z-wind.z-.08,0.); h=h*h/(h+.35); o+=wind.x*h*vec3(sin(wind.y*1.7+w.x*2.3+w.y*1.7)+.4*sin(wind.y*4.3+w.y*9.),.7*cos(wind.y*1.4+w.x*1.9+w.z*2.),0.); } gl_Position=vp*vec4(w+o,1.); }`;
   // Light and coverage are unique to each twig. Its atlas column selects
   // the detailed cut-out. Use this same test in every pass, including scans.
-  const SPRIG = `
+  const sprig = (paint = false) => `
     uniform sampler2D sprigs;
     float leaf(vec2 t) {
       if (t.y < .890625 || t.x >= .6875) return 1.;
@@ -105,7 +105,7 @@
       float i=mod(floor(q.x),16.);
       vec2 st=(fract(q)*8.-1.)/6.;
       vec2 uv=(vec2(mod(i,4.),floor(i*.25))+st)/4.;
-      float mask=texture2D(sprigs,uv).r;
+      float mask=texture2D(sprigs,uv).${paint ? "g" : "r"};
       if(mask<.285) discard;
       return .61+.64*mask;
     }`;
@@ -168,7 +168,7 @@
     flowing = false,
     cutout = false,
   ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
-    precision highp float; ${cutout ? SPRIG : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
+    precision highp float; ${cutout ? sprig() : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
       float n=n3(w*7.)*.7+n3(w*19.)*.3;
@@ -286,14 +286,19 @@
               for (let i = x; i < x + size; i++) {
                 const p = (2 * j * 2 * n + 2 * i) * 4;
                 let sum = 0;
+                // A scan texel can span dozens of mask texels. Retain the
+                // footprint for painting even if a thin leaf is subpixel.
+                let touched = false;
                 for (const d of [0, 4, 8 * n, 8 * n + 4]) {
                   const a = finer[p + d];
                   sum += a;
                   if (a >= 73) cover++;
+                  if (level === 1 ? a >= 73 : finer[p + d + 1]) touched = true;
                 }
                 const value = Math.round(sum / 4);
                 hist[value]++;
                 out[(j * n + i) * 4] = value;
+                out[(j * n + i) * 4 + 1] = touched ? 255 : 0;
               }
             let cut = 255,
               left = Math.round(cover / 4);
@@ -345,10 +350,10 @@
       return s;
     }
     // Auxiliary shaders have the same position and UV inputs as the colour pass.
-    masked(vertex, fragment) {
+    masked(vertex, fragment, paint = false) {
       return this.prog(
         vertex.replace("void main(){", "varying vec2 st; void main(){ st=t;"),
-        fragment.replace("void main(){", SPRIG + " varying vec2 st; void main(){ leaf(st);"),
+        fragment.replace("void main(){", sprig(paint) + " varying vec2 st; void main(){ leaf(st);"),
       );
     }
     bind(s, pr) {
@@ -401,7 +406,7 @@
       if (!s) return;
       const gl = this.gl,
         c = this.coverage(name),
-        P = s.mask ? (this.cutPaint ??= this.masked(PV, PF)) : this.paintP;
+        P = s.mask ? (this.cutPaint ??= this.masked(PV, PF, true)) : this.paintP;
       gl.bindFramebuffer(gl.FRAMEBUFFER, c.f);
       gl.viewport(0, 0, c.size, c.size);
       gl.disable(gl.DEPTH_TEST);

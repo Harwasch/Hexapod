@@ -183,6 +183,26 @@ test("leaf mipmaps retain the area of a broken silhouette", () => {
   expect(first[4]).toBeLessThan(73);
   expect(first[(256 + 1) * 4]).toBeLessThan(73);
 });
+test("scan painting retains a narrow leaf below the resolution of the coverage map", () => {
+  const engine = Object.create(P.Engine.prototype);
+  const mask = new Uint8Array(512 * 512 * 4);
+  for (let y = 40; y < 46; y++) mask[4 * (42 + 512 * y)] = 180;
+  let coarse;
+  engine.tex = () => {};
+  engine.gl = {
+    texParameteri() {},
+    texImage2D(_, level, _format, w, h, _b, _f, _t, data) {
+      if (w === 16) coarse = data;
+    },
+  };
+  engine.leafTexture(mask);
+  // Red is the visible silhouette. Green records the footprint of the leaf,
+  // even in the 4x4 tile used to paint the scan.
+  expect(coarse[4 * (1 + 16) + 1]).toBe(255);
+  expect(coarse[4 * (2 + 16) + 1]).toBe(0);
+  expect(coarse[4 * (1 + 16)]).toBeLessThan(73);
+});
+
 test("both handles stay in the gloves and the planted foot stays still", () => {
   const { meta } = load("gear");
   const bin = ((meta.hi - meta.lo) * W.k) / 65535;

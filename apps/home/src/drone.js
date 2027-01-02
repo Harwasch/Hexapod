@@ -235,7 +235,7 @@
     const gl = E.gl,
       F = paper(E),
       s = E.states.dec,
-      paint = s.mask ? (F.masked ??= E.masked(PV, PF)) : F.P,
+      paint = s.mask ? (F.masked ??= E.masked(PV, PF, true)) : F.P,
       C = E.coverage(cov.name, cov.size);
     gl.bindFramebuffer(gl.FRAMEBUFFER, F.f);
     gl.viewport(0, 0, N, N);

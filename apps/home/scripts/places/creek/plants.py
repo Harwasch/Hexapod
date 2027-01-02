@@ -56,6 +56,11 @@ def reed(m, p, cut):
             continue
         base = foot(*b[:2]) - 0.035 * UP
         h = 5.91 + 0.68 * sin(1.91 * p[0] + p[1]) + r.uniform(-0.21, 0.34)
+        h = np.clip(
+            h + 0.41 * sin(i * 1.35 + x) + 0.56 * sin(1.22 * x - 1.83 * y), 5, 6.93
+        )
+        if (2.06 < x < 3.58 or 10.68 < x < 11.89) and i % 5:
+            h *= 0.67 + 0.17 * sin(i + 1.66 * x)
         u = drift + xy(a, r.uniform(0.15, 0.88))
         if near:
             u += xy(0.61, 0.71 * np.sign(x - 7.72))
@@ -166,6 +171,9 @@ def tree(m, p, h, kind):
         branches = 8 if willow else 4 if shrub else 22
         for j in range(branches):
             s = (0.079 + 0.87 * j / branches) if willow else 0.19 + 0.79 * j / branches
+            cotton = kind == "cotton"
+            if cotton:
+                s += 0.032 * sin(2.41 * j + 4)
             alpha = j * 2.4 + a + r.uniform(-0.43, 0.43)
             b = point(s)
             out = xy(
@@ -175,7 +183,31 @@ def tree(m, p, h, kind):
             )
             q = b + out
             mid = b + out * 0.54 + xy(alpha + 1, 0.12, 0.04)
-            m.tube([b, mid, q], [rad * 0.38, rad * 0.18, 0.008], bark, 4, caps=False)
+            if cotton:
+                # The leader tapers. Shorter limbs emerge in loose tiers
+                # and bow under their own weight before turning upwards.
+                mid += xy(alpha - 1, 0.17 * sin(2 * j), -0.24 * (1 - s))
+                base = (
+                    b
+                    + 0.54 * (mid - b)
+                    + xy(alpha + 1.37, 0.069 * sin(1.28 * j), -0.15 * (1 - s))
+                )
+                m.tube(
+                    [b, base, mid, q],
+                    [
+                        rad * (0.42 - 0.3 * s),
+                        rad * (0.32 - 0.22 * s),
+                        rad * (0.2 - 0.1 * s),
+                        0.006,
+                    ],
+                    bark,
+                    6,
+                    caps=False,
+                )
+            else:
+                m.tube(
+                    [b, mid, q], [rad * 0.38, rad * 0.18, 0.008], bark, 4, caps=False
+                )
             count = 7 if willow else 3 if shrub else 9
             tint = c * r.uniform(0.74, 1.21) * (0.82 + 0.31 * s)
             for l in range(count):
@@ -187,7 +219,7 @@ def tree(m, p, h, kind):
                 end = root + vec
                 m.rod(root, end, [0.01, 0.004], "7b5732", 3, caps=False, size=(5, 7))
                 for v in range(3 if willow else 2 if shrub else 4):
-                    tip = theta + 2.4 * v
+                    tip = theta + 2.4 * v + 0.34 * sin(3.82 * l + v)
                     delta = xy(
                         tip,
                         r.uniform(0.21, 0.361),
@@ -201,6 +233,23 @@ def tree(m, p, h, kind):
                         tint * r.uniform(0.82, 1.23),
                     )
 
+                if kind == "cotton" and l % 2:
+                    # Smaller off-axis shoots between the flat fans. Keep
+                    # the seeded branch skeleton independent of this pass.
+                    state = r.getstate()
+                    for j2 in (-1, 1):
+                        sprig(
+                            m,
+                            end,
+                            xy(
+                                theta + j2 * 0.73,
+                                r.uniform(0.15, 0.27),
+                                r.uniform(-0.09, 0.14),
+                            ),
+                            kind,
+                            tint * r.uniform(0.93, 1.23),
+                        )
+                    r.setstate(state)
                 if not shrub and l == count - 1:
                     for j2 in range(2):
                         # A second flush, with small terminal leaves breaking the outline.
@@ -217,12 +266,15 @@ def bunch(m, p, h):
     r = m.r
     tint = color(r.choice(["776f39", "65794b", "b99760", "73944d", "8a9959", "c8a767"]))
     bases, tips, widths, hues = [], [], [], []
+    phase = sin(1.83 * p[0] + 2.72 * p[1])
+    lean = xy(phase + 0.82, 0.53 * sin(4.2 * p[0] - p[1]))
     for j in range(r.randint(8, 15)):
         a = j * 2.4
         g = h * r.uniform(0.54, 1.33)
-        bases.append(p + xy(a, 0.06 * g, -0.022))
-        tips.append(xy(a, r.uniform(0.17, 0.79) * g, g))
-        widths.append(xy(a + 1.57, 0.007 + 0.006 * (1 + sin(3.1 * j + g * 45)) * 0.5))
+        g *= 0.85 + 0.29 * sin(4.1 * j + phase)
+        bases.append(p + xy(a, (0.146 + phase * 0.11) * g, -0.026))
+        tips.append(xy(a, r.uniform(0.17, 0.79) * g * (1 + 0.4 * phase), g) + lean * g)
+        widths.append(xy(a + 1.57, 0.004 + 0.006 * (1 + sin(3.1 * j + g * 45)) * 0.5))
         hues.append(tint * r.uniform(0.74, 1.35))
     m.spray(bases, tips, widths, hues)
 
@@ -483,5 +535,33 @@ def plant(m, date):
                     "mulefat",
                     color("789546") * r.uniform(0.76, 1.3),
                 )
+        # Scrub seedlings and low grass fill the open shelf. Only the
+        # outer verge on the equipment side can grow this close to the path.
+        r.seed(77506)
+        for x, y, spread in (
+            (12.63, 1.42, 0.27),
+            (12.49, 2.49, 0.29),
+            (12.17, 0.39, 0.31),
+            (11.08, 0.27, 0.31),
+            (9.59, 0.31, 0.24),
+            (7.32, 0.25, 0.33),
+            (3.43, 8.64, 0.67),
+            (10.27, 8.31, 0.79),
+            (8.57, 8.05, 0.58),
+            (6.23, 9.47, 0.71),
+            (2.34, 9.98, 0.62),
+            (10.85, 10.37, 0.58),
+            (4.54, 11.27, 0.73),
+            (6.28, 11.17, 0.68),
+        ):
+            for i in range(35):
+                u, v = x + spread * r.gauss(0, 1), y + spread * r.gauss(0, 1)
+                if min(u, v, X - u, Y - v) < 0.117 or (0.46 < v < 3 and u < 12.54):
+                    continue
+                p = foot(u, v)
+                if p[2] < -0.18:
+                    continue
+                m.site(p, "tuft")
+                bunch(m, p, r.uniform(0.16, 0.43))
     if date == "sim":
         work(m)

@@ -266,6 +266,8 @@ def atlas(m, folder, date, lighting, shade):
             )
             gravel = cobbles(x.ravel(), (1.68 + z.ravel()) * 1.25, rng).reshape(h, W, 3)
             strip = mix(matrix, gravel * [0.67, 0.60, 0.56], 0.89 * lens)
+            if date == "eve":
+                strip *= [0.63, 0.64, 0.77]
             tex[start - 2 : start + h + 2, 4 : W + 8] = np.pad(
                 strip, ((2, 2), (2, 2), (0, 0)), mode="edge"
             )

@@ -120,9 +120,9 @@ import survey from "./creek/survey.json";
       const chest = chain(
         root,
         T(0, 0, i ? walk.up : 0.512),
-        RY(i ? 0.413 - 0.232 * lift + 0.026 * walk.sway : 0.97 + 0.14 * dip),
-        RZ(i ? -0.064 * walk.sway : -0.067 * dip),
-        P.RX(i ? 0.03 * walk.sway : 0.03),
+        RY(i ? 0.413 - 0.191 * lift + 0.038 * walk.sway : 0.97 + 0.14 * dip),
+        RZ(i ? -0.104 * walk.sway : -0.106 * dip),
+        P.RX(i ? 0.041 * walk.sway : 0.052 - 0.067 * dip),
       );
       put(nm + "chest", chest);
       put(
@@ -132,7 +132,15 @@ import survey from "./creek/survey.json";
         RZ(i ? 0.29 * Math.sin((t * pi) / 4) : -0.26 + 0.16 * dip),
         RY(i ? 0.14 - 0.145 * lift + 0.153 * dip : -0.37 + 0.15 * dip),
       );
-      const tray = chain(root, T(0.54 - 0.153 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
+      // The load lags the shoulders a little. Solve the hands from its
+      // tilted handles so the fingers follow the weight through each turn.
+      const tray = chain(
+        root,
+        T(0.54 - 0.153 * lift, -0.013 * walk.sway, 0.785 + lift * (walk.up + 0.062 - 0.785)),
+        RZ(-0.047 * walk.sway),
+        P.RX(0.034 * walk.sway),
+        RY(0.018 * lift * Math.sin(2 * pi * t)),
+      );
       if (i) put("seedflat", tray);
       else put("seedling", root, T(0.636, 0.097, 0));
       const dir = (p) => V.sub(at(root, p), at(root, [0, 0, 0]));
@@ -148,13 +156,19 @@ import survey from "./creek/survey.json";
         const elbow = joint(shoulder, palm, dir([-0.6, j * 0.68, -0.7]), 0.318, 0.294);
         put(nm + "sleeve", link(shoulder, elbow, 0.318, side));
         put(nm + "fore", link(elbow, palm, 0.294, side));
-        put(
-          j > 0 ? "glove" : "gloveR",
-          T(...palm),
-          RZ(Math.atan2(root[1], root[0])),
-          RY(i ? 0 : j < 0 ? 1.57 - 0.22 + 0.25 * dip : 1.57),
-        );
-        if (!i && j < 0) put("dibble", T(...palm), RY(-0.22 + 0.25 * dip));
+        const grip = j > 0 ? "glove" : "gloveR";
+        if (i)
+          put(
+            grip,
+            tray,
+            T(0, j * 0.268, 0.101),
+            P.RX(j * (0.154 - 0.113 * lift + 0.046 * walk.sway)),
+          );
+        else {
+          const tool = chain(T(...palm), RZ(0.08 - 0.19 * dip), RY(j < 0 ? -0.22 + 0.25 * dip : 0));
+          put(grip, tool, RY(pi / 2));
+          if (j < 0) put("dibble", tool);
+        }
         const hip = at(root, [0, j * 0.09, i ? walk.up : 0.512]);
         const boot = i
           ? walk.boot(j)
@@ -186,7 +200,7 @@ import survey from "./creek/survey.json";
     put(
       "waderHead",
       bird,
-      T(0.203, 0, 1.039),
+      T(0.215, 0, 1.109),
       RZ(0.35 * Math.sin((t * pi) / 4)),
       RY(0.25 + 0.14 * Math.sin((t * pi) / 2)),
     );
