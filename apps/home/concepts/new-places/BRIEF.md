@@ -66,11 +66,28 @@ Dates `2024`, `2025`, `Today`. 2024: continuous brush and French broom from the 
 broom pulled, lower limbs off, piles to chip. Today: separate shrubs, high crowns, short green grass and a
 small herd of goats inside a portable net fence. Cast: goats, a herder, a guard dog.
 
+## Simulate
+
+Another branch (`claude/feat-home-simulate`) is rebuilding what Simulate shows: many tries of one job run at once in
+the same place, the best plan stays, and the place is shown after the work. It draws the machines, so bake none into
+`sim`. For creek, roadside, park and hillside, each place provides:
+
+1. The work as 20 to 60 small separate parts, spread out: `litter_01`.. , `weed_01`.. (invasive plants), `brush_01`.. (fuel).
+2. The same mesh after the work: those parts gone, `native_01`.. parts able to appear at the same spots.
+3. In the place file, a ground height grid (cells of about 10 cm at place scale) and the cells no machine may enter:
+   water, steep bank, road lane.
+4. `keep_01`.. : things every try must go round, such as a nest, a sapling, a bench with a person on it.
+5. 4 to 8 movable obstacles (bench, bin, cone, log) as separate parts with true min/max boxes.
+6. One start spot and one drop spot for what is collected.
+
+The pump station has no such job yet: give it separate movable parts, keep the cells under pipes and plinths closed.
+The jobs the page has today must still work in every new place until that branch lands.
+
 ## What to hand in for each place
 
 The same contract as today. Read `src/twin.js`, `src/place.js`, `src/drone.js`, `src/site.js`, and
-`src/places/recovery.js` and `farm.js` as examples. Find the source of the existing places first (ask in
-your report if it is missing) and reuse its exporter.
+`src/places/recovery.js` and `farm.js` as examples. The Blender source of the existing places isn't
+in the repo; search the machine for it for ten minutes at most, then write your own exporter.
 
 - `models/<key>/`: `mar`, `jul`, `dec` (today), `sim` as `.mesh` + `-2048.webp`; `eve-2048.webp`; `gear.mesh`.
   `sim` is today's place with every movable thing a separate closed part with baked backs and floor beneath.
