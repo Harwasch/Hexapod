@@ -1724,8 +1724,9 @@ private struct PersonClear: Sendable {
 /// Two such moves make a chance match or a single wrong answer visible. More
 /// proofs add nothing, since all share the error of the phone scan.
 struct PlaceWitness: Sendable {
-  /// A wider answer says too little to replace a 9 cm check.
-  static let widest = 0.10
+  /// Real proofs state 10 to 12 cm, the worst 18. What a proof states stays
+  /// in every sweep, so a wide one costs room and no safety.
+  static let widest = 0.15
   private struct Sample: Sendable {
     let time, yaw: Double
     let pitch: Double?
@@ -1736,6 +1737,8 @@ struct PlaceWitness: Sendable {
     let proof: PlaceProof
     let yaw: Double
     let pitch: Double?
+    /// As far as the running position may be wrong if this proof is right.
+    let open: Double
   }
   private var path = [Sample]()
   private var agreed = [Seen]()
@@ -1789,9 +1792,10 @@ struct PlaceWitness: Sendable {
     guard off <= proof.horizontalLimit + at.bound, abs(d.y) <= proof.verticalLimit + at.bound else {
       return refuse(max(off, abs(d.y)))
     }
+    let seen = Seen(proof: proof, yaw: at.yaw, pitch: at.pitch, open: proof.horizontalLimit + off)
     if let last = agreed.last {
       guard proof.pictureTime - last.proof.pictureTime <= 10 else {
-        agreed = [Seen(proof: proof, yaw: at.yaw, pitch: at.pitch)]
+        agreed = [seen]
         return nil
       }
       let turned = Self.turn(at.yaw, last.yaw)
@@ -1802,9 +1806,9 @@ struct PlaceWitness: Sendable {
         abs(proof.pitch - last.proof.pitch - tilted) <= 0.05 else { return refuse(off) }
     }
     refused = 0
-    agreed.append(Seen(proof: proof, yaw: at.yaw, pitch: at.pitch))
+    agreed.append(seen)
     guard agreed.count >= 3, proof.pictureTime - agreed[0].proof.pictureTime >= 2 else { return nil }
-    let limit = agreed.map(\.proof.horizontalLimit).max()
+    let limit = agreed.map(\.open).max()
     agreed.removeFirst(agreed.count - 1)
     against = nil
     confirmedAt = proof.pictureTime

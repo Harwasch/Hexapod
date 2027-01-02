@@ -11,6 +11,8 @@ struct PlaceSimulator {
   var pitch = 0.0
   /// No search finishes in this time.
   var quiet: ClosedRange<Double>?
+  /// What each proof states, sideways and up.
+  var limit = 0.05
   private var packet = (time: -1.0, pitch: 0.0)
   /// One telemetry packet never changes its tilt.
   mutating func reported(_ packetTime: Double) -> Double {
@@ -38,7 +40,7 @@ struct PlaceSimulator {
       if lie == .wrong, now > from { place.x += 0.3 }
       if lie == .jump, now > from, mark % 5 == 0 { place.x -= 0.4 }
       if lie == .twin, now > from { place.x += 4 }
-      let limit = lie == .wide ? 0.2 : 0.05
+      let limit = lie == .wide ? 0.2 : self.limit
       var proof = PlaceProof(position: place, yaw: yaw + 0.01 * jitter(), pitch: pitch + 0.01 * jitter(),
         horizontalLimit: limit, verticalLimit: limit, pictureTime: picture, pictureID: mark)
       if lie == .repeated, let done, now > from {

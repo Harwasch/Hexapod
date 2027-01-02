@@ -26,6 +26,12 @@ private struct Watch {
   var got = [a.ask()]
   for _ in 0..<2 { a.wait(1, tilting: 0.15); got.append(a.ask()) }
   #expect(got == [nil, nil, 0.05] && a.w.confirms(at: a.t))
+  // The running position may be wrong by the limit and by what they differ.
+  var far = Watch()
+  far.wait(1)
+  var open = [far.ask(x: 0.12, limit: 0.15)]
+  for _ in 0..<2 { far.wait(1, tilting: 0.15); open.append(far.ask(x: 0.02, limit: 0.15)) }
+  #expect(open[1] == nil && open[2].map { abs($0 - 0.27) < 1e-9 } == true, "\(open)")
   // The same view may be right, but it proves nothing new.
   var still = Watch()
   for _ in 0..<20 { still.wait(1); #expect(still.ask() == nil) }
@@ -65,7 +71,7 @@ private struct Watch {
     for i in 0..<5 {
       a.wait(what == "gap" ? 11 : 1, tilting: what == "gap" ? 0.15 / 11 : 0.15)
       if what == "lost" { a.w.lost(); a.wait(0.1) }
-      if a.ask(limit: what == "wide" ? 0.11 : 0.05, age: what == "late" ? 3.1 : 0, mark: what == "repeated" && i > 0 ? 1 : nil) != nil { got += 1 }
+      if a.ask(limit: what == "wide" ? 0.16 : 0.15, age: what == "late" ? 3.1 : 0, mark: what == "repeated" && i > 0 ? 1 : nil) != nil { got += 1 }
     }
     #expect((got > 0) == (what == "good"), "\(what): \(got)")
   }

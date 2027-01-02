@@ -1326,3 +1326,37 @@ func lowHoverChecksTheDraught(wind: Double, stop: Double?) throws {
   print("CLIMB", wind, "room", needed.map { $0 - 0.142 } ?? -1)
   withKnownIssue("stays low in a draught", isIntermittent: true) { #expect(needed == wall, "\(wind): \(needed ?? -1)") } when: { wind > 0.03 }
 }
+
+/// Proofs as wide as the real ones, all wrong to the same side by nearly all
+/// they state, and a camera that slid as far to the other side as they let
+/// pass. It stops no nearer than without proofs, with a true camera or this one.
+@Test(arguments: [0.05, 0.11, 0.12, 0.13, 0.14, 0.15]) func placeWideProofsCostRoomNotSafety(limit: Double) {
+  for what in ["wall", "area", "ceiling"] { for off in [0.0, 1, -1] {
+    func run(_ proved: Bool, _ off: Double) -> (far: Double, sure: Int) {
+      var a = Flight(area: what == "area" ? rectangle(x: -10...1.5) : rectangle()), far = 0.0, sure = 0
+      if what == "wall" { a.space.wall = 1.5 }
+      if what == "ceiling" { a.space.roof = 1.2 }
+      if proved {
+        a.proofs = PlaceSimulator()
+        a.proofs!.limit = limit
+        let e = -off * (limit - 0.01)
+        a.proofs!.bias = what == "ceiling" ? [0, e, 0] : [e, 0, 0]
+      }
+      while a.t < 120 {
+        // To the far side of the proofs, as slowly as no check notices.
+        a.slide = a.t > 5 && abs(a.slid) < (what == "ceiling" ? 0.9 : 2) * limit ? -off * 0.01 : 0
+        let go = a.t > 60
+        let d = a.tick(.init(phase: .explore, velocity: !go ? .zero : what == "ceiling" ? [0, 0.15, 0] : [0.15, 0, 0]))
+        far = max(far, what == "ceiling" ? a.y : a.x)
+        if a.f.core.placeSure(at: 1 + a.t) { sure += 1 }
+        if d.action == .land { break }
+      }
+      return (far, sure)
+    }
+    let bare = max(run(false, 0).far, run(false, off).far), got = run(true, off)
+    print("WIDE", what, limit, "off", off, "| confirmed ticks", got.sure, "| furthest", got.far, "without proofs", bare)
+    // Below the ceiling a smaller slide asks for no proof.
+    if off != 0, limit > (what == "ceiling" ? 0.135 : 0.1) { #expect(got.sure > 0, "\(what) \(limit) \(off)") }
+    #expect(got.far <= bare + 0.02, "\(what) \(limit) \(off): \(got.far) instead of \(bare)")
+  } }
+}

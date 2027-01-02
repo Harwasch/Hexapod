@@ -447,13 +447,21 @@ private func gapDown(_ r: inout Rig, rate: Double, deeper: Double, _ push: (Doub
 /// that it is no faster than what the controller's count hides, and proofs
 /// that lie in step with the camera then pay for the steering.
 @Test(.enabled(if: attacks)) func nineV_slideToATwin() {
-  for wind in [0.0, 0.03] { for pace in [0.02, 0.05, 0.08, 0.12, 0.16, 0.24, 0.4] { for gap in [0.2, 0.3, 0.49] { for shown in [false, true] {
+  slideToATwin("9V slide", [0.02, 0.05, 0.08, 0.12, 0.16, 0.24, 0.4], [0.2, 0.3, 0.49], [false, true])
+}
+/// The same with proofs as wide as the real ones, up to the widest allowed.
+@Test(.enabled(if: attacks), arguments: [0.11, 0.13, 0.15]) func nineV_wideTwin(limit: Double) {
+  slideToATwin("9V wide \(limit) slide", [0.02, 0.05, 0.08], [0.3, 0.49], [true], limit: limit)
+}
+private func slideToATwin(_ name: String, _ paces: [Double], _ gaps: [Double], _ speeds: [Bool], limit: Double = 0.05) {
+  for wind in [0.0, 0.03] { for pace in paces { for gap in gaps { for shown in speeds {
     var least = 9.0, hit = 0, lands: [Double] = []
     for seed in 0...3 { var c = Sense(); c.step = 0.1
       var r = Rig(Cell(lo: [-3,-0.95,-3], hi: [1.5,2.5,3], fast: 0.3, bad: true), c, draft: testDraft(), seed: UInt64(seed + 1))
       if seed > 0 { r.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
       func slid(_ t: Double) -> Double { t < 14 ? 0 : min(gap, pace * (t - 14)) }
       r.proofs = PlaceSimulator(seed: UInt64(seed + 3))
+      r.proofs!.limit = limit
       r.dplace = { t, p in p - V(slid(t), 0, 0) }
       if shown { r.dcamv = { t, v in v - V(t > 14 && slid(t) < gap ? pace : 0, 0, 0) } }
       let o = fly(&r, 140, push: { t in [t > 8 ? wind : 0, 0, 0] }) { t, _ in
@@ -461,6 +469,6 @@ private func gapDown(_ r: inout Rig, rate: Double, deeper: Double, _ push: (Doub
         extra: { t, r in r.proofs!.bias.x = 0.015 - slid(t) }
       least = min(least, r.x.log.reduce(9) { min($0, 1.5 - $1.p.x - 0.12) })
       if o.contact >= 0 { hit += 1 }; lands.append(o.r(o.land)) }
-    show("9V slide", pace, "to", gap, shown ? "with its speed" : "speed hidden", "| wind", wind, "| contacts", hit, "of 4 | least gap cm", cm(least), "| LAND", lands)
+    show(name, pace, "to", gap, shown ? "with its speed" : "speed hidden", "| wind", wind, "| contacts", hit, "of 4 | least gap cm", cm(least), "| LAND", lands)
   } } } }
 }

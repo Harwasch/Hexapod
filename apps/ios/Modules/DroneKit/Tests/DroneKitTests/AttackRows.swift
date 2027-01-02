@@ -37,8 +37,7 @@ private let knownContacts: [(row: String, count: Int)] = {
   // half a metre far. The proofs then pay for the steering that follows it.
   let v = "9V slide 0.0"
   rows += [(v + "2 to 0.49 speed hidden | wind 0.0 ", 3), (v + "2 to 0.49 with its speed | wind 0.0 ", 3),
-    (v + "5 to 0.49 with its speed | wind 0.0 ", 2), (v + "2 to 0.49 speed hidden | wind 0.03 ", 1),
-    (v + "2 to 0.49 with its speed | wind 0.03 ", 1), (v + "5 to 0.49 speed hidden | wind 0.03 ", 1)]
+    (v + "5 to 0.49 with its speed | wind 0.0 ", 1), (v + "5 to 0.49 speed hidden | wind 0.03 ", 1)]
   return rows
 }()
 
