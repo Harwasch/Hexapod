@@ -105,3 +105,14 @@ class Model:
             rgb.append(q*(.69+.54*s))
         self.chart(rings, rgb, mat)
 
+
+    def spray(self, p, tips, widths, hues, mat="leaf"):
+        """Diamond leaves or blades. Distinct tips and bases, one narrow chart for a leafy shoot."""
+        first = len(self.verts)
+        for i,(base,tip,w,c) in enumerate(zip(p,tips,widths,hues)):
+            j = len(self.verts)
+            shoulder = base+.38*tip+UP*.024
+            self.verts.extend([base,shoulder-w,shoulder+w,base+tip])
+            self.colors.extend([.57*c,.99*c,c,1.16*c])
+            self.parts[self.name].extend(((j,j+1,j+2),(j+2,j+1,j+3)))
+        self.charts.append((first,2*len(tips),2,mat,(6,4+2*len(tips))))

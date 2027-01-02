@@ -25,11 +25,11 @@ def section(x,y):
 
 def elevation(x,y):
     s, d = section(x,y)
-    rock = .5*np.sin(4*x+2*y)+.19*np.cos(7*y-x)+.31*np.sin(y*13+x*15)
+    rock = .5*np.sin(4*x+2*y)+.19*np.cos(7*y-x)+.15*np.sin(y*13+x*15)
     pool = -.4 + .034*(1+rock) + .085*(1+np.cos(x*1.67))
     z = WATER + pool*(1-smooth((d+.98)/.98))
     cut = smooth(.45 + np.sin(.93*x)*.55) * (s>0)
-    bluff = .76+.36*np.sin(y*1.5+x*.29)+.21*rock
+    bluff = .76+.36*np.sin(y*1.5+x*.29)+.082*rock
     ridge = (s>0)*bluff*smooth((d-.24)/2.4)
     rise = smooth(d/(1.15-.83*cut))
     return z + rise*(-WATER+ridge+.18*cut+.08*rock*(1-rise))
@@ -41,7 +41,7 @@ bed = elevation(gx,gy)
 
 
 def ground(x,y):
-    """Sample the actual two triangles, including on steep umbilical roots."""
+    """Sample the actual two triangles, including on the steepest banks."""
     i,j = np.clip(x*NX/X,0,NX-.00001),np.clip(y*NY/Y,0,NY-.00001)
     a,b = np.floor(i).astype(int), np.floor(j).astype(int)
     u,v = i-a,j-b

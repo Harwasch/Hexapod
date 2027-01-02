@@ -95,16 +95,33 @@
       float o=step(b,far(d,u+vec2(t,t)))+step(b,far(d,u+vec2(-t,t)))+step(b,far(d,u+vec2(t,-t)))+step(b,far(d,u-vec2(t,t))); return e.x*e.y*o*.25*(1.-smoothstep(k*8.5-.6,k*8.5,q.w)); }`;
   const VS = `precision highp float; attribute vec3 p; attribute vec2 t; uniform mat4 vp; uniform vec3 lo,sz,off; uniform vec4 wind; varying vec2 uv; varying vec3 w;
     void main(){ w=lo+p*sz; uv=t; vec3 o=off; if(wind.x>0.){ float h=max(w.z-wind.z-.08,0.); h=h*h/(h+.35); o+=wind.x*h*vec3(sin(wind.y*1.7+w.x*2.3+w.y*1.7)+.4*sin(wind.y*4.3+w.y*9.),.7*cos(wind.y*1.4+w.x*1.9+w.z*2.),0.); } gl_Position=vp*vec4(w+o,1.); }`;
+  // An opaque surface carries the view through to the bed. Bend two scales of
+  // ripples with the channel, before applying scan coverage or camera visibility.
+  const GLINT = `
+    if(flow.x>0.){
+      float x=w.x*2.6, y=w.y*2.6, t=flow.y;
+      float across=y-.446*x-1.42*sin(.57*x-.22)-.12*sin(1.43*x);
+      vec3 r=vec3(x-t*.48,across+.08*sin(x*3.4-t),t*.22);
+      float a=n3(r*vec3(4.,13.,1.)), b=n3(r*vec3(9.,25.,2.)+a*.5);
+      float ripple=.59*a+.41*b;
+      float grazing=pow(1.-abs(normalize(eye-w).z),3.);
+      vec3 sky=mix(vec3(.73,.86,.94),vec3(.96,.52,.27),eve);
+      c=mix(c,sky,grazing*.29+.16*smoothstep(.54,.78,ripple));
+      c+=sky*(.72*smoothstep(.712,.845,ripple)+.13*(ripple-.49));
+      old=c;
+    }`;
   const FS = (
     derivatives,
+    flowing = false,
   ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
-    precision highp float; varying vec2 uv; varying vec3 w; uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
+    precision highp float; varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
       float n=n3(w*7.)*.7+n3(w*19.)*.3;
       if(rag>0.){ float d=min(min(2.65-w.z,5.-w.x),w.y); float e=(n*.34+.02*step(.5,fract(w.z*9.)))*rag; if(d<e-.03 && (w.y>4.5||w.x<.04||w.z<.02)) discard; }
       if(dir!=0.){ float s=(w.x+w.y*.35+(n-.5)*.5-cut)*dir; if(s>0.) discard; }
       vec3 c=texture2D(tex,uv).rgb,old=c; float a=1.; if(eve>0.) c=mix(c,texture2D(tex2,uv).rgb,eve);
+      ${flowing ? GLINT : ""}
       if(live>0.){ float s=max(sees(ca,da,w,ck.x),sees(cb,db,w,ck.y)); s=smoothstep(.3,.7,s); float l=dot(old,vec3(.2126,.7152,.0722)); vec3 was=mix(vec3(.05+.34*pow(l,.85))*vec3(.95,.98,1.),old*.4,.22)*(1.-.5*eve); c=mix(c,mix(was,c,s),live);
         vec4 q=ca*vec4(w,1.),r=cb*vec4(w,1.); float g=max(ck.x<1.&&ck.x>0.?1.-smoothstep(.0,.09,abs(q.w-ck.x*8.5+.35)):0.,ck.y<1.&&ck.y>0.?1.-smoothstep(.0,.09,abs(r.w-ck.y*8.5+.35)):0.); c=mix(c,vec3(1.),g*s*.75*live); }
       if(useCov>0.){
@@ -135,6 +152,7 @@
       const derivatives = gl.getExtension("OES_standard_derivatives");
       this.aniso = gl.getExtension("EXT_texture_filter_anisotropic");
       // Without derivatives there is still a complete legacy kit path.
+      this.derivatives = derivatives;
       this.main = this.prog(VS, FS(derivatives));
       this.paintP = this.prog(PV, PF);
       this.line = this.prog(LV, LF);
@@ -299,12 +317,14 @@
       if (!s) return;
       o = o || {};
       const gl = this.gl,
-        P = this.main;
+        water = window.Place.W?.water,
+        P = water ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true))) : this.main;
       this.bind(s, P);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      if (water) gl.uniform3fv(P.u.eye, cam.eye);
       gl.uniformMatrix4fv(P.u.vp, false, cam.m);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, s.tex);
@@ -323,7 +343,7 @@
       gl.uniform1f(P.u.useCov, o.cov ? (o.covMix == null ? 1 : o.covMix) : 0);
       gl.uniform1f(P.u.cut, o.cut || 0);
       gl.uniform1f(P.u.dir, o.dir || 0);
-      gl.uniform1f(P.u.rag, o.rag == null ? 1 : o.rag);
+      gl.uniform1f(P.u.rag, water ? 0 : o.rag == null ? 1 : o.rag);
       gl.uniform1f(P.u.ghost, 1);
       gl.uniform1f(P.u.soft, o.soft || 0);
       gl.uniform1f(P.u.pov, o.pov || 0);
@@ -342,6 +362,7 @@
           p.name === "shell" || p.name === "pane" || (W.walls && W.walls.indexOf(p.name) >= 0),
         any = K[0] > 0.01 || K[1] > 0.01;
       const side = (p) => {
+        if (water) gl.uniform2f(P.u.flow, +(water === p.name), this.wind?.t || 0);
         const y = isWall(p);
         gl.uniform4f(
           P.u.hide,
@@ -739,12 +760,15 @@
     cam(aspect, shift, fit) {
       const d = this.d * (fit || 1),
         c = Math.cos(this.el);
+      // Allow a deep cutaway to use part of the space above the usual floor.
+      const dz = api.W?.orbitDatum || 0;
+      const target = dz ? V.add(this.to, [0, 0, dz]) : this.to;
       const eye = [
-        this.to[0] + d * c * Math.sin(this.az),
-        this.to[1] - d * c * Math.cos(this.az),
-        this.to[2] + d * Math.sin(this.el),
+        target[0] + d * c * Math.sin(this.az),
+        target[1] - d * c * Math.cos(this.az),
+        target[2] + d * Math.sin(this.el),
       ];
-      return viewProj(eye, this.to, this.fov, aspect, 0.4, 40, shift);
+      return viewProj(eye, target, this.fov, aspect, 0.4, 40, shift);
     }
   }
   // Coverage on the CPU too, so the ring can show a true number for this page's room.

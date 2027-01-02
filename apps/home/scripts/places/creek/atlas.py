@@ -29,12 +29,12 @@ def tile(folder,name,side,shape):
 
 
 def cobbles(x,y,rng):
-    seeds = rng.uniform([-.2,-.2],[X+.2,Y+.2],(11900,2))
+    seeds = rng.uniform([-.2,-.2],[X+.2,Y+.2],(17250,2))
     dist,j = cKDTree(seeds).query(np.c_[x.ravel(),y.ravel()],k=2)
     r = (dist[:,0]/(dist[:,1]+.001)).reshape(x.shape)
     j = j[:,0].reshape(x.shape)
     slope = np.clip((x-seeds[j,0])/.073,-1,1)
-    c = rng.uniform(78,173,len(seeds))[j] * (1-.39*r**3-.28*slope)
+    c = rng.uniform(78,173,len(seeds))[j] * (1-.31*r**3-.15*slope)
     return c[...,None]*np.array([1.07,1.,.87])
 
 
@@ -64,9 +64,14 @@ def dirt(folder,date,light):
     depth = smooth((WATER-z)*2.5)
     gravel = mix(c[wet],stone,.86*smooth((WATER+.16-z[wet])*6.25))
     # The shallows still show individual stones. Sky light is scattered most in the pools.
-    water = mix(gravel,gravel*[.31,.72,.77]+[6,41,49],.28+.72*depth[wet])
+    water = mix(gravel,gravel*[.34,.54,.6]+[13,45,46],.28+.72*depth[wet])
     c[wet]=mix(gravel,water,smooth((WATER+.01-z[wet])*48))
-    return c*light
+    # Ribbons of reflected sky are broken into individual riffles by the shader.
+    flicker = noise(shape,8,rng)
+    band = np.sin(58*s+3*v+1.5*flicker)
+    reflected = smooth((.5+.35*band+.25*v)*1.4)
+    sky = [217,128,75] if date=="eve" else [151,185,196]
+    return mix(c*light,sky,(.17+.33*reflected)*smooth((WATER+.01-z)*45))
 
 
 def atlas(m,folder,date,lighting,shade):
@@ -101,8 +106,8 @@ def atlas(m,folder,date,lighting,shade):
             uv[sl] = np.stack(np.meshgrid(np.linspace(6.5,W+5.5,k),[start+h-.5,start+.5]),axis=-1).reshape(-1,2)
             cut+=1
         else:
-            dx,dy = size or {"leaf":(6,10),"wood":(9,16),"stone":(20,20),
-                            "paint":(9,12),"fiber":(20,82)}[mat]
+            dx,dy = size or {"leaf":(5,7),"wood":(7,12),"stone":(14,15),
+                            "paint":(7,9),"fiber":(20,82)}[mat]
             stored[(mat,dx,dy,n,k)].append(i)
     left = W+16
     row = 0
