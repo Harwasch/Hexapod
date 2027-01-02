@@ -203,6 +203,11 @@ def dirt(folder, date, light):
         track = smooth((0.529 - d + 0.155 * stain + 0.11 * large) * 1.3)
         c = mix(cover, ground * 0.43 + low * 0.57, mown)
         c = mix(c, sand * 0.57 + ground * 0.43, track * 0.77)
+        # Follow the path centreline right through the cut at the west.
+        west = smooth((3.73 - x) * 0.48)
+        track = smooth((0.562 - d + 0.036 * stain) * 5)
+        c = mix(c, low * 0.84, west * 0.57 * (1 - track))
+        c = mix(c, ground * 0.36 + sand * 0.57 + low * 0.07, west * track * 0.84)
         chips = photo("wood_chips", 288) * [0.83, 0.81, 0.76]
         for a, b, *_ in NURSERY:
             ring = smooth(
@@ -356,7 +361,15 @@ def finish(folder, date):
 
     def sheet(c, x, y):
         g, u, v = local(c, x, y, concrete)
-        return c * (0.77 + 0.24 * g + 0.022 * np.sin(u * 313 + v * 11))[..., None]
+        tension = u + 0.04 * np.sin(23 * v + 6 * u) + 0.012 * np.cos(41 * v + 11 * u)
+        creases = np.sin(64 * tension - 12 * v) * np.cos(8 * v + 17 * u)
+        return c * (0.73 + 0.269 * g + 0.047 * creases + 0.055 * creases**7)[..., None]
+
+    def sacking(c, x, y):
+        g, u, v = local(c, x, y, concrete)
+        weft = 0.083 * np.sin(72 * u + 13 * v)
+        dart = 1 - 0.31 * np.exp(-abs(0.31 + 0.108 * np.sin(12 * u) - v) * 49)
+        return c * (dart * (0.68 + 0.32 * g + weft))[..., None]
 
     def bark(c, x, y):
         return c * local(c, x, y, oak)[0][..., None]
@@ -378,6 +391,7 @@ def finish(folder, date):
         "coating": painted,
         "rust": oxidize,
         "sheet": sheet,
+        "sacking": sacking,
         "oak": bark,
     }
 

@@ -255,5 +255,81 @@ test("boots and tools clear the access chain, sheeting, pallets and sampling cas
   for (const n of ["decflask", "decwand"]) expect(ranges[n][3]).toBeLessThan(8.42 - 0.13);
   // The two feet on the coping and on the bollard sit at their respective tops.
   expect(ranges.declark[2]).toBeCloseTo(0.83, 3);
-  expect(ranges.decdove[2]).toBeCloseTo(3.955, 3);
+  expect(ranges.decdove[2]).toBeCloseTo(3.897, 3);
+});
+
+test("each stretcher in the arch has a sample inside the 1024-square scan image", () => {
+  const { meta, geometry } = mesh("dec");
+  const wall = meta.parts.find((p) => p.name === "brickwork");
+  // Video projects triangles in UV space. Coverage samples are at half-integers.
+  const positions = new Uint16Array(geometry, 0, 3 * meta.verts);
+  const uv = new Uint16Array(geometry, 6 * meta.verts, 2 * meta.verts);
+  const indices = new Uint32Array(geometry, 10 * meta.verts);
+  let front = 0,
+    missing = 0;
+  const y = (i) => (meta.lo[1] + ((meta.hi[1] - meta.lo[1]) * positions[i * 3 + 1]) / 65535) / W.k;
+  for (let j = wall.start; j < wall.start + wall.count; j += 3) {
+    const face = Array.from(indices.subarray(j, j + 3));
+    if (!face.every((i) => y(i) > 10.319 && y(i) < 10.326 && y(i) === y(face[0]))) continue;
+    front++;
+    // Each of the two halves spans the bounds of the rectangular front.
+    if (
+      [0, 1].some((axis) => {
+        const q = face.map((i) => (uv[i * 2 + axis] * 1024) / 65535);
+        return Math.ceil(Math.min(...q) - 0.5) + 0.5 >= Math.max(...q);
+      })
+    )
+      missing++;
+  }
+  expect(front).toBeGreaterThan(600);
+  expect(missing).toBe(0);
+});
+
+test("a robot of radius 0.30 m reaches all jobs with all five movable obstacles in place", () => {
+  const { sim, k } = W;
+  const { step, width, height } = sim.ground;
+  const r = 0.3 * k;
+  const items = parts.filter((p) => sim.obstacles.includes(p.name));
+  const gap = (x, y, p) =>
+    Math.hypot(Math.max(p.min[0] - x, 0, x - p.max[0]), Math.max(p.min[1] - y, 0, y - p.max[1]));
+  const open = (x, y) => !sim.blocked(x, y, r) && items.every((p) => gap(x, y, p) >= r);
+  // Four connected moves only. Check the intervening half step so that no
+  // route can slip through diagonally touching obstacles.
+  const id = (x, y) => Math.floor(y / step) * width + Math.floor(x / step);
+  const visit = new Set([id(...sim.pickup)]);
+  const cells = [];
+  expect(open(...sim.pickup)).toBe(true);
+  for (const i of visit) {
+    const x = ((i % width) + 0.5) * step,
+      y = (Math.floor(i / width) + 0.5) * step;
+    if (!open(x, y)) throw Error("invalid route start");
+    cells.push([x, y]);
+    for (const [u, v] of [
+      [step, 0],
+      [-step, 0],
+      [0, step],
+      [0, -step],
+    ]) {
+      if (x + u < 0 || y + v < 0 || x + u >= width * step || y + v >= height * step) continue;
+      const next = id(x + u, y + v);
+      if (!visit.has(next) && open(x + u, y + v) && open(x + u / 2, y + v / 2)) visit.add(next);
+    }
+  }
+  for (const point of [sim.parcel, sim.goal, ...sim.toys.map((t) => t[1])]) {
+    expect(open(...point), String(point)).toBe(true);
+    expect(visit.has(id(...point)), String(point)).toBe(true);
+  }
+  // Collection and inspection target objects. Approach their faces to
+  // within a cell of contact while keeping the body outside the object.
+  for (const part of items)
+    expect(
+      cells.some(([x, y]) => gap(x, y, part) < r + step),
+      part.name,
+    ).toBe(true);
+  expect(
+    gap(
+      ...sim.collection.slice(0, 2),
+      items.find((p) => p.name === sim.basket),
+    ),
+  ).toBe(0);
 });

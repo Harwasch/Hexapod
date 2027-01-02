@@ -20,6 +20,27 @@ def silhouettes():
     for i, j in [(3, 8), (4, 11), (5, 2)]:
         x, y = j % 4 * 128, j // 4 * 128
         page.paste(other.crop((x, y, x + 128, y + 128)), (i % 4 * 128, i // 4 * 128))
+    # Small, overlapping petals on curved branching stems at a distance.
+    # Use the clumps only in the full view. The close plants have real cups.
+    rng = np.random.default_rng(3004)
+    tile = Image.new("L", (512, 512))
+    pen = ImageDraw.Draw(tile)
+    for j in range(21):
+        x, y = rng.uniform(33, 478), rng.uniform(253, 474)
+        pen.line(
+            [(rng.uniform(176, 322), 0), (0.62 * x + 94, y * 0.52), (x, y)], 125, 4
+        )
+        size = rng.uniform(11, 19)
+        for k in range(4):
+            a = tau * k / 4 + j
+            u = x + size * 0.61 * cos(a)
+            v = y + size * 0.46 * sin(a)
+            pen.ellipse(
+                (u - size * 0.65, v - size * 0.59, u + size * 0.65, v + size * 0.59),
+                int(rng.integers(171, 244)),
+            )
+        pen.ellipse((x - 3, y - 3, x + 3, y + 3), 126)
+    page.paste(tile.resize((128, 128), Image.Resampling.LANCZOS), (256, 384))
     # Broad lobed grape leaves, toothed along the margin. Five growth stages
     # per runner and a pale vein down each lobe.
     for i in [6, 7]:
@@ -62,6 +83,13 @@ def foliage(m, p, v, c, tile):
         # Stay in a shallow plane outside the mortar and the pier steps.
         v[1] = 0.108 * v[1] - 0.013
         w = unit(np.cross(v, [0, 1, 0])) * 0.46 * np.linalg.norm(v)
+        # Keep each cut-out completely on its own side of the jambs.
+        # Both the blade and the twig must stay inside that half-plane.
+        width = abs(w[0]) + max(0, v[0] if p[0] < 5 else -v[0])
+        reach = 4.33 - p[0] if p[0] < 5 else p[0] - 6.01
+        factor = min(1, max(0.01, reach) / max(0.001, width))
+        w[0] *= factor
+        v[0] *= factor
     fan(m, p, v, w, c, tile, UP * m.r.uniform(0.018, 0.077))
 
 
@@ -88,7 +116,7 @@ def sapling(m, index, x, y, h, spread):
         "655349",
         11,
         mat="oak",
-        size=(42, 139),
+        size=(28, 108),
         seam=True,
     )
     # Keep a clear central leader above the lateral shoots.
@@ -113,7 +141,7 @@ def sapling(m, index, x, y, h, spread):
             [color(c) for c in ["433323", "91704a", "b28351", "c2a476"]],
             9,
             mat="wood",
-            size=(15, 99),
+            size=(28, 108),
             seam=True,
         )
         fixed = stake + 0.58 * h * UP
@@ -132,15 +160,22 @@ def sapling(m, index, x, y, h, spread):
     phase = 0
     for j in range(shoots):
         t = (j + 0.5) / shoots
-        s = 4.23 + 2.57 * t if index == 3 else 4.55 + 2.31 * t
+        s = 3.89 + 2.81 * t if index == 3 else 3.99 + 2.55 * t
         o = trunk[int(s)] * (1 - s % 1) + trunk[int(s) + 1] * (s % 1)
         theta = a + 2.401 * j + r(-0.45, 0.45)
-        length = spread * r(0.62, 1.25) * sin(0.91 + t * 2.18) ** 0.6
+        # Short internodes high on the leader. Leave sky between the
+        # windward shoots, with a low spreading fork on the oak.
+        crown = [1.43 - 0.72 * t, 1.22 - 1.05 * t, 0.83 + 0.41 * sin(t * 5 + 0.3)][
+            index - 1
+        ]
+        length = spread * crown * r(0.53, 1.36) * (0.88 + 0.25 * sin(3 * theta + 0.8))
+        if j % 4 == 1:
+            length *= 0.48
         v = xy(
             theta, length, h * r(0.035, 0.149) if index == 1 else h * r(0.072, 0.188)
         )
         if index == 3:
-            v += xy(a, 0.134, 0.144)
+            v += xy(a, 0.127, 0.013 - 0.18 * abs(sin(theta)))
         elbow = o + v * 0.48 + xy(theta + 1.57, r(-0.075, 0.075), -0.063)
         tip = o + v
         m.part("stems")
@@ -164,12 +199,13 @@ def sapling(m, index, x, y, h, spread):
             for k in range([6, 5, 4][index - 1]):
                 phase += 1
                 d = xy(az + k * 2.4, r(0.143, 0.599), r(-0.24, 0.48))
+                size = 1 if (g + 3 * j) % 5 else 0.39
                 foliage(
                     m,
                     q if k else base,
-                    unit(d) * r(0.219, 0.379)
+                    unit(d) * size * r(0.219, 0.379)
                     if index == 1
-                    else unit(d) * r(0.236, 0.409),
+                    else unit(d) * size * r(0.236, 0.409),
                     hue * r(0.76, 1.22),
                     [phase % 3, 3 + phase % 2, 5][index - 1],
                 )
@@ -186,7 +222,9 @@ def vine(m):
             t = j / 21
             q = np.array(
                 [
-                    x + 0.13 * sin(19 * t + 3 * i) + (0.48 if i < 2 else -0.275) * t**3,
+                    x
+                    + 0.13 * sin(19 * t + 3 * i)
+                    + (0.126 if i < 2 else -0.107) * t**3,
                     LINE - 0.248 - 0.009 * cos(9 * t + j),
                     t * [2.68, 2.14, 1.89, 1.23, 1.08][i],
                 ]
@@ -207,6 +245,10 @@ def vine(m):
                 continue
             s = (-1) ** (j + i)
             v = np.array([s * r(0.09, 0.29), -r(0.042, 0.098), r(-0.07, 0.23)])
+            v[0] = (
+                np.clip(p[0] + v[0], 3.41 if i < 2 else 6.09, 4.24 if i < 2 else 6.96)
+                - p[0]
+            )
             q = p + v
             m.rod(p, q, [0.009, 0.003], "686539", 4)
             for k in range(4):
@@ -388,6 +430,7 @@ def grow(m, date):
                 or 3.85 < v < 6.91
             ):
                 continue
+            v += 0.14 * sin(7 * u + 1.2 * j) * cos(4 * v)
             p = foot(u, v)
             if i < count:
                 m.part("flowers")
@@ -414,15 +457,17 @@ def grow(m, date):
                 s = xy(a0, r(0.325, 0.522))
                 s[2] = (foot(*(p + s)[:2])[2] - foot(*(p - s)[:2])[2]) * 0.5
                 v = xy(
-                    a0 + 0.5, r(0.014, 0.26), r(0.68, 1.04) if blue else r(0.588, 0.913)
+                    a0 + 0.5, r(0.014, 0.26), r(0.68, 1.04) if blue else r(0.591, 0.983)
                 )
                 p = p - UP * 0.026
                 m.chart(
                     [[q - s, q + s] for q in [p, p + 0.49 * v + UP * 0.049, p + v]],
                     [
                         color("455827"),
-                        hue * 0.76 + color("364630") * 0.24,
-                        hue * r(0.88, 1.33),
+                        hue * 0.79 + color("364630") * 0.24,
+                        hue
+                        * r(0.92, 1.34)
+                        * [1, 0.96 + 0.12 * sin(a0 * 9), 1 + 0.094 * cos(a0 * 7)],
                     ],
                     "twig",
                     size=15 if blue else 14,
@@ -449,6 +494,15 @@ def grow(m, date):
         if 3.77 < y < 6.97:
             height *= (1.28 if x < 6 or x > 10.7 else 0.72) if date != "sim" else 0.35
         grass(foot, m, p, height, i % 9 == 0, i % 4 == 0, single=i % 4 != 1)
+    # Tilt and taper the brightest straw highlights.
+    for start, n, k, mat, shape in m.charts:
+        if mat == "leaf" and k == 2 and n == 4:
+            for j in range(4):
+                a = start + 2 * j
+                mid = (m.verts[a] + m.verts[a + 1]) * 0.5
+                for v in (a, a + 1):
+                    m.verts[v] = mid + (m.verts[v] - mid) * (0.96 - 0.083 * j)
+                    m.colors[v] = m.colors[v] * (0.91 + 0.083 * sin(start * 0.38))
     # Sun on the upper leaves and grasses. Keep the darker bases and
     # shaded stems. The evening uses the same albedo under its own light.
     for start, n, k, mat, _ in m.charts:

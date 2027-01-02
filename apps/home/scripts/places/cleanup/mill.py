@@ -194,6 +194,7 @@ def bay(m, j, level, glazed):
 
 def wall(m, date):
     m.part("brickwork")
+    first = len(m.charts)
     levels = {"mar": [56] * 4, "jul": [56, 56, 34, 12]}.get(date, [0, 56, 0, 0])
     for j, level in enumerate(levels):
         if level:
@@ -216,6 +217,21 @@ def wall(m, date):
                     [0.096, 0.237, 0.029],
                     tone * 0.48 + color("814c39") * 0.52,
                 )
+                # Mortar wraps around the return with a staggered head
+                # joint on the long side. Keep it level with the front.
+                yy = LINE + (0.074 if row % 2 else -0.032)
+                m.chart(
+                    [
+                        [
+                            [a + s * 0.1985, yy + dy, (row + 0.5) * course + dz]
+                            for dy in [-0.005, 0.005]
+                        ]
+                        for dz in [-0.029, 0.029]
+                    ],
+                    "b4a697",
+                    "paint",
+                    size=(6, 6),
+                )
         if n < 56:
             for t in [-1, 1]:
                 m.box(
@@ -227,6 +243,16 @@ def wall(m, date):
         m.box([a, LINE, h - 0.16], [0.235, 0.277, 0.065], "673d35")
         coping(m, [a, LINE, h + 0.07], 0.244, 0.304, 0.077)
         m.box([a, LINE, 0.174], [0.232, 0.307, 0.174], "7c7163")
+
+    if date in ("dec", "sim"):
+        # The 1024 scan raster is half the resolution of the light atlas.
+        # A 7x9 box leaves just one light texel per face across the strip.
+        # 16x8 gives each exposed face a 2x2 footprint in the scan, even
+        # after packing. The same triangles serve depth, colour and paint.
+        for j in range(first, len(m.charts)):
+            start, n, k, mat, size = m.charts[j]
+            if mat == "paint" and not size and (n, k) == (2, 4):
+                m.charts[j] = (start, n, k, mat, (16, 8))
 
 
 def ring(m, o, r, z, t, c, n=32):

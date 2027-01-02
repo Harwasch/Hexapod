@@ -76,7 +76,7 @@ function cast(t, _, date = "dec") {
       vial,
       T(0, 0, 0.11 + 0.058 * (1 - push)),
       RZ(-1.17 + 0.14 * sin(phase * 2)),
-      RY(0.528 + 0.24 * push),
+      RY(0.47 + 0.214 * push),
       T(-0.191, 0, 0),
     );
     for (const s of [-1, 1]) {
@@ -99,7 +99,7 @@ function cast(t, _, date = "dec") {
                 RY(0.75 + 0.58 * push),
               )
             : hand(
-                T(0.336 + 0.035 * cos(phase * 3), 0.188, 1.128 + 0.057 * cos(phase * 2)),
+                T(0.373 + 0.048 * cos(phase * 3), 0.134, 1.182 + 0.081 * cos(phase * 2)),
                 RZ(-0.43),
                 RY(-0.32),
               )
@@ -116,7 +116,7 @@ function cast(t, _, date = "dec") {
       const elbow = joint(
         shoulder,
         palm,
-        V.sub(at(root, [-0.62, s * 0.63, -1]), base),
+        V.sub(at(root, [-0.74 + 0.18 * push, s * (0.51 + 0.138 * sin(phase * 2 + s)), -1]), base),
         0.318,
         0.294,
       );
@@ -138,7 +138,7 @@ function cast(t, _, date = "dec") {
       }
       for (const [i, x, y, z, az] of [
         [0, 8.987, 5.282, 0.83, -1.86],
-        [1, 6.59, 10.335, 3.955, 0.438],
+        [1, 5.09, 10.59, 3.897, 0.542],
       ]) {
         const post = chain(T(x, y, z), RZ(az));
         put(i ? "dove" : "lark", post);

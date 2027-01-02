@@ -197,11 +197,11 @@ def bag(m, p, ang):
         hue = []
         for j in range(16):
             a = j * tau / 16
-            roll = 0.021 + (0.066 + 0.016 * sin(phase)) * sin(t * 3.14) ** 0.43
+            roll = 0.021 + (0.055 + 0.019 * sin(phase)) * sin(t * 3.14) ** 0.43
             w = 0.143 - 0.04 * cos(t * 6.28) + 0.017 * cos(3 * a + 7 * t + phase)
             z = max(
                 0,
-                0.047
+                0.039
                 + roll * sin(a)
                 - 0.028 * cos(6.28 * t)
                 + 0.011 * sin(19 * t + phase + a * 2),
@@ -210,7 +210,11 @@ def bag(m, p, ang):
             hue.append(tint * (0.94 + 0.08 * sin(8 * a + 3 * t) - 0.14 * cos(6.28 * t)))
         rows.append(row)
         hues.append(hue)
-    m.chart(rows, hues, "paint", True, True, size=(19, 13))
+    m.chart(rows, hues, "sacking", True, True, size=(49, 23))
+    # Gathering stitches pull the mouth below the bulge. The seam follows
+    # the bag at its shoulder, with a short tail tucked in at the end.
+    m.tube([np.asarray(row[2]) for row in rows], 0.004, "7e6848", 4)
+    m.tube([np.asarray(row[6]) for row in rows], 0.004, "ae9771", 4)
     for s in [-1, 1]:
         o = p + xy(ang, length * 0.49 * s, 0.024)
         m.rod(o + xy(ang + 1.57, -0.112), o + xy(ang + 1.57, 0.112), 0.009, "796541", 5)
@@ -289,9 +293,9 @@ def cover(m):
             rows.append(row)
             hues.append(hue)
         m.chart(rows, hues, "sheet", size=(138, 246))
-        m.tube([row[0] for row in rows], 0.012, "aaa68e", 5)
+        m.tube([row[0] for row in rows], 0.006, "666657", 5)
         for j in (12, 38):
-            m.tube([np.array(p) + UP * 0.012 for p in rows[j]], 0.013, "b39f76", 5)
+            m.tube([np.array(p) + UP * 0.007 for p in rows[j]], 0.007, "967950", 5)
     for s in [0, 1]:
         for v in [0.098, 0.246, 0.493, 0.694, 0.876]:
             bag(
@@ -359,10 +363,19 @@ def fence(m):
                         ]
                         for z in [0.94, 1.034]
                     ],
-                    "d4b55b" if q % 3 else "484236",
+                    color("c7a847" if q % 3 else "483e31")
+                    * (0.93 + 0.12 * cos(k + 4 * j + q)),
                     "paint",
                 )
             if j == 1:
+                # A faded triangular caution pictogram on the gate sign.
+                centre = p + step * 0.5 + UP * 1.418 + xy(k * tau / 4 - 1.57, 0.026)
+                arrow = xy(k * tau / 4, 0.077)
+                a, b = centre - arrow - UP * 0.051, centre + arrow - UP * 0.051
+                tip = centre + UP * 0.072
+                m.tube([a, tip, b, a], 0.007, "473d32", 5)
+                m.rod(centre - UP * 0.012, centre + UP * 0.033, 0.009, "544635")
+                m.ball(centre - UP * 0.032, [0.009, 0.009, 0.008], "544635", 6, 4)
                 m.box(
                     p + step * 0.5 + UP * 1.431,
                     [0.171, 0.021, 0.119],

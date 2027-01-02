@@ -8,8 +8,9 @@ import json
 
 import numpy as np
 from build import scene
-from grade import NURSERY, WELL, ground
+from grade import BAY, NURSERY, PIER, WELL, ground
 from grid import survey
+from mill import half
 from shared.check import state
 from shared.geometry import K, X, Y
 
@@ -60,6 +61,13 @@ def clearance(date, box, parts, v, group, m):
             top = box[f"crown{index:02}"][1][2]
             assert 2 <= top - ground(x, y) <= 3, (index, top - ground(x, y))
         assert box["grape"][1][2] < box["brickwork"][1][2]
+        # Keep whole triangles outside the reveal. A loose leaf in the
+        # aperture has no masonry behind it to support the runner.
+        centre = PIER + 1.5 * BAY
+        xs = v[group(p["grape"]), 0] / K
+        assert np.all(
+            (xs.max(axis=1) <= centre - half) | (xs.min(axis=1) >= centre + half)
+        )
         assert sum(t == "stake" for _, t, _ in m.sites) == 6
         for name in scene.movable:
             if name in box:

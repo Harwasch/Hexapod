@@ -50,7 +50,8 @@ class Technician(CrewModel):
         if self.name.startswith("wing"):
             v = v * 1.14
         if self.name in ("glove", "gloveR"):
-            c = color(c).mean(axis=-1, keepdims=True) * [0.37, 0.79, 0.91]
+            v = v * np.array([0.934, 0.931, 0.904])
+            c = color(c).mean(axis=-1, keepdims=True) * [0.37, 0.78, 0.88]
         super().chart(v, c, mat, wrap, caps, size)
 
 
@@ -281,7 +282,7 @@ def create():
     m.rod([-0.092, 0, 0], [0.127, 0, 0], 0.017, "475254", 12)
     m.rod([0.126, 0, 0], [0.191, 0, 0], 0.011, "b8b5a3", 10)
     m.part("probe")
-    m.rod([-0.085, 0, 0], [0.17, 0, 0], 0.026, "b19a49", 12)
+    m.rod([-0.085, 0, 0], [0.17, 0, 0], 0.022, "b19a49", 12)
     m.rod([0.168, 0, 0], [0.53, 0, 0], 0.011, "838886", 9)
     m.rod([0.52, 0, 0], [0.605, 0, 0], 0.02, "494b49", 10)
     m.part("meter")
