@@ -130,3 +130,28 @@ private func view(_ layout: FlightLayout, follow: Bool, zoom: Double = 1) -> Roo
     #expect(MissionDisplay.areaName(at: p, in: [area]) == nil)
   }
 }
+
+#if DEBUG
+  @Test func glideRehearsalCanPauseOnTheWayHome() {
+    var demo = DroneWalkthrough()
+    demo.action()
+    demo.advance(4.3)
+    for _ in 0..<3 {
+      demo.action()
+      demo.advance(2)
+    }
+    demo.action()
+    for _ in 0..<3 { demo.advance(2) }
+    demo.flow.pause()
+    demo.advance(8)
+    #expect(demo.flow.stage == .paused)
+    demo.comeHome()
+    #expect(demo.flow.stage == .home && demo.flow.mayPause && !demo.flow.mayComeHome)
+    demo.flow.pause()
+    demo.advance(3)
+    #expect(demo.flow.stage == .paused && demo.clear == nil)
+    demo.flow.carryOn()
+    demo.advance(2)
+    #expect(demo.flow.stage == .home && demo.clear != nil)
+  }
+#endif

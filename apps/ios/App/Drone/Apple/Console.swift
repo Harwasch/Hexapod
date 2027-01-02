@@ -107,7 +107,7 @@
       if stage == .ready, let mission {
         return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
       }
-      return display.title
+      return display.flightTitle
     }
     #if DEBUG
       private var demo = DroneWalkthrough()
@@ -164,6 +164,33 @@
         fraction = demo.fraction
       }
     #endif
+
+    func togglePause() {
+      let resume = display.flow.paused
+      #if DEBUG
+        if isFixture {
+          if resume { demo.flow.carryOn() } else { demo.flow.pause() }
+          reflect()
+          return
+        }
+      #endif
+      guard let mission else { return }
+      Task {
+        if resume { await mission.carryOn() } else { await mission.pause() }
+      }
+    }
+
+    func comeHome() {
+      #if DEBUG
+        if isFixture {
+          demo.comeHome()
+          reflect()
+          return
+        }
+      #endif
+      guard let mission else { return }
+      Task { _ = await mission.comeHome() }
+    }
 
     func stop(background: Bool = false) {
       guard stage.needsStop || (stage == .ready && busy) else { return }
