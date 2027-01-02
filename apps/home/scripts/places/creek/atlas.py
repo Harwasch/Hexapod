@@ -177,6 +177,19 @@ def dirt(folder, date, light):
                 (x - u) / rx, (y - w - (0.14 * (x - u) if u == 3.77 else 0)) / ry
             )
             c *= (1 - 0.4 * smooth(2 - dist))[..., None]
+    if date in ("dec", "sim"):
+        # Sun on the planted banks. Roll off the brightest gravel and worn ground.
+        sun = np.array([1.31, 1.29, 1.18]) + (grass * (1 - worn))[..., None] * [
+            0.05,
+            0.061,
+            0.02,
+        ]
+        sun = mix(sun, np.array([1.31, 1.34, 1.29]), pool)
+        lit = c * light * sun
+        lit = np.minimum(lit, 192) + 51 * (1 - np.exp(-np.maximum(0, lit - 192) / 51))
+        return mix(lit, sky, (0.07 + 0.126 * reflected) * pool)
+    if date == "eve":
+        light = light * (1 + pool[..., None] * [0.116, 0.143, 0.196])
     return mix(c * light, sky, (0.06 + 0.105 * reflected) * pool)
 
 
@@ -347,6 +360,15 @@ def atlas(m, folder, date, lighting, shade):
                 (x[:, None, None] + np.arange(dx)[None, None, :]) % 350,
             ]
             c *= np.clip(val / t.mean(), 0.59, 1.44)[..., None]
+        if mat == "channel":
+            # Small pebbles in the bottom band, coloured by the water above.
+            v, u = np.indices((dy, dx))
+            pebbles = np.sin(
+                (y[:, None, None] + v) * 1.95 + (x[:, None, None] + u) * 2.11
+            )
+            c *= 1 + 0.29 * (pebbles * (v[None] < 8))[..., None]
+            if date == "eve":
+                c *= [0.79, 0.73, 0.75]
         if mat == "enamel":
             # Dirt in the low parts of the basin and chips along the rolled rim.
             v, u = np.indices((dy, dx))

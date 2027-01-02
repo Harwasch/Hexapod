@@ -81,6 +81,7 @@ import { studioDraw, studioShadow } from "./studio.js";
     void main(){ O=p.xyz*q.y+q.x; vec4 x=m*vec4(O,1.); w=x.xyz; N=mat3(m[0].xyz,m[1].xyz,m[2].xyz)*n.xyz; C=c; gl_Position=vp*x; }`;
   const FS = (
     live,
+    rim,
   ) => `precision highp float; varying vec3 w,N,O; varying vec4 C; ${window.Place.NOISE} uniform vec3 eye; uniform float eve,only,k,red; uniform vec3 wa,wb,wc,ws,wh,wt,lamp; uniform mat4 ca,cb; uniform sampler2D da,db; uniform vec2 ck; uniform float tall; ${live}
     void main(){ if(tall>0.&&((eye.x<0.&&w.x<(w.z>tall?.45:-.03))||(eye.y>4.6&&w.y>(w.z>tall?4.3:4.63)))) discard; // goes away together with its wall
       vec3 n=normalize(N),v=normalize(eye-w); if(dot(n,v)<0.) n=normalize(n-1.1*dot(n,v)*v); float a=k;
@@ -90,7 +91,16 @@ import { studioDraw, studioShadow } from "./studio.js";
       vec3 l=lamp-w; float d=length(l); vec3 nite=mix(vec3(.2,.17,.17),vec3(.3,.29,.36),up)+vec3(1.5,.92,.5)*max(dot(n,l/d)*.8+.2,0.)/(.45+.5*d*d)+vec3(.1,.13,.22)*max(dot(n,L),0.);
       vec3 li=mix(day,nite,eve); float ao=mix(.55,1.,clamp(w.z*3.2+up*.7,0.,1.)); vec3 h=normalize(L+v); float sp=pow(max(dot(n,h),0.),46.)*.22*(1.-eve*.7);
       float id=C.a*255.,tx=1.; vec3 base=C.rgb; if(id>20.&&id<40.) base*=ws; else if(id>80.&&id<100.) base=wh; else if(id>100.&&id<140.) base=mix(wa,wb,smoothstep(.3,.75,dot(C.rgb,vec3(.33)))); else if(id>160.&&id<200.) base*=wc; else if(id>200.&&id<220.) base*=wt; if(id>40.&&id<80.) tx=.86+.28*n3(vec3(O.x*70.,O.y*170.,O.z*170.)); else if(id>80.&&id<100.) tx=.7+.6*n3(vec3(O.x*60.,O.y*60.,O.z*22.)*4.); else if(id<140.&&id>100.) tx=.9+.13*sin(O.z*560.+2.*sin(atan(O.y,O.x)*46.))+.08*n3(O*220.); else if(id<200.&&id>160.) tx=.88+.24*n3(vec3(O.x*340.,O.y*340.,O.z*90.)); if(id>40.&&id<200.) sp*=.25;
-      vec3 c=pow(base,vec3(1.08))*tx*li*ao+sp; c=mix(c,C.rgb*1.15,step(.95,C.a)); c=mix(c,vec3(1.,.3,.26),red); gl_FragColor=vec4(c*a,a); }`;
+      vec3 c=pow(base,vec3(1.08))*tx*li*ao+sp;
+      ${
+        rim
+          ? `// Warm grazing light along the shoulders and feather edges.
+      float edge=1.-clamp(abs(dot(n,v)),0.,1.);
+      float rim=pow(edge,2.)*max(dot(n,normalize(vec3(-1.34,1.24,.45))),0.);
+      c+=eve*vec3(.96,.66,.37)*rim;`
+          : ""
+      }
+      c=mix(c,C.rgb*1.15,step(.95,C.a)); c=mix(c,vec3(1.,.3,.26),red); gl_FragColor=vec4(c*a,a); }`;
   const DV = `precision highp float; attribute vec3 p; uniform vec3 lo,sz; uniform mat4 vp; varying float d; void main(){ gl_Position=vp*vec4(lo+p*sz,1.); d=gl_Position.w; }`;
   const DF = `precision highp float; varying float d; void main(){ float x=clamp(d/9.,0.,.9999); vec3 e=fract(x*vec3(1.,255.,65025.)); e-=e.yzz*vec3(1./255.,1./255.,0.); gl_FragColor=vec4(e,1.); }`;
   // real shadows: the thing itself, pressed flat along the light
@@ -110,7 +120,7 @@ import { studioDraw, studioShadow } from "./studio.js";
         n = meta.verts;
       this.E = E;
       this.meta = meta;
-      this.P = E.prog(VS, FS(window.Place.SEES));
+      this.P = E.prog(VS, FS(window.Place.SEES, meta.rimLight));
       this.D = E.prog(DV, DF);
       this.S = E.prog(CV, CF);
       const buf = (k, d) => {
@@ -279,7 +289,8 @@ import { studioDraw, studioShadow } from "./studio.js";
         g.shade(cam, B.slice(C.shore), q, sun, room, C.waterline);
       } else if (g) g.shade(cam, B, q, sun, room);
       this.draw(cam, A, { eve: e, k });
-      if (g) g.draw(cam, B, { eve: e, k });
+      // Outdoors at dusk the sky still fills the shaded side of a figure.
+      if (g) g.draw(cam, B, { eve: e * (C.dusk ?? 1), k });
     }
     depthPass(s, c) {
       const E = this.E,

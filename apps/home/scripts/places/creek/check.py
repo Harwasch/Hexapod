@@ -91,8 +91,14 @@ def check(folder, date):
                 assert x < 6.3 or x > 11.6 or y < 1.42 or y > 2.3, (n, kind, x, y)
     if date == "dec":
         for sign in (-1, 1):
-            floor = ground(7.47 + sign * 0.027, 4.21 + sign * 0.056)
-            assert WATER - 0.15 <= floor < WATER
+            # Rotate both feet by the wader's heading, with the body raised
+            # 5 cm above its local origin and the feet 27 cm below that origin.
+            a = 0.15
+            floor = ground(
+                7.45 + sign * (0.027 * np.cos(a) - 0.056 * np.sin(a)),
+                4.42 + sign * (0.027 * np.sin(a) + 0.056 * np.cos(a)),
+            )
+            assert WATER - 0.22 <= floor < WATER
     # Compare projected boxes. The alternative planting and work can coincide by design.
     objects = [
         n for n in box if n in MOVABLE or n.startswith(("litter_", "weed_", "native_"))

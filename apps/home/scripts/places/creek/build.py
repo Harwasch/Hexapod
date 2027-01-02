@@ -97,6 +97,15 @@ def bake(m, folder, time, mode):
         light[mask[first:]] * 0.72
         + ([0.37, 0.34, 0.39] if time == "eve" else [0.73, 0.71, 0.64])
     )
+    if time in ("dec", "sim"):
+        # Slightly stronger warm key on leaf tips facing the sun.
+        for start, rows, cols, mat, _ in m.charts:
+            if mat in ("leaf", "twig"):
+                sl = slice(start, start + rows * cols)
+                key = np.clip(
+                    light[sl.start - first : sl.stop - first].mean(axis=1), 0, 1
+                )
+                shade[sl] *= 1 + (0.61 + key[:, None]) * np.array([0.35, 0.283, 0.123])
     ground = np.asarray(
         Image.open(folder / "ground.png").convert("RGB").resize((W, H)), float
     )[::-1]

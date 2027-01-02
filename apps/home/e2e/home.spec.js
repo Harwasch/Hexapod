@@ -181,7 +181,7 @@ test("keeps the chosen place in the middle, with another on either side", async 
   }
   await page.waitForTimeout(150);
   await page.mouse.up();
-  await rests("garden", "living", "factory");
+  await rests("creek", "living", "factory");
   await page.locator('#reel [data-p="factory"]').click();
   await rests("living", "factory", "warehouse");
 });

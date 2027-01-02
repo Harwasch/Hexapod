@@ -5,7 +5,7 @@ from math import sin, tau
 
 import numpy as np
 
-from geometry import WATER, X, Y, color, xy
+from geometry import UP, WATER, X, Y, color, xy
 
 NX, NY = 104, 96
 
@@ -100,10 +100,32 @@ def terrain(m):
                     a = q
                 else:
                     b = q
+
+            # A level meniscus and dark column above a gravel bed, even
+            # where the bank slopes toward the cut plane. No per-quad facets.
+            def profile(q):
+                d = WATER - q[2]
+                gravel = min(0.065, 0.31 * d)
+                lip = min(0.016, 0.13 * d)
+                return [
+                    q,
+                    q + UP * gravel * 0.72,
+                    q + UP * gravel,
+                    q + UP * d * 0.66,
+                    q + UP * (d - lip),
+                    q + UP * d,
+                ]
+
             m.chart(
-                [[a, b], [[*a[:2], WATER], [*b[:2], WATER]]],
-                [color("303d36"), color("81978b")],
-                "paint",
+                list(zip(profile(a), profile(b))),
+                list(
+                    map(
+                        color,
+                        ["645840", "918066", "383e32", "414f42", "556659", "92a399"],
+                    )
+                ),
+                "channel",
+                size=(8, 29),
             )
     m.part("water")
     # Submerged geometry is retained in the cross section. Cycles sees through the

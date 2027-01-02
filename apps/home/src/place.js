@@ -99,6 +99,7 @@
   // the detailed cut-out. Use this same test in every pass, including scans.
   const sprig = (paint = false) => `
     uniform sampler2D sprigs;
+    float edgeCoverage=1.;
     float leaf(vec2 t) {
       if (t.y < .890625 || t.x >= .6875) return 1.;
       vec2 q=t*256.;
@@ -107,6 +108,9 @@
       vec2 uv=(vec2(mod(i,4.),floor(i*.25))+st)/4.;
       float mask=texture2D(sprigs,uv).${paint ? "g" : "r"};
       if(mask<.285) discard;
+      // Soften surviving edge fragments with the existing filtered sample.
+      // The cut threshold stays identical for depth, colour and picking.
+      edgeCoverage=.54+.46*smoothstep(.285,.48,mask);
       return .61+.64*mask;
     }`;
 
@@ -187,7 +191,7 @@
         a=mix(1.,seen,useCov); if(a<.03) discard; c=mix(vec3(.055,.059,.059),c,a);
       }
       if(dir!=0.){ float s=abs(w.x+w.y*.35+(n-.5)*.5-cut); c=mix(vec3(1.),c,smoothstep(0.,.05,s)); }
-      c=mix(c,vec3(.2,.21,.215),stub); c=mix(c,vec3(.93),cap*.9); c+=lift; gl_FragColor=vec4(c*ghost,ghost); }`;
+      c=mix(c,vec3(.2,.21,.215),stub); c=mix(c,vec3(.93),cap*.9); c+=lift; gl_FragColor=vec4(c*ghost,ghost)${cutout ? "*edgeCoverage" : ""}; }`;
   const PV = `precision highp float; attribute vec3 p; attribute vec2 t; uniform vec3 lo,sz; varying vec3 w; void main(){ w=lo+p*sz; gl_Position=vec4(t*2.-1.,0.,1.); }`;
   const PF = `precision highp float; varying vec3 w; uniform vec3 at,eye; uniform vec2 rad,amt; ${NOISE}
     void main(){ float d=distance(w,at)*(1.+.25*(n3(w*4.)-.5)); float s=(1.-smoothstep(rad.x*.45,rad.x,d))*amt.x, k=(1.-smoothstep(rad.y*.3,rad.y,d))*amt.y; gl_FragColor=vec4(s,k,0.,1.); }`;
@@ -195,6 +199,30 @@
   const LF = `precision highp float; varying float a; uniform vec4 col; uniform float dot_; void main(){ float k=1.; if(dot_>0.){ float d=length(gl_PointCoord-.5); k=1.-smoothstep(.4,.5,d);} gl_FragColor=vec4(col.rgb,1.)*col.a*a*k; }`;
   const SV = `precision highp float; attribute vec4 q; uniform mat4 vp; varying vec2 c; void main(){ c=q.zw; gl_Position=vp*vec4(q.xy,.021,1.); }`;
   const SF = `precision highp float; varying vec2 c; uniform float k; void main(){ vec2 d=max(abs(c)-.52,0.)/.48; float a=pow(1.-clamp(length(d),0.,1.),2.)*k; gl_FragColor=vec4(0.,0.,0.,a); }`;
+
+  // At 16 pixels per shoot and below, use the outline of the whole
+  // spray. Filter density within one tile so disconnected blades form
+  // small contiguous clusters without leaking into the next species.
+  function farCrown(data, n, x, y, size, hist) {
+    const last = size - 1;
+    const density = (u, v) => data[((y + clamp(v, 0, last)) * n + x + clamp(u, 0, last)) * 4 + 2];
+    hist.fill(0);
+    for (let j = 0; j < size; j++)
+      for (let i = 0; i < size; i++) {
+        const index = ((y + j) * n + x + i) * 4;
+        const total =
+          4 * density(i, j) +
+          2 * (density(i + 1, j) + density(i - 1, j) + density(i, j + 1) + density(i, j - 1)) +
+          density(i + 1, j + 1) +
+          density(i - 1, j - 1) +
+          density(i + 1, j - 1) +
+          density(i - 1, j + 1);
+        const weight = size === 16 ? 0.57 : 1;
+        const alpha = Math.round(data[index] * (1 - weight) + (weight * total) / 16);
+        data[index] = alpha;
+        hist[alpha]++;
+      }
+  }
 
   class Engine {
     constructor(gl, canvas) {
@@ -285,7 +313,8 @@
             for (let j = y; j < y + size; j++)
               for (let i = x; i < x + size; i++) {
                 const p = (2 * j * 2 * n + 2 * i) * 4;
-                let sum = 0;
+                let sum = 0,
+                  area = 0;
                 // A scan texel can span dozens of mask texels. Retain the
                 // footprint for painting even if a thin leaf is subpixel.
                 let touched = false;
@@ -293,13 +322,16 @@
                   const a = finer[p + d];
                   sum += a;
                   if (a >= 73) cover++;
+                  area += level === 1 ? (a >= 73 ? 255 : 0) : finer[p + d + 2];
                   if (level === 1 ? a >= 73 : finer[p + d + 1]) touched = true;
                 }
                 const value = Math.round(sum / 4);
                 hist[value]++;
                 out[(j * n + i) * 4] = value;
                 out[(j * n + i) * 4 + 1] = touched ? 255 : 0;
+                out[(j * n + i) * 4 + 2] = Math.round(area / 4);
               }
+            if (size <= 16 && size >= 4) farCrown(out, n, x, y, size, hist);
             let cut = 255,
               left = Math.round(cover / 4);
             while (cut > 1 && hist[cut] < left) left -= hist[cut--];

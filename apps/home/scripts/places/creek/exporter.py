@@ -49,6 +49,8 @@ def export(m, path, uv=None, normals=None):
         ]
         lo, hi = lo.tolist(), hi.tolist()
     meta = {"verts": len(data), "idx": len(idx), "lo": lo, "hi": hi, "parts": parts}
+    if kit:
+        meta["rimLight"] = True
     if any(q[3] == "twig" for q in m.charts):
         meta["sprigs"] = True
     raw = json.dumps(meta).encode() + b"\n" + b"".join(s.tobytes() for s in streams)

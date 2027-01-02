@@ -131,7 +131,7 @@ async function runPage(label) {
   const frames = {};
   for (const key of cases) {
     frames[key] = await p.evaluate((key) => window.sample(key), key);
-    console.log(label, key, frames[key].map((q) => q[2]).join(","));
+    console.info(label, key, frames[key].map((q) => q[2]).join(","));
     writeFileSync(join(root, label + ".json"), JSON.stringify(frames));
   }
   await p.close();
@@ -151,7 +151,7 @@ try {
     table.push(key + "\t" + row.join("\t"));
   }
   writeFileSync(join(root, "pixels.tsv"), table.join("\n") + "\n");
-  console.log(table.join("\n"));
+  console.info(table.join("\n"));
   if (failed) throw Error(failed + " changed captures");
 } finally {
   await b.close();

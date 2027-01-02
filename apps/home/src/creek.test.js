@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { decode } from "./mesh.js";
 
+const noop = () => undefined;
 const load = (n) => {
   const data = readFileSync("models/creek/" + n + ".mesh");
   expect(data.length).toBeLessThanOrEqual(1000000);
@@ -34,15 +35,15 @@ test("the cut soil is outside camera coverage even when the surface is live", ()
         drawn[parts.find((p) => p.start * 4 === offset).name] = mix;
       },
     },
-    { get: (o, n) => o[n] ?? (() => {}) },
+    { get: (o, n) => o[n] ?? noop },
   );
   const engine = Object.assign(Object.create(P.Engine.prototype), {
     states: { dec: { parts, mask: true } },
     gl,
     trees: { u: { live: "live" } },
-    bind() {},
-    eyes() {},
-    blow() {},
+    bind: noop,
+    eyes: noop,
+    blow: noop,
   });
   engine.draw("dec", { eye: [2.5, -1, 3] }, { live: { mix: 1 } });
   expect(drawn.section).toBe(0);
@@ -105,6 +106,7 @@ test.each(["look", "tidy", "carry", "clean"])("%s can finish on the surveyed pat
   if (j === "look") expect(bot.n).toBe(4);
 });
 test("a loop closes and both people keep a planted boot", () => {
+  expect(load("gear").meta.rimLight).toBe(true);
   const gear = load("gear").meta.parts;
   for (let i = 0; i < 160; i++) {
     const c = W.cast(i / 10),
@@ -173,7 +175,7 @@ test("leaf mipmaps retain the area of a broken silhouette", () => {
   let first;
   engine.tex = () => ({});
   engine.gl = {
-    texParameteri() {},
+    texParameteri: noop,
     texImage2D(_, level, _format, w, h, _b, _f, _t, data) {
       if (level === 1) first = data;
     },
@@ -183,14 +185,33 @@ test("leaf mipmaps retain the area of a broken silhouette", () => {
   expect(first[4]).toBeLessThan(73);
   expect(first[(256 + 1) * 4]).toBeLessThan(73);
 });
+test("the small crown groups the blades and leaves adjacent tiles empty", () => {
+  const engine = Object.create(P.Engine.prototype);
+  const mask = new Uint8Array(512 * 512 * 4);
+  // A broken shoot with a gap eight pixels wide across its middle.
+  for (let y = 16; y < 112; y++)
+    for (let x = 24; x < 104; x++) if (x < 56 || x >= 64) mask[(512 * y + x) * 4] = 192;
+  let far;
+  engine.tex = noop;
+  engine.gl = {
+    texParameteri: noop,
+    texImage2D(_, level, _format, w, h, _b, _f, _t, data) {
+      if (w === 64) far = data;
+    },
+  };
+  engine.leafTexture(mask);
+  expect(far[4 * (64 * 7 + 7)]).toBeGreaterThan(0);
+  expect(far[4 * (64 * 7 + 16)]).toBe(0);
+});
+
 test("scan painting retains a narrow leaf below the resolution of the coverage map", () => {
   const engine = Object.create(P.Engine.prototype);
   const mask = new Uint8Array(512 * 512 * 4);
   for (let y = 40; y < 46; y++) mask[4 * (42 + 512 * y)] = 180;
   let coarse;
-  engine.tex = () => {};
+  engine.tex = noop;
   engine.gl = {
-    texParameteri() {},
+    texParameteri: noop,
     texImage2D(_, level, _format, w, h, _b, _f, _t, data) {
       if (w === 16) coarse = data;
     },
@@ -274,21 +295,23 @@ test("the crew work in both open reaches and wildlife returns today", () => {
 test("separate water shadows retain the heron and insects in the colour pass", () => {
   const drawn = [],
     shaded = [];
+  let dusk;
   const g = {
     meta: load("gear").meta,
     shade(_cam, list, _q, _sun, _room, plane) {
       shaded.push([plane, list.map(([n]) => n)]);
     },
-    draw(_cam, list) {
+    draw(_cam, list, { eve }) {
+      dusk = eve;
       drawn.push(...list.map(([n]) => n));
     },
   };
   const kit = Object.assign(Object.create(P.Kit.prototype), {
     gear: g,
     meta: { parts: {} },
-    blobs() {},
-    shade() {},
-    draw() {},
+    blobs: noop,
+    shade: noop,
+    draw: noop,
   });
   const c = W.cast(0);
   kit.cast({}, c);
@@ -296,6 +319,9 @@ test("separate water shadows retain the heron and insects in the colour pass", (
   expect(shaded[1][0]).toBe(c.waterline);
   expect(shaded[1][1]).toContain("wader");
   expect(drawn).toEqual(c.L.map(([n]) => n));
+  kit.cast({}, c, { eve: 1 });
+  expect(dusk).toBeGreaterThan(0);
+  expect(dusk).toBeLessThan(1);
 });
 
 test("the carrier moves over the supporting foot", () => {

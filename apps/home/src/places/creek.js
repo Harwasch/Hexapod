@@ -195,14 +195,14 @@ import survey from "./creek/survey.json";
     }
   }
   function wildlife(t, put) {
-    const bird = frame([7.47, 4.21, -0.44], 0.15);
+    const bird = frame([7.45, 4.42, -0.39], 0.15);
     put("wader", bird);
     put(
       "waderHead",
       bird,
       T(0.215, 0, 1.109),
       RZ(0.35 * Math.sin((t * pi) / 4)),
-      RY(0.25 + 0.14 * Math.sin((t * pi) / 2)),
+      RY(0.165 + 0.12 * Math.sin((t * pi) / 2)),
     );
     for (let i = 0; i < 4; i++) {
       const a = (t * pi) / 4 + i * 1.83;
@@ -227,7 +227,16 @@ import survey from "./creek/survey.json";
     crew(t, put, blobs);
     const shore = L.length;
     if (date !== "jul") wildlife(t, put);
-    return { L, blobs, contactZ: 0.001, move: null, all: period, shore, waterline: -0.44 * k };
+    return {
+      L,
+      blobs,
+      dusk: 0.42,
+      contactZ: 0.001,
+      move: null,
+      all: period,
+      shore,
+      waterline: -0.44 * k,
+    };
   }
   const bytes = (s) => Uint8Array.from(atob(s), (a) => a.charCodeAt(0));
   // Row zero faces the viewer. Closed cells are water (1), slope (2),
@@ -364,7 +373,7 @@ import survey from "./creek/survey.json";
     dir: "creek/",
     k,
     days: ["2024", "2025", "Today"],
-    lamp: [2.7, 1.6, 1.9],
+    lamp: [1.46, 1.84, 1.68],
     sun: [1.34, -1.24],
     room: [0, 0, 5, 4.6],
     eyes: [

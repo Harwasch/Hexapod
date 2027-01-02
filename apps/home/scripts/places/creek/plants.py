@@ -59,15 +59,15 @@ def reed(m, p, cut):
         h = np.clip(
             h + 0.41 * sin(i * 1.35 + x) + 0.56 * sin(1.22 * x - 1.83 * y), 5, 6.93
         )
-        if (2.06 < x < 3.58 or 10.68 < x < 11.89) and i % 5:
-            h *= 0.67 + 0.17 * sin(i + 1.66 * x)
+        if 2.06 < x < 3.58 and i % 5:
+            h *= 0.86 + 0.10 * sin(i + 1.66 * x)
         u = drift + xy(a, r.uniform(0.15, 0.88))
         if near:
-            u += xy(0.61, 0.71 * np.sign(x - 7.72))
+            u += xy(0.61, 0.18 * np.sign(x - 7.72))
         # A few older culms have lodged against their neighbours.
-        lodged = not cut and (pressed or r.random() < 0.073)
+        lodged = not cut and ((pressed and i % 3 == 0) or r.random() < 0.047)
         if lodged:
-            h = r.uniform(1.16, 3.48)
+            h = r.uniform(1.12, 2.43)
             u = xy(
                 (2.72 if near else -0.41) + r.uniform(-0.48, 0.32),
                 r.uniform(2.66, 4.16),
@@ -90,10 +90,10 @@ def reed(m, p, cut):
             m.rod(end, end + 0.005 * UP, 0.015, "603a24", 6)
             continue
         c = color(
-            r.choice(["6d9048", "708955", "6f9162", "91a467", "95a054", "c7b273"])
-        ) * [1.15 - 0.35 * green, 1 - 0.018 * green, 0.84 + 0.2 * green]
+            r.choice(["6a885e", "6e8765", "799869", "7c946d", "819769", "879468"])
+        ) * [1.025 - 0.076 * green, 1 - 0.018 * green, 0.97 + 0.07 * green]
         if lodged:
-            c = 0.6 * color("b08b58") + 0.4 * c
+            c = 0.37 * color("a49a73") + 0.63 * c
         m.tube(
             [stalk(t) for t in (0, 0.18, 0.39, 0.59, 0.77, 0.91, 1)],
             [0.027, 0.025, 0.021, 0.019, 0.014, 0.011, 0.007],
@@ -119,11 +119,11 @@ def reed(m, p, cut):
                 r.uniform(0.027, 0.045),
                 c * r.uniform(0.85, 1.2)
                 if t > r.uniform(0.24, 0.41)
-                else color("9e814e") * (0.82 + 0.24 * sin(j + a)),
+                else color("9a8659") * (0.82 + 0.24 * sin(j + a)),
                 xy(phi, -0.076, r.uniform(0.11, 0.32))
                 + xy(phi + 1.57, r.uniform(-0.09, 0.09)),
                 xy(phi + 1.57, 1.0, r.uniform(-0.49, 0.55)),
-                steps=5 if i % 3 else 4,
+                steps=5 if i % 2 else 4,
             )
         if not lodged and r.random() < 0.27 * (1 - green) + 0.051:
             for j in range(10):
@@ -272,6 +272,8 @@ def bunch(m, p, h):
         a = j * 2.4
         g = h * r.uniform(0.54, 1.33)
         g *= 0.85 + 0.29 * sin(4.1 * j + phase)
+        if 6.95 < p[0] < 8.97 and 2.7 < p[1] < 4.11:
+            g *= 0.36
         bases.append(p + xy(a, (0.146 + phase * 0.11) * g, -0.026))
         tips.append(xy(a, r.uniform(0.17, 0.79) * g * (1 + 0.4 * phase), g) + lean * g)
         widths.append(xy(a + 1.57, 0.004 + 0.006 * (1 + sin(3.1 * j + g * 45)) * 0.5))
@@ -394,8 +396,8 @@ def plant(m, date):
                 clumps.append(foot(x, y))
     if date in ("mar", "jul"):
         for j, p in enumerate(clumps):
-            # Flood-scoured break between two large colonies on the near bank.
-            if p[1] < stream(p[0]) and abs(p[0] - 7.72) < 0.95:
+            # The cleared access point is dug out completely rather than cut.
+            if date == "jul" and p[1] < stream(p[0]) and abs(p[0] - 7.72) < 0.95:
                 continue
             m.part("cane" + str(j // 5) if date == "mar" else "stubble")
             m.site(p, "reed")
@@ -451,10 +453,12 @@ def plant(m, date):
             if 6.4 < x < 7.86 and y < 3.4:
                 continue
             m.site(p, "sedge")
+            # Low cropped strip on the inside gravel lip, where the heron wades.
+            low = 6.66 < x < 8.96 and y < 4.22
             tuft(
                 m,
                 p,
-                r.uniform(0.42, 0.97),
+                r.uniform(0.42, 0.97) * (0.32 if low else 1),
                 "rush" if i % 5 == 2 else "sedge",
                 count=r.randint(13, 32),
             )
@@ -477,9 +481,22 @@ def plant(m, date):
             (2.45, 8.95),
             (4.54, 9.03),
             (11.95, 3.05),
+            (1.36, 0.32),
+            (3.94, 0.29),
+            (6.2, 0.31),
+            (9.28, 0.34),
+            (10.23, 0.32),
+            (12.49, 2.96),
+            (3.22, 3.36),
         ):
             for j in range(r.randint(9, 24) if y > 7 else r.randint(6, 12)):
                 u, v = x + r.uniform(-0.37, 0.37), y + r.uniform(-0.24, 0.24)
+                if (
+                    v < 0.11
+                    or (v < 0.65 and v > 0.46)
+                    or (12.2 < u < 12.48 and v < 2.9)
+                ):
+                    continue
                 p = foot(u, v)
                 m.site(p, "poppy")
                 bunch(m, p, r.uniform(0.12, 0.23))
