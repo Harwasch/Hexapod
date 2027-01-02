@@ -34,10 +34,52 @@
       case .land:
         pose = from ?? pose
         pose.point.y += (0.06 - pose.point.y) * eased(2.1)
-      case .lost, .stop: pose = from ?? pose
+      case .paused, .lost, .stop: pose = from ?? pose
       default: break
       }
       return pose
+    }
+  }
+
+  struct LastSeen: View {
+    let point: CGPoint
+
+    var body: some View {
+      Circle().strokeBorder(HexStyle.caution, lineWidth: 2)
+        .frame(width: 22, height: 22)
+        .overlay(Circle().fill(HexStyle.caution).frame(width: 6, height: 6))
+        .overlay {
+          Text("Last seen").font(.instrument(.body, strong: true)).fixedSize()
+            .padding(.horizontal, 10).padding(.vertical, 5).cameraGlass().offset(y: 34)
+        }
+        .position(point).allowsHitTesting(false)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Last seen")
+    }
+  }
+
+  struct AskedArea: View {
+    let outline: [CGPoint]
+    let name: String
+    let layout: FlightLayout
+
+    var body: some View {
+      let shape = Path { p in
+        p.addLines(outline)
+        p.closeSubpath()
+      }
+      ZStack {
+        shape.fill(HexStyle.caution.opacity(0.18))
+        shape.stroke(.black.opacity(0.48), lineWidth: 5)
+        shape.stroke(HexStyle.caution, lineWidth: 2.5)
+        if let arrow = layout.arrow(to: outline) {
+          Image(systemName: "arrow.right").font(.system(size: 17, weight: .bold))
+            .rotationEffect(.radians(arrow.radians))
+            .foregroundStyle(HexStyle.caution).frame(width: 32, height: 32)
+            .background(HexStyle.bg.opacity(0.85), in: Circle())
+            .position(arrow.point)
+        }
+      }.allowsHitTesting(false).accessibilityElement(children: .ignore)
+        .accessibilityLabel("Proposed area, " + name)
     }
   }
 
@@ -45,14 +87,13 @@
     let camera: RoomViewpoint
     let aircraft: AircraftImage
     let floor: Double
-    let home: World?
+    let ahead: WayAhead?
     let stage: DroneStage
     let preview: RecoveryPreview?
     let phase: Double
     let boxOffset: Double
     private let ink = HexStyle.ink
     private let warm = HexStyle.caution
-    private var quiet: Bool { preview?.offline == true }
     private var pin: CGPoint { camera.project(aircraft.point) }
     private var foot: CGPoint { camera.project(World(aircraft.point.x, floor, aircraft.point.z)) }
     private var symbol: String? {
@@ -60,7 +101,6 @@
         return preview == .unknown ? "questionmark" : preview == .reconnect ? "wifi" : nil
       }
       switch stage {
-      case .lost: return "scope"
       case .low: return "battery.25percent"
       case .stop: return "stop.fill"
       case .lock: return "viewfinder"
@@ -70,34 +110,20 @@
     var body: some View {
       ZStack {
         Canvas { context, _ in
-          if !quiet { footprint(&context) }
-          if preview == .reconnect {
-            for i in 0..<3 {
-              let wave = (phase * 0.55 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
-              let radius = 52 + wave * 85
-              let rect = CGRect(
-                x: pin.x - radius, y: pin.y - radius, width: radius * 2, height: radius * 2)
-              context.stroke(
-                Path(ellipseIn: rect), with: .color(ink.opacity(0.5 * (1 - wave))), lineWidth: 1)
-            }
-          }
-          if stage == .lost {
-            let extent = camera.sampleScale * 0.31 + sin(phase * 4) * 4
-            for x in [-1.0, 1.0] {
-              for y in [-1.0, 1.0] {
-                var corner = context
-                corner.translateBy(x: pin.x + extent * x, y: pin.y + extent * y * 0.65)
-                corner.scaleBy(x: x, y: y)
-                let bracket = Path {
-                  $0.addLines([CGPoint(x: -13, y: 0), .zero, CGPoint(x: 0, y: -13)])
-                }
-                corner.stroke(
-                  bracket, with: .color(warm), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-              }
-            }
+          footprint(&context)
+          if let points = ahead?.points, let next = points.last {
+            let path = Path { $0.addLines([pin] + points.map(camera.project)) }
+            let end = camera.project(next)
+            let ring = Path(ellipseIn: CGRect(x: end.x - 11, y: end.y - 11, width: 22, height: 22))
+            context.stroke(path, with: .color(.black.opacity(0.6)), lineWidth: 5)
+            context.stroke(path, with: .color(HexStyle.live),
+              style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 6]))
+            context.fill(ring, with: .color(HexStyle.bg.opacity(0.85)))
+            context.stroke(ring, with: .color(HexStyle.live), lineWidth: 2)
+            context.fill(Path(ellipseIn: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6)),
+              with: .color(HexStyle.live))
           }
           if preview == nil && [.turn, .lock, .explore].contains(stage) { cone(&context) }
-          context.opacity = quiet ? 0.54 : 1
           model(&context)
         }
         if let symbol {
@@ -141,19 +167,6 @@
         let radius = scale * (0.32 + 0.045 * cos(phase * 4))
         context.stroke(oval(radius), with: .color(ink.opacity(0.9)), lineWidth: 1.8)
         context.stroke(oval(radius + scale * 0.09), with: .color(ink.opacity(0.5)), lineWidth: 1.8)
-      }
-      if [.low, .home].contains(stage), let home {
-        let end = camera.project(home)
-        context.stroke(
-          Path { $0.addLines([p, end]) }, with: .color(ink),
-          style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [3, 9], dashPhase: phase * 24))
-        var target = context
-        target.translateBy(x: end.x, y: end.y)
-        target.scaleBy(x: 1, y: deck)
-        let disc = Path(ellipseIn: CGRect(x: -29, y: -29, width: 58, height: 58))
-        target.fill(disc, with: .color(.black.opacity(0.47)))
-        target.stroke(disc, with: .color(ink), lineWidth: 2)
-        target.draw(Text("H").font(.instrument(.title)), at: .zero)
       }
       if stage != .ready {
         context.stroke(
@@ -230,7 +243,7 @@
     private func model(_ context: inout GraphicsContext) {
       let a = aircraft.bearing - camera.yaw
       let k = camera.sampleScale * 0.39 / 260
-      let spin = stage != .ready && !quiet
+      let spin = stage != .ready
       let shell = GraphicsContext.Shading.linearGradient(
         Gradient(stops: [
           .init(color: Color(red: 254 / 255, green: 1, blue: 248 / 255), location: 0),

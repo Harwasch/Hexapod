@@ -278,22 +278,23 @@
   struct LiveQuestion: View {
     let console: DroneConsole
     let offer: FlightOffer
-    let small: Bool
+    let layout: FlightLayout
     private var area: AreaProposal { offer.question.target.area }
     private var cost: Int { Int(offer.question.target.batteryPercent.rounded(.up)) }
 
     var body: some View {
       FlightQuestionCard(
-        title: offer.text, name: area.name, cost: cost, small: small, door: offer.door != nil,
+        title: offer.text, name: area.name, cost: cost, layout: layout, door: offer.door != nil,
         no: { console.answer(.notNow, offer) }, yes: { console.answer(.scan, offer) },
         mute: { console.answer(.dontAsk, offer) }
       ) {
-        // The picture is of the door. The plan beside it shows exactly what a yes is about.
-        if offer.door == nil { map } else { map.frame(width: small ? 72 : 96) }
+        // This is the exact frame bound to the offer, never the current feed.
         if let picture = offer.picture?.cgImage {
           Color.clear.overlay {
             Image(decorative: picture, scale: 1).resizable().scaledToFill()
-          }.clipped()
+          }.clipped().accessibilityLabel(area.name)
+        } else {
+          map
         }
       }
     }

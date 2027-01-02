@@ -121,9 +121,10 @@
   struct MissionSurface: View {
     let place: MissionPlace
     let camera: RoomViewpoint
+    var greyed = false
     @State private var cloud = [DronePoint]()
     var body: some View {
-      DroneDollhouse(points: cloud, revision: cloud.count, camera: camera)
+      DroneDollhouse(points: cloud, revision: cloud.count, camera: camera, greyed: greyed)
         .frame(width: camera.size.width, height: camera.size.height)
         .task(id: place) {
           let site = place

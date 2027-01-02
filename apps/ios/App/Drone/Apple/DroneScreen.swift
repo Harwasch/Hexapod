@@ -8,6 +8,8 @@
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var following = true
     @State private var console: DroneConsole
     @State private var offset: Double = 0
     @State private var orbit = World(0, 0, 1)
@@ -15,6 +17,9 @@
     @State private var touching = false
     @State private var baseline = World(0, 0, 1)
     @State private var entered = 0.0
+    @State private var pausedAt = 0.0
+    @State private var pausedStage: DroneStage?
+    @State private var pausedFrom: AircraftImage?
     @State private var previous: AircraftImage?
     @State private var launchPoint: World?
     @State private var lastCentre: World?
@@ -28,7 +33,7 @@
     private var moving: Double { reduced ? 0 : console.tick / 1.2 }
     private var elapsed: Double { max(0, console.tick - entered) }
     private var adjustment: World {
-      if touching { return orbit }
+      if touching || stage.step == 4 { return orbit }
       let factor = reduced ? 0 : exp(-max(0, console.tick - release - 0.65) / 0.36)
       return World(0, 0, 1) + (orbit - World(0, 0, 1)) * factor
     }
@@ -48,6 +53,11 @@
       return AircraftImage(point: body.position, bearing: atan2(-ray.x, -ray.z))
     }
     private var aircraft: AircraftImage? { image(stage, time: elapsed) }
+    private var position: FlightPosition {
+      FlightPosition(
+        stage: preview?.offline == true ? .reconnecting : stage, point: aircraft?.point,
+        previous: lastCentre, ahead: console.display.ahead)
+    }
     private var coverage: Double {
       let value = console.display.progress.coverage
       if !console.isFixture { return value }
@@ -73,6 +83,10 @@
             ? .blocked
             : args.contains("--drone-unknown")
               ? .unknown : args.contains("--drone-reconnect") ? .reconnect : nil
+          if preview?.offline == true {
+            let point = AircraftImage.demo(.explore, time: 3.3, home: World(0.48, 0, 1.55), from: nil).point
+            _lastCentre = State(initialValue: point)
+          }
           _previewCharge = State(initialValue: preview == .blocked ? 16 : 84)
           _preview = State(initialValue: preview)
           _previewStage = State(initialValue: preview == nil ? nil : .lock)
@@ -85,7 +99,9 @@
       GeometryReader { proxy in
         let size = proxy.size
         let small = size.height < 730
-        let camera = viewpoint(size)
+        let layout = FlightLayout(size: size, stage: stage, card: flightCard,
+          largeText: type >= .xxLarge, bottomInset: proxy.safeAreaInsets.bottom)
+        let camera = viewpoint(layout)
         ZStack {
           RadialGradient(
             colors: [HexStyle.up, HexStyle.bg], center: .center,
@@ -100,7 +116,7 @@
             }
           }.accessibilityHidden(true)
           scene(camera)
-          if console.desk != nil {
+          if !stage.needsStop && console.desk != nil {
             PlanEditor(
               console: console, selected: $selected, floor: console.room?.floor ?? 0,
               camera: camera)
@@ -114,117 +130,54 @@
               camera: camera, pins: false)
           }
           if stage.step == 4 {
-            flightFade
-            if let aircraft {
-              FlightArtwork(
-                camera: camera, aircraft: aircraft, floor: console.room?.floor ?? 0, home: home,
-                stage: stage, preview: preview, phase: moving, boxOffset: boxOffset)
-              if preview == .blocked {
-                let p = camera.project(World(aircraft.point.x, 0, aircraft.point.z))
-                Color.clear.frame(width: 64, height: 64).contentShape(Rectangle())
-                  .gesture(
-                    DragGesture(coordinateSpace: .global).onChanged { value in
-                      boxOffset = value.translation.width
-                    }.onEnded { _ in
-                      if abs(boxOffset) > 54 { previewLand() }
-                      boxOffset = 0
-                    }
-                  )
-                  .accessibilityElement().accessibilityLabel("Move box")
-                  .accessibilityAction { previewLand() }
-                  .position(x: p.x + boxOffset, y: p.y - 12)
-              }
-            }
+            flight(layout, camera).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
           }
-          if stage.needsStop && stage != .launch && preview?.offline != true
-            && console.display.offer == nil && console.display.clear == nil && preview != .blocked
-          {
-            feed(size, small)
-          }
-          MissionHeading(title: title, step: stage.step, compact: small && stage == .explore)
-            .padding(.horizontal, 20).padding(.top, size.height * (small ? 0.13 : 0.15))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          HStack {
-            if console.desk != nil {
-              Button {
-                selected = 0
-                console.planBack()
-              } label: {
-                RoundIcon(symbol: "chevron.left")
-              }.accessibilityLabel("Back")
-            } else if !stage.needsStop && stage != .copy && stage != .done
-              && !(console.isFixture && stage.step == 5)
-            {
-              Button {
-                console.exit()
-                dismiss()
-              } label: {
-                RoundIcon(symbol: "xmark")
-              }
-              .accessibilityLabel("Close").disabled(console.busy)
-            }
-            Spacer()
-            if console.simulated {
-              SimulatedTag()
-            }
-          }.frame(height: 44).padding(.horizontal, 20)
-            .padding(.top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065)))
-            .frame(maxHeight: .infinity, alignment: .top)
-          if let receipt = console.receipt {
-            Text(receipt).font(.instrument(.body)).padding(12).cameraGlass()
-              .position(x: size.width / 2, y: size.height * 0.3).allowsHitTesting(false)
-          }
-          VStack(spacing: small ? 10 : 14) {
-            if stage.needsStop {
-              VStack(spacing: 0) {
-                // Before a question: that one ends with the landing anyway.
-                if let question = console.display.clear {
-                  ClearToLand(small: small) {
-                    impact(.medium)
-                    console.clearToLand(question)
-                  } wait: {
-                    impact(.light)
-                    console.waitToLand(question)
-                  }
-                } else if preview == .blocked {
-                  ClearToLand(small: small) { previewLand() } wait: {}
-                } else if console.display.line == .below {
-                  KeepBelowClear(small: small)
-                } else if let offer = console.display.offer, console.desk == nil {
-                  LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
-                    .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.24)))
-                } else if let door = console.display.door {
-                  Label(door.text, systemImage: door.fits ? "clock" : "door.left.hand.open")
-                    .font(.instrument(.label, strong: true)).lineLimit(1).minimumScaleFactor(0.7)
-                    .padding(.horizontal, 18).frame(minHeight: 44).cameraGlass()
-                    .transition(.opacity).allowsHitTesting(false)
-                    .accessibilityIdentifier("drone.door")
-                } else if let notice = console.display.line {
-                  Text(notice.rawValue).font(.instrument(.label, strong: true)).lineLimit(1)
-                    .minimumScaleFactor(0.7).padding(.horizontal, 18).frame(minHeight: 44)
-                    .cameraGlass().accessibilityIdentifier("drone.notice")
+          if !stage.needsStop {
+            MissionHeading(title: title, step: stage.step)
+              .padding(.horizontal, 20).padding(.top, size.height * (small ? 0.13 : 0.15))
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            HStack {
+              if console.desk != nil {
+                Button {
+                  selected = 0
+                  console.planBack()
+                } label: {
+                  RoundIcon(symbol: "chevron.left")
+                }.accessibilityLabel("Back")
+              } else if !stage.needsStop && stage != .copy && stage != .done
+                && !(console.isFixture && stage.step == 5)
+              {
+                Button {
+                  console.exit()
+                  dismiss()
+                } label: {
+                  RoundIcon(symbol: "xmark")
                 }
-                if (stage != .launch && preview?.offline != true) || console.display.offer != nil {
-                  FlightReadout(small: small) {
-                    if stage != .launch && preview?.offline != true { metrics }
-                  }
-                }
+                .accessibilityLabel("Close").disabled(console.busy)
+              }
+              Spacer()
+              if console.simulated {
+                SimulatedTag()
+              }
+            }.frame(height: 44).padding(.horizontal, 20)
+              .padding(.top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065)))
+              .frame(maxHeight: .infinity, alignment: .top)
+            VStack(spacing: small ? 10 : 14) {
+              if [.scanning, .copy, .wifi, .swap].contains(stage) {
+                metrics
+              }
+              if console.desk != nil {
+                PlanControls(
+                  console: console, selected: $selected, floor: console.room?.floor ?? 0, small: small
+                )
+              } else {
                 controls
               }
-            } else if [.scanning, .copy, .wifi, .swap].contains(stage) {
-              metrics
-            }
-            if !stage.needsStop && console.desk != nil {
-              PlanControls(
-                console: console, selected: $selected, floor: console.room?.floor ?? 0, small: small
-              )
-            } else if !stage.needsStop {
-              controls
-            }
-          }.padding(.horizontal, 20).padding(
-            .bottom, max(proxy.safeAreaInsets.bottom, size.height * (small ? 0.04 : 0.056))
-          )
-          .frame(maxHeight: .infinity, alignment: .bottom)
+            }.padding(.horizontal, 20).padding(
+              .bottom, max(proxy.safeAreaInsets.bottom, size.height * (small ? 0.04 : 0.056))
+            )
+            .frame(maxHeight: .infinity, alignment: .bottom)
+          }
         }.frame(width: size.width, height: size.height).clipped()
           .onChange(of: size, initial: true) { _, value in console.viewport = value }
       }
@@ -233,13 +186,31 @@
       .keepScreenAwake(stage != .done && stage != .wifi)
       .onChange(of: phase) { _, value in if value == .background { console.stop(background: true) }
       }
-      .onChange(of: console.display.body?.position) { _, point in
+      .onChange(of: position.live, initial: true) { _, point in
         if stage.step == 4, let point { lastCentre = point }
       }
       .onChange(of: stage) { old, value in
         if value.step != 4 { lastCentre = nil }
-        if previewStage == nil { previous = image(old, time: elapsed) }
-        entered = console.tick
+        if value == .ready {
+          following = true
+          orbit = World(0, 0, 1)
+        }
+        if console.isFixture && previewStage == nil {
+          if value == .paused {
+            pausedStage = old
+            pausedFrom = previous
+            pausedAt = elapsed
+          }
+          if old == .paused && value == pausedStage {
+            previous = pausedFrom
+            entered = console.tick - pausedAt
+          } else {
+            previous = image(old, time: elapsed)
+            entered = console.tick
+          }
+        } else {
+          entered = console.tick
+        }
         if value == .ready, let p = console.display.body?.position {
           launchPoint = World(p.x, console.room?.floor ?? 0, p.z)
         }
@@ -290,19 +261,136 @@
       }
     }
 
-    private var flightFade: some View {
-      LinearGradient(
-        stops: [
-          .init(color: HexStyle.bg.opacity(0.94), location: 0),
-          .init(color: HexStyle.bg.opacity(0.58), location: 0.24),
-          .init(color: HexStyle.bg.opacity(0.08), location: 0.42),
-          .init(color: HexStyle.bg.opacity(0.13), location: 0.60),
-          .init(color: HexStyle.bg.opacity(0.84), location: 0.83),
-          .init(color: HexStyle.bg.opacity(0.98), location: 1),
-        ], startPoint: .top, endPoint: .bottom
-      ).allowsHitTesting(false)
+    private var flightCard: FlightCard {
+      if console.display.clear != nil || preview == .blocked { return .clear }
+      if preview == .unknown || (!console.isFixture && (stage == .reconnecting || stage == .unresolved)) {
+        return .recovery
+      }
+      if console.display.line == .below { return .notice }
+      if console.display.offer != nil && console.desk == nil { return .offer }
+      if console.display.door != nil { return .door }
+      if console.display.line != nil { return .notice }
+      if console.error { return .error }
+      if console.receipt != nil { return .receipt }
+      return .none
     }
-    private func viewpoint(_ size: CGSize) -> RoomViewpoint {
+
+    @ViewBuilder private func flight(_ layout: FlightLayout, _ camera: RoomViewpoint) -> some View {
+      let floor = console.room?.floor ?? 0
+      let ahead = position.ahead
+      FlightFade()
+      if layout.card == .offer, let target = console.display.offer?.question.target.area {
+        AskedArea(
+          outline: target.outline.map { camera.project(World($0.x, target.floor ?? floor, $0.y)) },
+          name: target.name, layout: layout)
+      }
+      if position.lost {
+        if let last = position.lastSeen { LastSeen(point: camera.project(last)) }
+      } else if let aircraft {
+        FlightArtwork(
+          camera: camera, aircraft: aircraft, floor: floor, ahead: ahead,
+          stage: stage, preview: preview, phase: moving, boxOffset: boxOffset)
+        if preview == .blocked {
+          let p = camera.project(World(aircraft.point.x, 0, aircraft.point.z))
+          Color.clear.frame(width: 64, height: 64).contentShape(Rectangle())
+            .gesture(
+              DragGesture(coordinateSpace: .global).onChanged { value in
+                boxOffset = value.translation.width
+              }.onEnded { _ in
+                if abs(boxOffset) > 54 { previewLand() }
+                boxOffset = 0
+              }
+            )
+            .accessibilityElement().accessibilityLabel("Move box")
+            .accessibilityAction { previewLand() }
+            .position(x: p.x + boxOffset, y: p.y - 12)
+        }
+      }
+      if stage.needsStop {
+        let flow = console.display.flow
+        let heading = FlightHeading(layout: layout, title: title, simulated: console.simulated,
+          altitude: position.lost ? nil : (console.isFixture ? aircraft?.point.y : flow.telemetry?.height),
+          battery: charge, ahead: ahead, recording: flow.telemetry?.recording == true)
+        FlightControls(
+          layout: layout, following: $following, paused: flow.paused && stage == .paused,
+          mayPause: flow.mayPause, mayComeHome: flow.mayComeHome,
+          togglePause: console.togglePause, comeHome: console.comeHome,
+          stop: {
+            if previewStage == nil { console.stop() }
+            else if preview == .unknown {
+              preview = .reconnect
+              entered = console.tick
+            }
+          },
+          touchStop: {
+            if previewStage == nil && stage != .stop && stage != .land {
+              console.stop()
+              impact(.rigid)
+            }
+          },
+          heading: heading,
+          hasCamera: !position.lost && (console.isFixture || console.display.picture?.rgb != nil),
+          feed: { feed($0) },
+          card: { prompt(layout) })
+      }
+    }
+
+    @ViewBuilder private func prompt(_ layout: FlightLayout) -> some View {
+      switch layout.card {
+      case .clear:
+        if let question = console.display.clear {
+          ClearToLand(small: layout.compact) {
+            impact(.medium)
+            console.clearToLand(question)
+          } wait: {
+            impact(.light)
+            console.waitToLand(question)
+          }
+        } else if preview == .blocked {
+          ClearToLand(small: layout.compact) { previewLand() } wait: {}
+        }
+      case .offer:
+        if let offer = console.display.offer {
+          LiveQuestion(console: console, offer: offer, layout: layout).id(offer.question.id)
+        }
+      case .recovery:
+        if preview == .unknown {
+          Button {
+            preview = .reconnect
+            entered = console.tick
+          } label: { Text("Reconnect").panelAction() }
+        } else {
+          Button {
+            impact(.medium)
+            console.confirmGround()
+          } label: { Text("It’s on the ground").panelAction() }
+            .accessibilityIdentifier("drone.onGround")
+        }
+      case .door:
+        if let door = console.display.door {
+          Label(door.text, systemImage: door.fits ? "clock" : "door.left.hand.open")
+            .font(.instrument(.label, strong: true)).padding(14).flightGlass()
+            .accessibilityIdentifier("drone.door")
+        }
+      case .notice:
+        if console.display.line == .below {
+          KeepBelowClear(small: layout.compact)
+        } else if let notice = console.display.line {
+          Text(notice.rawValue).font(.instrument(.label, strong: true)).padding(14)
+            .flightGlass().accessibilityIdentifier("drone.notice")
+        }
+      case .error:
+        Label("Try again", systemImage: "exclamationmark.circle").padding(14).flightGlass()
+      case .receipt:
+        if let receipt = console.receipt {
+          Text(receipt).font(.instrument(.body)).padding(12).cameraGlass()
+        }
+      case .none: EmptyView()
+      }
+    }
+
+    private func viewpoint(_ layout: FlightLayout) -> RoomViewpoint {
+      let size = layout.size
       let map = stage == .space || console.desk != nil
       let w = size.width
       let h = size.height
@@ -319,34 +407,19 @@
         depth = room.limits[0] + room.limits[2]
         axis = -atan2(room.east.y, room.east.x)
       }
+      let fill = console.isFixture && stage != .done ? 0.58 + 0.42 * coverage : 1
+      let hand = adjustment
+      if stage.step == 4 {
+        return layout.viewpoint(
+          following: following, point: position.focus, centre: centre,
+          width: width, depth: depth, axis: axis, hand: hand, fraction: fill)
+      }
       if map {
         centre.y = floor
         let scale = min((w - 44) / width, h * (h < 730 ? 0.372 : 0.43) / depth)
         return RoomViewpoint(
           size: size, centre: centre, sampleScale: scale, yaw: axis, overhead: true,
           fraction: 1, anchor: PlanPoint(0.5, h < 730 ? 0.465 : 0.475))
-      }
-      let fill = console.isFixture && stage != .done ? 0.58 + 0.42 * coverage : 1
-      let hand = adjustment
-      if stage.step == 4 {
-        // Keep the room framed on loss of pose, but draw only a known aircraft.
-        let focus = aircraft?.point ?? lastCentre ?? centre
-        let follow = min(1, max(0, (focus.y - floor) / 1.32))
-        let returning = stage == .low || stage == .home
-        let dx = (home?.x ?? focus.x) - focus.x
-        let dz = (home?.z ?? focus.z) - focus.z
-        let pullback = min(1, elapsed * 5 / 1.8)
-        let distance = returning ? hypot(dx, dz) * pullback : 0
-        let yaw = hand.x + 0.86 + 0.07 * sin(moving * 0.24) - 0.12 * (focus.z - centre.z)
-        let tilt = min(1.4, max(0.32, hand.y + 1.04 - 0.36 * follow))
-        let scale = hand.z * h * (0.31 - 0.108 * follow - min(0.06, distance * 0.03))
-        let shift = returning ? dz * sin(yaw) * scale * 0.47 * pullback / w : 0
-        let x = preview == .blocked ? 0.34 : 0.5 - 0.065 * follow + shift
-        let y = preview == .blocked ? 0.39 : 0.51 - 0.052 * follow - min(0.065, distance * 0.06)
-        let lift = console.display.offer == nil && console.display.clear == nil ? 0 : (h < 730 ? 0.18 : 0.104)
-        return RoomViewpoint(
-          size: size, centre: focus, sampleScale: scale, yaw: yaw,
-          overhead: false, fraction: fill, pitch: tilt, anchor: PlanPoint(x, y - lift))
       }
       let drift = stage == .done && !reduced ? 0.58 * sin(elapsed / 5.8) : 0.07 * sin(moving * 0.36)
       let yaw = hand.x + (stage == .done ? 0.74 : console.heading) + drift
@@ -414,12 +487,9 @@
           }
         }.accessibilityHidden(true)
       } else {
-        DroneDollhouse(points: console.points, revision: console.revision, camera: c)
+        DroneDollhouse(points: console.points, revision: console.revision, camera: c, greyed: position.lost)
           .shadow(color: stage == .done ? .black.opacity(0.73) : .clear, radius: 20, y: 20)
-          .saturation(
-            preview?.offline == true ? 0 : stage == .lost ? 0.25 : stage == .stop ? 0.5 : 1
-          )
-          .colorMultiply(Color(white: preview?.offline == true ? 0.5 : stage == .lost ? 0.72 : 1))
+          .frame(width: size.width, height: size.height)
           .mask {
             if c.overhead { outlinePath(c) } else { Rectangle() }
           }
@@ -433,34 +503,17 @@
       }
     }
 
-    @ViewBuilder private func feed(_ size: CGSize, _ small: Bool) -> some View {
-      let width: Double = small ? (preview == .blocked ? 96 : 112) : 144
-      let target = CGSize(width: width, height: width * 2 / 3)
-      if console.isFixture || console.display.picture?.rgb != nil {
-        ZStack(alignment: .topLeading) {
-          if console.isFixture {
-            DroneDollhouse(
-              points: console.points, revision: console.revision,
-              camera: RoomViewpoint(
-                size: target, sampleScale: width * 0.625, yaw: aircraft?.bearing ?? 0.95,
-                overhead: false, fraction: 1,
-                eye: aircraft?.point, pitch: 0.26))
-          } else if let frame = console.display.picture?.cgImage {
-            Image(decorative: frame, scale: 1).resizable().scaledToFill().frame(
-              width: width, height: target.height)
-          }
-          LiveBadge().padding(6)
-        }.frame(width: width, height: target.height).background(HexStyle.up)
-          .clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
-          .overlay(
-            RoundedRectangle(cornerRadius: HexStyle.small).strokeBorder(.white.opacity(0.25))
-          )
-          .padding(.trailing, 20).padding(
-            .bottom,
-            size.height * (preview == .blocked ? (small ? 0.40 : 0.36) : small ? 0.29 : 0.27)
-          )
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-          .accessibilityLabel("Live drone camera")
+    @ViewBuilder private func feed(_ target: CGSize) -> some View {
+      if console.isFixture, !position.lost, let aircraft {
+        DroneDollhouse(
+          points: console.points, revision: console.revision,
+          camera: RoomViewpoint(
+            size: target, sampleScale: target.width * 0.625, yaw: aircraft.bearing,
+            overhead: false, fraction: 1, eye: aircraft.point, pitch: 0.26))
+          .frame(width: target.width, height: target.height)
+      } else if let frame = console.display.picture?.cgImage {
+        Image(decorative: frame, scale: 1).resizable().scaledToFill()
+          .frame(width: target.width, height: target.height).clipped()
       }
     }
 
@@ -543,42 +596,15 @@
       return (84 - (second ? 44 : 68) * fraction).rounded()
     }
     private var metrics: some View {
-      let t = console.display.flow.telemetry
-      return Group {
+      Group {
         HStack(spacing: 6) {
-          if stage == .scanning
-            || (console.isFixture ? stage == .explore : stage.needsStop && t?.recording == true)
-          {
+          if stage == .scanning {
             Circle().fill(HexStyle.rec).frame(width: 7, height: 7).accessibilityLabel("Recording")
           }
-          if stage.needsStop, let height = console.isFixture ? aircraft?.point.y : t?.height,
-            height.isFinite
-          {
-            Text("\(height,format:.number.precision(.fractionLength(1))) m")
-          } else {
-            Text(
-              stage == .copy
-                ? "USB-C" : stage == .wifi ? "On iPhone" : stage == .scanning ? "Spin" : "Scanned")
-          }
+          Text(stage == .copy ? "USB-C" : stage == .wifi ? "On iPhone" : stage == .scanning ? "Spin" : "Scanned")
           Spacer()
-          if stage == .copy || stage == .swap || (stage.needsStop && progress > 0) {
+          if stage == .copy || stage == .swap {
             Text(progress, format: .percent.precision(.fractionLength(0)))
-          }
-          if stage.needsStop {
-            Spacer()
-            let low = (charge ?? 100) <= 20
-            Image(
-              systemName: low
-                ? "battery.25percent"
-                : (charge ?? 100) > 60 ? "battery.75percent" : "battery.50percent"
-            )
-            .foregroundStyle(low ? HexStyle.caution : HexStyle.ink)
-            .accessibilityLabel("Battery")
-            if let battery = charge, (0...100).contains(battery) {
-              Text("\(Int(battery))%").foregroundStyle(low ? HexStyle.caution : HexStyle.ink)
-            } else {
-              Text("—")
-            }
           }
         }.font(.counter(.body)).padding(.horizontal, 5).lineLimit(1).minimumScaleFactor(0.6)
         ProgressView(value: progress).tint(HexStyle.ink).accessibilityLabel("Progress")
@@ -586,123 +612,84 @@
     }
 
     @ViewBuilder private var controls: some View {
-      if stage.needsStop {
-        if previewStage == nil && !console.isFixture {
-          if stage == .reconnecting || stage == .unresolved {
-            Button {
-              impact(.medium)
-              console.confirmGround()
-            } label: {
-              Text("It’s on the ground")
-            }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
-              .accessibilityIdentifier("drone.onGround")
-          }
+      switch stage {
+      case .space:
+        action("Continue")
+      case .spin: action("Start scan")
+      case .missing: action("Try again")
+      case .confirm where console.isFixture:
+        Text("Hold").panelAction().onLongPressGesture(minimumDuration: 1) {
+          impact(.medium)
+          console.action()
+        }.accessibilityAddTraits(.isButton).accessibilityAction { console.action() }
+      case .place: action("Place")
+      case .ready:
+        if !console.unproven.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Missing").foregroundStyle(HexStyle.mute)
+            Text(console.unproven.joined(separator: " · ")).lineLimit(4).minimumScaleFactor(0.7)
+          }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("drone.unproven")
         }
-        if preview == .unknown {
-          Button {
-            preview = .reconnect
-            entered = console.tick
-          } label: {
-            Text("Reconnect")
-          }.buttonStyle(MissionButton(primary: false)).padding(.bottom, 75)
+        if let limit = console.display.area?.draft.heightLimit {
+          Text(
+            "\(limit - (console.room?.floor ?? 0), format: .number.precision(.fractionLength(1))) m max"
+          ).font(.counter(.body))
         }
+        slider
+      case .swap where console.display.flow.recovered:
+        // Nothing of that flight is left on this phone to match files with. A new one starts at
+        // the camera, with its place.
         Button {
-          if previewStage == nil {
-            console.stop()
-          } else if preview == .unknown {
-            preview = .reconnect
-            entered = console.tick
-          }
+          console.exit()
+          dismiss()
         } label: {
-          FlightStopLabel()
-        }.simultaneousGesture(
-          DragGesture(minimumDistance: 0).onChanged { _ in
-            if previewStage == nil && stage != .stop && stage != .land {
-              console.stop()
-              impact(.rigid)
-            }
-          }
-        ).accessibilityIdentifier("drone.stop")
-      } else {
-        switch stage {
-        case .space:
-          action("Continue")
-        case .spin: action("Start scan")
-        case .missing: action("Try again")
-        case .confirm where console.isFixture:
-          Text("Hold").panelAction().onLongPressGesture(minimumDuration: 1) {
-            impact(.medium)
-            console.action()
-          }.accessibilityAddTraits(.isButton).accessibilityAction { console.action() }
-        case .place: action("Place")
-        case .ready:
-          if !console.unproven.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Missing").foregroundStyle(HexStyle.mute)
-              Text(console.unproven.joined(separator: " · ")).lineLimit(4).minimumScaleFactor(0.7)
-            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
-              .accessibilityElement(children: .combine).accessibilityIdentifier("drone.unproven")
-          }
-          if let limit = console.display.area?.draft.heightLimit {
-            Text(
-              "\(limit - (console.room?.floor ?? 0), format: .number.precision(.fractionLength(1))) m max"
-            ).font(.counter(.body))
-          }
-          slider
-        case .swap where console.display.flow.recovered:
-          // Nothing of that flight is left on this phone to match files with. A new one starts at
-          // the camera, with its place.
-          Button {
-            console.exit()
-            dismiss()
-          } label: {
-            Label("Done", systemImage: "checkmark").panelAction()
-          }
-        case .swap, .retry:
-          if stage == .swap && !console.display.missing.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Missing").foregroundStyle(HexStyle.mute)
-              Text(console.display.missing.joined(separator: " · ")).font(.instrument(.title))
-            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
-          }
-          if stage == .swap && !console.display.leftOver.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Left over").foregroundStyle(HexStyle.mute)
-              ForEach(console.display.leftOver.indices, id: \.self) { i in
-                let place = console.display.leftOver[i]
-                Label(
-                  place.name, systemImage: place.kind == .door ? "door.left.hand.open" : "mappin"
-                ).font(.instrument(.title))
-              }
-            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
-              .accessibilityElement(children: .combine).accessibilityIdentifier("drone.leftOver")
-          }
-          if stage == .swap && !console.display.closed.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Not reachable").foregroundStyle(HexStyle.mute)
-              Text(console.display.closed.joined(separator: " · ")).lineLimit(2)
-            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
-          }
-          if stage == .swap
-            && ((console.isFixture && console.display.flow.leg == 0)
-              || (console.display.checkpoint != nil && !console.display.missing.isEmpty))
-          {
-            Button {
-              console.swap()
-            } label: {
-              Text("Swap battery")
-            }.buttonStyle(MissionButton(primary: false))
-          }
-          action("Copy files")
-        case .battery: action("Continue")
-        case .done:
-          Button {
-            dismiss()
-          } label: {
-            Label("Done", systemImage: "checkmark").panelAction()
-          }
-        default: EmptyView()
+          Label("Done", systemImage: "checkmark").panelAction()
         }
+      case .swap, .retry:
+        if stage == .swap && !console.display.missing.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Missing").foregroundStyle(HexStyle.mute)
+            Text(console.display.missing.joined(separator: " · ")).font(.instrument(.title))
+          }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if stage == .swap && !console.display.leftOver.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Left over").foregroundStyle(HexStyle.mute)
+            ForEach(console.display.leftOver.indices, id: \.self) { i in
+              let place = console.display.leftOver[i]
+              Label(
+                place.name, systemImage: place.kind == .door ? "door.left.hand.open" : "mappin"
+              ).font(.instrument(.title))
+            }
+          }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("drone.leftOver")
+        }
+        if stage == .swap && !console.display.closed.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Not reachable").foregroundStyle(HexStyle.mute)
+            Text(console.display.closed.joined(separator: " · ")).lineLimit(2)
+          }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if stage == .swap
+          && ((console.isFixture && console.display.flow.leg == 0)
+            || (console.display.checkpoint != nil && !console.display.missing.isEmpty))
+        {
+          Button {
+            console.swap()
+          } label: {
+            Text("Swap battery")
+          }.buttonStyle(MissionButton(primary: false))
+        }
+        action("Copy files")
+      case .battery: action("Continue")
+      case .done:
+        Button {
+          dismiss()
+        } label: {
+          Label("Done", systemImage: "checkmark").panelAction()
+        }
+      default: EmptyView()
       }
     }
     private func previewLand() {
@@ -741,12 +728,9 @@
     let small: Bool
     var body: some View {
       Text(FlightNotice.below.rawValue)
-        .font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 44 : 56))
-        .lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
-        .foregroundStyle(HexStyle.bg).padding(.horizontal, 18).padding(.vertical, small ? 8 : 12)
-        .frame(maxWidth: .infinity)
-        .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
-        .padding(.bottom, small ? 6 : 10)
+        .font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 40 : 48))
+        .lineLimit(1).minimumScaleFactor(0.6).foregroundStyle(HexStyle.caution)
+        .padding(12).frame(maxWidth: .infinity).flightGlass()
         .allowsHitTesting(false).accessibilityIdentifier("drone.notice")
     }
   }
@@ -758,29 +742,25 @@
     let clear: () -> Void
     let wait: () -> Void
     var body: some View {
-      VStack(spacing: small ? 8 : 14) {
+      VStack(alignment: .leading, spacing: 8) {
         Text(Self.question)
-          .font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 42 : 52))
+          .font(.instrument(.title, strong: true))
           .lineLimit(1).minimumScaleFactor(0.6).accessibilityIdentifier("drone.clear")
         HStack(spacing: 10) {
           Button(action: clear) {
-            label("Clear").foregroundStyle(HexStyle.bg).frame(maxWidth: .infinity)
-              .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.small))
+            label("Clear").frame(maxWidth: .infinity)
+              .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.small))
           }.accessibilityIdentifier("drone.clear.yes")
           Button(action: wait) {
-            label("Wait").frame(width: small ? 96 : 116)
+            label("Wait").frame(maxWidth: .infinity)
               .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.small))
           }.accessibilityIdentifier("drone.clear.wait")
         }
-      }.foregroundStyle(HexStyle.ink).padding(small ? 10 : 14).frame(maxWidth: .infinity)
-        .background(HexStyle.up.opacity(0.96), in: RoundedRectangle(cornerRadius: HexStyle.large))
-        .overlay(
-          RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.ink.opacity(0.14)))
-        .padding(.bottom, small ? 6 : 10)
+      }.padding(10).frame(maxWidth: .infinity).flightGlass()
     }
     private func label(_ text: String) -> some View {
-      Text(text).font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 24 : 30)).lineLimit(1)
-        .frame(minHeight: small ? 60 : 76)
+      Text(text).font(.instrument(.label, strong: true)).lineLimit(1)
+        .frame(minHeight: small ? 44 : 48)
     }
   }
 

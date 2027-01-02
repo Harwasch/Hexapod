@@ -42,30 +42,32 @@
     @State private var words = ""
     @State private var elapsed = 0.0
     @State private var answer: QuestionChoice?
-    @State private var answeredAt: Double?
+    enum Sample { case exploring, question, clear, paused, home, lost }
+    private let sample: Sample?
+    @State private var following = true
+    @State private var paused = false
+    @State private var returning = false
+    @State private var landingQuestion = false
     @State private var interrupted = false
     @State private var receipt: String?
     var offline = false
     var thinkingSeconds = 1.6
     var place: MissionPlace { plan.place }
     private var reviewing: Bool { panel == .review || panel == .remaining }
-    private var focus: Double {
-      if reduce { return asking ? 1 : 0 }
-      guard !plan.nextBattery && (plan.canOffer || answer != nil) else { return 0 }
-      func ramp(_ t: Double) -> Double {
-        let f = min(1, max(0, t / 0.44))
-        return f * f * (3 - 2 * f)
-      }
-      return ramp(elapsed - 2.16) * (1 - ramp(elapsed - (answeredAt ?? 10.665)))
-    }
     private var asking: Bool {
-      panel == .explore && !plan.nextBattery && plan.canOffer && answer == nil && elapsed >= 2.16
+      if let sample { return sample == .question && answer == nil }
+      return panel == .explore && !plan.nextBattery && plan.canOffer && answer == nil && elapsed >= 2.16
         && elapsed < 10.665
     }
 
-    init(_ place: MissionPlace, panel: MissionPanel = .mission, offline: Bool = false) {
+    init(_ place: MissionPlace, panel: MissionPanel = .mission, offline: Bool = false, sample: Sample? = nil) {
+      self.sample = sample
+      _paused = State(initialValue: sample == .paused)
+      _returning = State(initialValue: sample == .home || sample == .clear)
+      _landingQuestion = State(initialValue: sample == .clear)
+      _elapsed = State(initialValue: sample == nil ? 0 : 4)
       _plan = State(initialValue: ReviewPlan(place))
-      _panel = State(initialValue: panel)
+      _panel = State(initialValue: sample == nil ? panel : .explore)
       self.offline = offline
     }
     var body: some View {
@@ -89,47 +91,37 @@
             }
           }
           if panel == .explore {
-            QuestionFlight(plan: plan, elapsed: elapsed, focus: focus)
-          }
-          VStack(spacing: 0) {
-            heading(small)
-            if panel.step == 2 || panel == .ready {
-              MissionOutlineView(
-                plan: $plan, selected: selected, volume: volume,
-                editable: panel != .ready && panel != .confirmed && panel != .walk,
-                draw: panel == .draw,
-                walked: panel == .walk ? elapsed / 5 : nil
-              )
-              .padding(.vertical, 12)
-            } else {
-              Spacer(minLength: 0)
-            }
-            VStack(spacing: small ? 10 : 14) { controls(size) }
-              .padding(.horizontal, 20).padding(.bottom, inset)
-          }.padding(.top, size.height * (small ? 0.13 : 0.15))
-            .animation(reduce ? nil : .easeOut(duration: 0.24), value: asking)
-          HStack {
-            if panel.step < 4 || panel == .ready {
-              Button(action: back) {
-                RoundIcon(symbol: panel.step == 1 ? "xmark" : "chevron.left")
+            flight(size, bottom: proxy.safeAreaInsets.bottom)
+          } else {
+            VStack(spacing: 0) {
+              heading(small)
+              if panel.step == 2 || panel == .ready {
+                MissionOutlineView(
+                  plan: $plan, selected: selected, volume: volume,
+                  editable: panel != .ready && panel != .confirmed && panel != .walk,
+                  draw: panel == .draw,
+                  walked: panel == .walk ? elapsed / 5 : nil
+                )
+                .padding(.vertical, 12)
+              } else {
+                Spacer(minLength: 0)
               }
-              .accessibilityLabel(panel.step == 1 ? "Close" : "Back")
-            }
-            Spacer()
-            SimulatedTag()
-          }.frame(height: 44).padding(.horizontal, 20).padding(
-            .top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065))
-          )
-          .frame(maxHeight: .infinity, alignment: .top)
-          if let receipt {
-            Text(receipt).padding(.horizontal, 16).padding(.vertical, 6)
-              .cameraGlass().position(
-                x: size.width / 2, y: size.height * 0.54
-              ).allowsHitTesting(false)
-              .task {
-                try? await Task.sleep(for: .milliseconds(1700))
-                if !Task.isCancelled { self.receipt = nil }
+              VStack(spacing: small ? 10 : 14) { controls(size) }
+                .padding(.horizontal, 20).padding(.bottom, inset)
+            }.padding(.top, size.height * (small ? 0.13 : 0.15))
+            HStack {
+              if panel.step < 4 || panel == .ready {
+                Button(action: back) {
+                  RoundIcon(symbol: panel.step == 1 ? "xmark" : "chevron.left")
+                }
+                .accessibilityLabel(panel.step == 1 ? "Close" : "Back")
               }
+              Spacer()
+              SimulatedTag()
+            }.frame(height: 44).padding(.horizontal, 20).padding(
+              .top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065))
+            )
+            .frame(maxHeight: .infinity, alignment: .top)
           }
         }.foregroundStyle(HexStyle.ink).font(.instrument(.body)).buttonStyle(.plain)
       }.ignoresSafeArea(.container).preferredColorScheme(.dark).statusBarHidden()
@@ -211,7 +203,11 @@
             }
             elapsed = 0
             interrupted = false
-            answeredAt = nil
+            paused = false
+            returning = false
+            landingQuestion = false
+            following = true
+            receipt = nil
             answer = nil
             panel = .connect
           }.buttonStyle(MissionButton())
@@ -229,7 +225,7 @@
         } label: {
           Label("Done", systemImage: "checkmark").panelAction()
         }
-      case .explore: VStack(spacing: 0) { flight(small) }
+      case .explore: EmptyView()
       case .landed: landing
       }
     }
@@ -361,49 +357,74 @@
         "Outline error plus or minus \(place.error,format:.number) metres")
     }
 
-    @ViewBuilder private func flight(_ small: Bool) -> some View {
+    private func flight(_ size: CGSize, bottom: Double) -> some View {
+      let stage: DroneStage = sample == .lost ? .lost : paused ? .paused : returning ? .home : .explore
+      let question = asking && !returning && !paused
+      let card: FlightCard = landingQuestion ? .clear : question ? .offer : receipt != nil ? .receipt : .none
+      let layout = FlightLayout(size: size, stage: stage, card: card, largeText: type >= .xxLarge,
+        bottomInset: bottom)
       let progress = min(1, elapsed / 13.5)
-      let percent = plan.nextBattery ? 0.63 + 0.37 * progress : 0.63 * progress
-      let z = AircraftImage.demo(
-        .explore, time: progress * 6, home: place.location(place.home), from: nil
-      ).point.z
-      let height = min(
-        1.32 * place.units, max(0, plan.height - z * place.slope * place.units) * 0.76)
-      let battery = Int((84 - (plan.nextBattery ? 44 : 68) * progress).rounded())
-      if asking {
-        AreaQuestion(place: place, small: small, reply: reply)
-          .allowsHitTesting(reduce || elapsed >= 2.16 + 0.38 + 0.12)
-          .transition(
-            reduce
-              ? .identity
-              : .asymmetric(
-                insertion: .opacity.animation(
-                  .easeOut(duration: 0.24).delay(0.38)),
-                removal: .identity))
-      }
-      FlightReadout(small: small) {
-        HStack {
-          Circle().fill(HexStyle.rec).frame(width: 7, height: 7)
-          Text("\(height,format:.number.precision(.fractionLength(1))) m")
-          Spacer()
-          Text("\(Int((percent*100).rounded()))%")
-          Spacer()
-          Image(systemName: battery > 60 ? "battery.100percent" : "battery.25percent")
-          Text("\(battery)%")
-        }.font(.counter(.body)).lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 5)
-        ProgressView(value: percent).tint(HexStyle.ink).accessibilityLabel("Scanned")
-      }
-      Button {
-        interrupted = true
-        finish()
-      } label: {
-        FlightStopLabel()
-      }
-      .accessibilityIdentifier("drone.stop").accessibilitySortPriority(2)
+      let pose = AircraftImage.demo(.explore, time: progress * 6, home: place.location(place.home), from: nil)
+      let floor = pose.point.z * place.slope
+      let height = min(1.32, max(0, plan.height / place.units - floor) * 0.76)
+      let point = World(pose.point.x, floor + height, pose.point.z)
+      let camera = layout.viewpoint(following: following, point: point, centre: World(0, 1, 0),
+        width: 5.2, depth: 2 * place.depth, axis: 0)
+      return ZStack {
+        MissionSurface(place: place, camera: camera, greyed: layout.lost)
+        FlightFade()
+        if question {
+          AskedArea(outline: place.extra.ring().map { camera.project(place.location($0)) },
+            name: place.extra.name, layout: layout)
+        }
+        if layout.lost {
+          LastSeen(point: camera.project(point))
+        } else {
+          FlightArtwork(camera: camera, aircraft: AircraftImage(point: point, bearing: pose.bearing),
+            floor: floor, ahead: nil, stage: stage, preview: nil, phase: reduce ? 0 : elapsed / 1.2,
+            boxOffset: 0)
+        }
+        let heading = FlightHeading(layout: layout, title: stage.rawValue, simulated: true,
+          altitude: height * place.units, battery: 84 - (plan.nextBattery ? 44 : 68) * progress,
+          ahead: nil)
+        FlightControls(layout: layout, following: $following, paused: paused,
+          mayPause: !layout.lost, mayComeHome: !layout.lost && !returning,
+          togglePause: { paused.toggle() },
+          comeHome: {
+            paused = false
+            returning = true
+            landingQuestion = true
+          },
+          stop: {
+            interrupted = true
+            finish()
+          }, touchStop: {},
+          heading: heading, hasCamera: !layout.lost,
+          feed: { target in
+            if !layout.lost {
+              MissionSurface(place: place, camera: RoomViewpoint(
+                size: target, sampleScale: target.width * 0.625,
+                yaw: pose.bearing, overhead: false, fraction: 1, eye: point, pitch: 0.26))
+            }
+          },
+          card: {
+            if landingQuestion {
+              ClearToLand(small: layout.compact) { finish() } wait: { landingQuestion = false }
+            } else if question {
+              AreaQuestion(place: place, layout: layout, reply: reply)
+            } else if let receipt {
+              Text(receipt).padding(12).cameraGlass()
+                .task {
+                  try? await Task.sleep(for: .milliseconds(1700))
+                  if !Task.isCancelled { self.receipt = nil }
+                }
+            }
+          })
+      }.frame(width: size.width, height: size.height).clipped()
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
     private func reply(_ choice: QuestionChoice) {
       guard asking else { return }
-      answeredAt = elapsed
       answer = choice
       if choice == .yes { accept() }
       receipt =
@@ -528,15 +549,20 @@
       case .listening: duration = 2.3
       case .thinking: duration = min(8, thinkingSeconds)
       case .walk: duration = 5
-      case .explore: duration = 13.5
+      case .explore:
+        if sample != nil { return }
+        duration = 13.5
       default: return
       }
-      let start = ProcessInfo.processInfo.systemUptime
+      var previous = ProcessInfo.processInfo.systemUptime
+      elapsed = 0
       do {
         if current == .walk || current == .explore {
           repeat {
             try await Task.sleep(for: .milliseconds(60))
-            elapsed = ProcessInfo.processInfo.systemUptime - start
+            let now = ProcessInfo.processInfo.systemUptime
+            if current == .walk || (!paused && !landingQuestion) { elapsed += now - previous }
+            previous = now
           } while elapsed < duration
         } else {
           try await Task.sleep(for: .seconds(duration))
@@ -557,6 +583,15 @@
     #Preview("Property") { MissionPreview(.property) }
     #Preview("Factory") { MissionPreview(.factory) }
     #Preview("Living room") { MissionPreview(.room) }
+    #Preview("Exploring") { MissionPreview(.room, sample: .exploring) }
+    #Preview("Question") { MissionPreview(.room, sample: .question) }
+    #Preview("Clear to land") { MissionPreview(.room, sample: .clear) }
+    #Preview("Paused") { MissionPreview(.room, sample: .paused) }
+    #Preview("Coming home") { MissionPreview(.room, sample: .home) }
+    #Preview("Position lost") { MissionPreview(.room, sample: .lost) }
+    #Preview("Large question") {
+      MissionPreview(.room, sample: .question).environment(\.dynamicTypeSize, .accessibility3)
+    }
     #Preview("Offline question") { MissionPreview(.property, panel: .explore, offline: true) }
     #Preview("Large type") {
       MissionPreview(.factory, panel: .review).environment(\.dynamicTypeSize, .xxxLarge)
