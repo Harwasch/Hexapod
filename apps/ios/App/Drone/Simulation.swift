@@ -158,6 +158,10 @@ struct Rehearsal: Sendable {
   init(home: Int) throws {
     var world = SimulatedWorld(home: home)
     world.furnish()
+    try self.init(world)
+  }
+
+  init(_ world: SimulatedWorld) throws {
     place = try SimulatedPlace(world)
     var cloud = DroneCloud()
     let seen = place.seen

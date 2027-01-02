@@ -4,7 +4,7 @@ import Foundation
 /// A real room from its finished scan, as small coloured blocks. Where the scan has a hole there is
 /// nothing to see and nothing to bump into, so a flight here says little about a real one there.
 public struct ScannedRoom: Sendable {
-  public let low: SIMD3<Double>
+  public private(set) var low: SIMD3<Double>
   /// The edge of a block, in metres.
   public let step: Double
   let size: SIMD3<Int>
@@ -85,6 +85,36 @@ public struct ScannedRoom: Sendable {
         }
       }
     }
+  }
+
+  public mutating func move(by shift: SIMD3<Double>) { low += shift }
+
+  /// The middle of the widest piece of floor with air over it, and how far that air reaches.
+  public func widestSpot(from bottom: Double = 0.08, to top: Double = 1.6) -> (x: Double, z: Double, reach: Double)? {
+    func row(_ y: Double) -> Int { min(size.y - 1, max(0, Int(((y - low.y) / step).rounded(.down)))) }
+    var reach = [Double](repeating: 0, count: size.x * size.z)
+    for z in 1..<(size.z - 1) {
+      for x in 1..<(size.x - 1) {
+        func solid(_ y: Int) -> Bool { cells[(y * size.z + z) * size.x + x] != 0 }
+        if (row(-bottom)...row(bottom)).contains(where: solid), !(row(bottom) + 1...row(top)).contains(where: solid) {
+          reach[z * size.x + x] = .infinity
+        }
+      }
+    }
+    // Two sweeps with straight and diagonal steps: at most 8% from the true distance.
+    let cross = 2.0.squareRoot()
+    func settle(_ x: Int, _ z: Int, _ others: [(Int, Int, Double)]) {
+      let k = z * size.x + x
+      for (dx, dz, d) in others { reach[k] = min(reach[k], reach[(z + dz) * size.x + x + dx] + d) }
+    }
+    for z in 1..<(size.z - 1) {
+      for x in 1..<(size.x - 1) { settle(x, z, [(-1, 0, 1), (0, -1, 1), (-1, -1, cross), (1, -1, cross)]) }
+    }
+    for z in (1..<(size.z - 1)).reversed() {
+      for x in (1..<(size.x - 1)).reversed() { settle(x, z, [(1, 0, 1), (0, 1, 1), (1, 1, cross), (-1, 1, cross)]) }
+    }
+    guard let k = reach.indices.max(by: { reach[$0] < reach[$1] }), reach[k] > 0, reach[k].isFinite else { return nil }
+    return (low.x + (Double(k % size.x) + 0.5) * step, low.z + (Double(k / size.x) + 0.5) * step, reach[k] * step)
   }
 
   /// How far along `ray` from `origin` the first block is, which side was hit, and its colour.
@@ -179,7 +209,8 @@ extension SimulatedWorld {
 
   /// `room` must stand with its floor at zero, its walls along X and Z, and the launch spot at the
   /// origin. `space` is the room around that spot.
-  public init(scanned room: ScannedRoom, space: ScanSpace, seed: UInt64 = 1) {
+  /// A ceiling the scan didn't see is a plain one.
+  public init(scanned room: ScannedRoom, space: ScanSpace, ceiling: Bool = true, seed: UInt64 = 1) {
     home = 100
     self.seed = seed
     self.space = space
@@ -188,6 +219,9 @@ extension SimulatedWorld {
     let b = space.outline[2]
     // There is a floor even where the scan has a hole in it.
     boxes = [SimBox(V(a.x - 4, -0.15, a.y - 4), V(b.x + 4, -0.05, b.y + 4), .blank, 0x55524c)]
+    if !ceiling {
+      boxes.append(SimBox(V(a.x - 4, space.ceiling, a.y - 4), V(b.x + 4, space.ceiling + 0.1, b.y + 4), .blank, 0xb9b4a8))
+    }
     calm = true
     scanned = room
   }

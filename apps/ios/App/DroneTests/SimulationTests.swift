@@ -8,6 +8,7 @@ import Testing
 
 /// Flies in real time, because the app's own guard reads the phone's clock. `SIM_SECONDS` and
 /// `SIM_HOMES` make it longer; `SIM_OUT` writes down what happened.
+/// Home 102 is home 2 as a scan of itself, and with `SIM_SCAN` any home is the scan in that file.
 /// `SIM_STEER` is what the person does on the way: "no", "pause:60:15", "home:170", "stop:90".
 @Test func simulatedHomesCanBeFlown() async throws {
   let env = ProcessInfo.processInfo.environment
@@ -20,7 +21,7 @@ import Testing
   let name = env["SIM_NAME"] ?? ""
   for home in homes {
     let prepared = Date()
-    let ready = try Rehearsal(home: home)
+    let ready = try rehearsal(home, file: env["SIM_SCAN"])
     let place = ready.place
     func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
     note("prepared in \(Date().timeIntervalSince(prepared)) s, \(ready.cloud.points.count) points")
