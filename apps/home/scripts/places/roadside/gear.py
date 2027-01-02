@@ -108,32 +108,98 @@ def grabber(m):
             "2b2d2c",
             7,
         )
-    m.part("liner")
+    for i in range(2):
+        liner(m, i)
+
+
+def liner(m, i):
+    m.part("liner" + str(i))
     m.tube([[-0.067, 0, 0], [0.076, 0, 0]], 0.018, "42494a", 9)
     m.tube(
         [[0, 0, 0], [0, 0, -0.057], [0, 0, -0.107]], [0.017, 0.046, 0.026], "676d62", 8
     )
-    rings = []
-    for z, w in [
+    rows = []
+    hues = []
+    tint = color(["465953", "3c4749"][i])
+    profile = [
         (-0.08, 0.028),
-        (-0.14, 0.109),
-        (-0.31, 0.196),
-        (-0.51, 0.201),
-        (-0.584, 0.136),
-        (-0.596, 0.093),
-    ]:
-        rings.append(
-            [
+        (-0.13, 0.083),
+        (-0.18, 0.136),
+        (-0.29, 0.164),
+        (-0.46, 0.197),
+        (-0.55, 0.183),
+        (-0.61, 0.134),
+        (-0.63, 0.067),
+    ]
+    for j, (z, w) in enumerate(profile):
+        row = []
+        col = []
+        for a in np.arange(30) * tau / 30:
+            fold = (
+                0.16 * sin(6 * a + z * 5)
+                + 0.093 * cos(12 * a - z * 4)
+                + 0.09 * sin(9 * a + z * 17)
+            )
+            crumple = (0.97 + fold + 0.083 * sin(2 * a)) * w
+            row.append(
                 xy(
                     a,
-                    w * (1 + 0.145 * sin(a * 7 + z * 3) + 0.094 * cos(4 * a - z * 7)),
-                    z,
+                    crumple * (0.81 if i else 1),
+                    z * (0.88 if i else 1) + 0.142 * w * sin(3 * a + z * 2),
                 )
-                + xy(0.43, 0.07 * z)
-                for a in np.arange(19) * tau / 19
-            ]
-        )
-    m.chart(rings, color("425953") * (0.94), "cloth", True, True)
+                + xy(0.6, -0.12 * z)
+            )
+            col.append(
+                tint
+                * (
+                    0.92
+                    + fold * 0.97
+                    + 0.18 * cos(4 * a + j * 0.6)
+                    + 0.11 * sin(11 * a - j)
+                )
+            )
+        rows.append(row)
+        hues.append(col)
+    m.chart(rows, hues, "cloth", True, True)
+    m.rod([0, 0, -0.062], [0, 0, -0.084], 0.033, "aba28c", 11)
+
+
+def butterflies(m):
+    m.part("swallowtail")
+    m.rod([-0.023, 0, 0], [0.019, 0, 0], [0.003, 0.005], "4f402d", 6)
+    for s in [-1, 1]:
+        m.rod([0.017, 0, 0], [0.031, s * 0.012, 0.004], 0.0009, "453729", 3)
+        m.part("wing" + str(s))
+        for a, b, t, u in [
+            (0.024, 0.009, 0.033, 0.052),
+            (0.01, -0.008, 0.011, 0.056),
+            (-0.004, -0.019, -0.006, 0.041),
+            (-0.017, -0.021, -0.036, 0.039),
+        ]:
+            rows = []
+            for v in [0, 0.3, 0.69, 0.83, 0.94, 1]:
+                rows.append(
+                    [
+                        [a + (t - a) * v, s * u * v, 0.004 * sin(v * 3)],
+                        [b + (t - b) * v, s * (u - 0.009) * v, 0.005 * sin(2 * v)],
+                    ]
+                )
+            m.chart(
+                rows,
+                [
+                    color(x)
+                    for x in [
+                        "393326",
+                        "e0bb43",
+                        "f4df94",
+                        "2c261e",
+                        "f2d78d",
+                        "423324",
+                    ]
+                ],
+                "cloth",
+            )
+        m.part("swallowtail")
 
 
 class CrewModel(Model):
@@ -150,7 +216,9 @@ class CrewModel(Model):
         self.part("far_" + name)
         n, w = p.shape[:2]
         j = np.linspace(0, n - 1, min(n, 9 if name.endswith("chest") else 6), dtype=int)
-        i = np.linspace(0, w, min(w, 10), endpoint=False, dtype=int)
+        i = np.linspace(
+            0, w, min(w, 5 if name == "grabber" else 10), endpoint=False, dtype=int
+        )
         if not wrap:
             i[-1] = w - 1
         hues = color(c)
@@ -167,6 +235,7 @@ def create():
     crew(m, helmet, vest)
     grabber(m)
     supplies(m)
+    butterflies(m)
     # Low-resolution shadow casters follow exactly the same joint matrices.
     for i in range(2):
         name = "shadow_crew" + str(i)

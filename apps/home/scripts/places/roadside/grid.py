@@ -20,7 +20,7 @@ def survey():
     closed[(y >= 10.9) | (x < 0.2) | (x > 12.8)] = 3
     for a, b in [(2.48, 9.49), (8.56, 10.49)]:
         closed[np.hypot(x - a, y - b) < 0.54] = 4
-    closed[(abs(x - INLET[0]) < 1.26) & (y > 5.36) & (y < 9.12)] = 4
+    closed[(abs(x - INLET[0]) < 1.26) & (y > 4.56) & (y < 8.32)] = 4
     return encode(z, closed, [foot(u, v).tolist() for u, v in SITES])
 
 

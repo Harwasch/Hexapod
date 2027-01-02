@@ -33,6 +33,7 @@ class Model:
         self.r = Random(97281)
         self.name = "shell"
         self.sites = []
+        self.distant = {}
 
     def part(self, name):
         self.name = name

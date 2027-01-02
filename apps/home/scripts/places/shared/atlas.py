@@ -84,7 +84,16 @@ def twig_uv(m):
 
 
 def atlas(
-    m, folder, date, lighting, shade, dirt, silhouettes, wakes=None, pavement=None
+    m,
+    folder,
+    date,
+    lighting,
+    shade,
+    dirt,
+    silhouettes,
+    wakes=None,
+    pavement=None,
+    finish=None,
 ):
     tex = np.zeros((S, S, 3), dtype="f")
     uv = np.zeros((len(m.verts), 2))
@@ -99,6 +108,7 @@ def atlas(
     stored = defaultdict(list)
     cut = 0
     coords, mask = twig_uv(m)
+    materials = finish(folder, date) if finish else {}
     if mask.any():
         tex[1536:, 1536:] = np.asarray(silhouettes())[..., None]
     # Reserve a strip for each exposed soil edge, stratified along the stream.
@@ -182,7 +192,7 @@ def atlas(
         x = left + (slot % width) * dx
         y = start + (slot // width) * dy
         row = y[-1] + dy
-        if row > 1280:
+        if row > (1280 if wakes else 1536):
             raise ValueError(f"atlas overflow at {mat} row {row}")
 
         # Gradient between baked vertices, with two texels of bleed.
@@ -200,6 +210,8 @@ def atlas(
             colors[f + g] * (1 - h) + colors[f + g + j] * h,
             b - v,
         )
+        if mat in materials:
+            c = materials[mat](c, x, y)
         if mat in ("stone", "wood", "fiber"):
             name = {
                 "stone": "mossy_rock",
@@ -250,5 +262,5 @@ def atlas(
     print("atlas height", row, flush=True)
     if wakes:
         tex[1288:1528, 1464:1784] = wakes(m)
-    tex[1280:1536, 1792:2048] = tile(folder, "mossy_rock", 256, (256, 256))
+        tex[1280:1536, 1792:2048] = tile(folder, "mossy_rock", 256, (256, 256))
     return uv, Image.fromarray(np.clip(tex, 0, 249).astype("u1"))

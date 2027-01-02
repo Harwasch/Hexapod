@@ -130,10 +130,27 @@
     return s.mask[4 * (pixel(x, tile % 4) + 512 * pixel(y, tile >> 2))] >= 73;
   }
 
+  // The sunlit cutaway needs only the atlas and the leaf test. Compiling
+  // separately also drops the coverage taps and unused interpolators on mobile.
+  const DAY = `precision highp float;
+    varying vec2 uv; uniform sampler2D tex; uniform float ghost;
+    ${sprig()}
+    void main(){vec3 c=texture2D(tex,uv).rgb*leaf(uv);
+      gl_FragColor=vec4(c*ghost,ghost)*edgeCoverage;}`;
+
   // An opaque surface carries the view through to the bed. Bend two scales of
   // ripples with the channel, before applying scan coverage or camera visibility.
   const GLINT = `
-    if(flow.x>1.5) {
+    if(flow.x<0.){
+      // A little wind on standing water. The baked silt shows through
+      // between short, broken highlights at grazing angles.
+      vec2 p=w.xy*vec2(14.,47.);
+      float t=flow.y*.52;
+      float ripple=n3(vec3(p.x,p.y+t,t*.31))*.6+n3(vec3(p*1.83,t*.6))*.4;
+      float grazing=pow(1.-abs(normalize(eye-w).z),3.);
+      c=mix(c,vec3(.78,.73,.59),.28*grazing+.41*smoothstep(.68,.92,ripple));
+      old=c;
+    } else if(flow.x>1.5) {
       // World-scale, folded projections keep grain on the steepest banks.
       vec3 r=w*4.;
       vec2 a=abs(fract((r.xy+r.z*vec2(.28,.81))*.5)*2.-1.);
@@ -451,7 +468,7 @@
       gl.uniform3fv(P.u.at, at);
       gl.uniform2fv(P.u.rad, o.rad);
       gl.uniform2fv(P.u.amt, o.amt);
-      gl.drawElements(gl.TRIANGLES, s.meta.idx, gl.UNSIGNED_INT, 0);
+      gl.drawElements(gl.TRIANGLES, s.meta.full ?? s.meta.idx, gl.UNSIGNED_INT, 0);
       this.back();
     }
     begin(w, h, target) {
@@ -476,14 +493,27 @@
       if (!s) return;
       o = o || {};
       const gl = this.gl,
-        water = window.Place.W?.water,
-        P = s.mask
-          ? water
-            ? (this.trees ??= this.prog(VS, FS(this.derivatives, true, true)))
-            : (this.dryTrees ??= this.prog(VS, FS(this.derivatives, false, true)))
-          : water
-            ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true)))
-            : this.main;
+        pond = window.Place.W?.pond,
+        water = window.Place.W?.water || (pond && s.parts.some((p) => p.name === pond) && pond),
+        day =
+          s.mask &&
+          !water &&
+          window.Place.W?.section &&
+          !window.Place.W.walls &&
+          !o.dir &&
+          !o.live &&
+          !o.cov &&
+          !o.eve &&
+          !o.moved,
+        P = day
+          ? (this.day ??= this.prog(VS, DAY))
+          : s.mask
+            ? water
+              ? (this.trees ??= this.prog(VS, FS(this.derivatives, true, true)))
+              : (this.dryTrees ??= this.prog(VS, FS(this.derivatives, false, true)))
+            : water
+              ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true)))
+              : this.main;
       this.bind(s, P);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
@@ -533,13 +563,17 @@
         if (water)
           gl.uniform2f(
             P.u.flow,
-            water === p.name
-              ? 1
-              : p.name === "stones"
-                ? 3
-                : ["section", "rug"].includes(p.name)
-                  ? 2
-                  : 0,
+            pond
+              ? pond === p.name
+                ? -1
+                : 0
+              : water === p.name
+                ? 1
+                : p.name === "stones"
+                  ? 3
+                  : ["section", "rug"].includes(p.name)
+                    ? 2
+                    : 0,
             this.wind?.t || 0,
           );
         const y = isWall(p);
@@ -556,6 +590,18 @@
           p.hidden || !any || W.solid?.includes(p.name) || isWall(p) || p.max[2] + p.off[2] < tall
             ? 0
             : Math.max(p.min[0] + p.off[0] < 0.8 ? K[0] : 0, p.max[1] + p.off[1] > 3.85 ? K[1] : 0);
+      // Small blades and petals share positions and light at both levels.
+      // Painting and camera-coverage views always use the surveyed surfaces.
+      const distant =
+        s.meta?.full &&
+        !o.cov &&
+        !o.live &&
+        !o.pov &&
+        Math.hypot(cam.eye[0] - 2.5, cam.eye[1] - 2.3, cam.eye[2] - 0.6) > 1.9 * cam.t;
+      const drawPart = (p) => {
+        const { start, count } = distant && p.distant ? p.distant : p;
+        gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
+      };
       if (o.glass) {
         // second round, only the parts that turned to glass: their shape first, then one clear layer of colour
         gl.disable(gl.CULL_FACE);
@@ -565,11 +611,11 @@
           gl.uniform3fv(P.u.off, o.moved ? p.off : [0, 0, 0]);
           gl.uniform1f(P.u.lift, 0);
           gl.colorMask(false, false, false, false);
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
           gl.colorMask(true, true, true, true);
           gl.depthFunc(gl.LEQUAL);
           gl.uniform1f(P.u.ghost, 1 - (W.glassFade ?? 0.86) * g);
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
           gl.depthFunc(gl.LESS);
         });
         gl.uniform1f(P.u.ghost, 1);
@@ -588,13 +634,13 @@
         else gl.enable(gl.CULL_FACE);
         wall.forEach((p) => {
           side(p);
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
         });
         gl.disable(gl.CULL_FACE);
         rest.forEach((p) => {
           side(p);
           this.blow(P, p);
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
         });
       } else {
         s.parts.forEach((p) => {
@@ -605,7 +651,7 @@
           side(p);
           gl.uniform3fv(P.u.off, p.off);
           gl.uniform1f(P.u.lift, p.lift || 0);
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
         });
         this.shadows(s, cam, o.shade || W.sim?.obstacles);
         if (o.over) o.over();
@@ -622,7 +668,7 @@
           this.blow(P, p);
           gl.uniform3fv(P.u.off, p.off);
           gl.uniform1f(P.u.lift, (p.lift || 0) + (p.glow || 0));
-          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+          drawPart(p);
         });
       }
     }

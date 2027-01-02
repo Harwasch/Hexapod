@@ -25,6 +25,7 @@ class Scene:
     movable: tuple[str, ...]
     wakes: Callable | None = None
     pavement: Callable | None = None
+    finish: Callable | None = None
 
 
 def bake(m, folder, time, mode, scene):
@@ -134,6 +135,7 @@ def build(folder, out, date, mode, scene):
         scene.silhouettes,
         scene.wakes,
         scene.pavement,
+        scene.finish,
     )
     if date != "eve":
         export(m, out / (date + ".mesh"), uv)

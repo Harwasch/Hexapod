@@ -33,6 +33,13 @@ def export(m, path, uv=None, normals=None):
                 }
             )
         idx.extend(t)
+    full = len(idx)
+    if not kit and m.distant:
+        for part in parts:
+            if part["name"] in m.distant:
+                far = np.array(m.distant[part["name"]]).ravel()
+                part["distant"] = {"start": len(idx), "count": len(far)}
+                idx.extend(far)
     if kit:
         assert len(data) < 65536
         streams = [
@@ -49,6 +56,8 @@ def export(m, path, uv=None, normals=None):
         ]
         lo, hi = lo.tolist(), hi.tolist()
     meta = {"verts": len(data), "idx": len(idx), "lo": lo, "hi": hi, "parts": parts}
+    if len(idx) > full:
+        meta["full"] = full
     if kit:
         meta["rimLight"] = True
     if any(q[3] == "twig" for q in m.charts):

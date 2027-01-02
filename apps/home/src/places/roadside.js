@@ -32,14 +32,14 @@ function cast(time, _, date = "dec") {
   const july = date === "jul",
     phase = (time * Math.PI) / 6;
   const put = (name, ...transforms) => L.push([name, chain(world, ...transforms)]);
-  for (const i of [0, 1]) {
+  for (const i of july ? [0, 1] : [0]) {
     const name = "crew" + i;
     const q = phase * (i ? 2 : 3) + i * 2.3 + (july ? 2.1 : 0);
     const reach = (1 - Math.cos(q)) * 0.5;
     const busy = i === Number(july);
-    const bend = busy ? 0.21 + 0.34 * reach : 0.108 + 0.083 * reach;
-    const heading = i ? (july ? -2.16 : -1.84) : july ? -0.32 : -0.77;
-    const base = i ? [8.13, 6.67, 0] : [4.79, 6.15, 0];
+    const bend = busy ? 0.097 + 0.437 * reach : 0.108 + 0.083 * reach;
+    const heading = i ? -2.16 : july ? -0.56 : -0.97;
+    const base = i ? [8.13, 5.87, 0] : [july ? 4.79 : 6.1, 5.35, 0];
     const root = chain(T(...base), RZ(heading));
     const direction = (x, y, z) => V.sub(at(root, [x, y, z]), base);
     const side = direction(0, 1, 0);
@@ -77,24 +77,59 @@ function cast(time, _, date = "dec") {
         j < 0
           ? chain(
               root,
-              T(0.301 + 0.167 * reach, -0.285 - 0.065 * Math.sin(q), 1.027 - 0.145 * reach),
+              T(
+                (busy ? 0.286 : 0.225) + 0.152 * reach,
+                -0.285 - 0.065 * Math.sin(q),
+                1.027 - 0.145 * reach,
+              ),
               RZ(0.34 * Math.sin(q) - 0.091),
               RY(busy ? 0.74 + 0.4 * reach : 0.36 + 0.34 * reach),
             )
           : chain(
               root,
-              T(0.112 + 0.05 * Math.cos(q), 0.389 + 0.044 * reach, 0.845 - 0.041 * reach),
+              T(
+                (busy ? 0.203 : 0.12) + 0.067 * Math.cos(q),
+                0.405 + 0.026 * reach,
+                0.845 - 0.041 * reach,
+              ),
               RZ(0.281 * Math.sin(q)),
               RX(0.088 * Math.cos(q)),
               RY(-0.094 * Math.sin(q)),
             );
-      put(j < 0 ? "grabber" : "liner", grip);
+      put(j < 0 ? "grabber" : "liner" + i, grip);
       put(j < 0 ? "gloveR" : "glove", grip);
       const shoulder = at(chest, [0, j * 0.178, 0.409]),
         palm = at(grip, [0, 0, 0]);
-      const elbow = limb(shoulder, palm, direction(-0.72, j * 0.63, -0.7), 0.318, 0.294);
+      const elbow = limb(
+        shoulder,
+        palm,
+        direction(-0.72, j * (busy ? 0.39 : 0.68), -0.87),
+        0.318,
+        0.294,
+      );
       put(name + "sleeve", segment(shoulder, elbow, side, 0.318));
       put(name + "fore", segment(elbow, palm, side, 0.294));
+    }
+  }
+  if (!july) {
+    for (const [i, x, y] of [
+      [0, 4.24, 7.22],
+      [1, 7.45, 6.87],
+      [2, 8.1, 7.46],
+    ]) {
+      const a = phase * (i + 2) + i * 2.73;
+      const body = chain(
+        T(
+          x + 0.51 * Math.cos(a),
+          y + 0.26 * Math.sin(a),
+          1.02 + 0.197 * Math.sin(a * 3.0) + i * 0.09,
+        ),
+        RZ(a + 1.57),
+        RY(-0.23 * Math.cos(a * 2)),
+      );
+      put("swallowtail", body);
+      for (const s of [-1, 1])
+        put("wing" + s, body, RX(s * (0.51 + 0.8 * Math.sin(phase * (93 + 2 * i) + i))));
     }
   }
   return { L, blobs, contactZ: 0.001, floor: 0, dusk: 0.41, all: period, move: null };
@@ -136,10 +171,20 @@ const work = survey.sites.map((p, i) => {
 });
 const keep = ["keep_01", "keep_02", "keep_03"];
 const obstacles = ["basket", "case", "bollard", "pail", "barrier"];
-const scenery = ["section", "rug", "stones", "rail", "fence", "meadow", "flowers", "margin"];
+const scenery = [
+  "section",
+  "rug",
+  "stones",
+  "rail",
+  "closure",
+  "fence",
+  "meadow",
+  "flowers",
+  "margin",
+];
 const crowns = ["crown01", "crown02"];
 const flat = [...scenery, ...crowns, ...work.flatMap((w) => [w.before, w.after])];
-const pickup = site(2.69, 6.12).slice(0, 2);
+const pickup = site(2.69, 5.32).slice(0, 2);
 const start = [...pickup, 0];
 const sim = {
   ground,
@@ -174,18 +219,18 @@ const sim = {
     );
   },
   pickup,
-  collection: site(1.39, 5.39),
+  collection: site(1.39, 4.59),
   basket: "basket",
   drop: 0.259,
   rest: 0.049,
   stand: 0.271,
   toys: [
-    [3.86, 6.11],
-    [6.02, 6.92],
-    [7.16, 5.51],
+    [3.86, 5.31],
+    [6.02, 6.12],
+    [7.16, 4.71],
   ].map(([x, y]) => ["cplug", site(x, y, 0.072)]),
-  parcel: site(2.01, 6.44, 0.143),
-  goal: site(7.65, 6.27, 0.143),
+  parcel: site(2.01, 5.64, 0.143),
+  goal: site(7.65, 5.47, 0.143),
   box: "plantbox",
   stops: ["basket", "case", "barrier", "pail"],
   start: { carry: start, tidy: start, look: start, clean: start, held: [...pickup, Math.PI] },
@@ -214,17 +259,17 @@ P.define({
   dir: "roadside/",
   k,
   days: ["March", "July", "Today"],
-  lamp: site(6, 4.64, 4.73),
+  lamp: site(6, 3.84, 4.73),
   sun: [1.34, -1.24],
   room: [0, 0, 5, 4.6],
   eyes: [
-    camera("Verge camera", site(1.15, 3.84, 4.94), site(5.63, 6.38, 0.45)),
-    camera("Inlet camera", site(13.2, 2.21, 5.45), site(8.14, 5.71, 0.28)),
+    camera("Verge camera", site(1.15, 3.04, 4.94), site(5.63, 5.58, 0.45)),
+    camera("Inlet camera", site(13.2, 1.41, 5.45), site(8.14, 4.91, 0.28)),
   ],
   sense: [
-    { at: site(10.31, 6.2, 0.1) },
+    { at: site(10.31, 5.4, 0.1) },
     { at: site(8.44, 11, 2.56) },
-    { at: site(2.8, 4.27, 0.81) },
+    { at: site(2.8, 3.47, 0.81) },
   ],
   read(t, e) {
     return [
@@ -235,22 +280,22 @@ P.define({
   },
   walk: {
     eye: path([
-      site(1.56, 6.34, 1.62),
-      site(3.6, 6.5, 1.62),
-      site(5.37, 6.72, 1.61),
-      site(6.94, 6.9, 1.61),
-      site(7.47, 5.77, 1.62),
-      site(9.19, 5.29, 1.61),
-      site(10.1, 5.26, 1.51),
+      site(1.56, 5.54, 1.62),
+      site(3.6, 5.7, 1.62),
+      site(5.37, 5.92, 1.61),
+      site(6.94, 6.1, 1.61),
+      site(7.47, 4.97, 1.62),
+      site(9.19, 4.49, 1.61),
+      site(10.1, 4.46, 1.51),
     ]),
     to: path([
-      site(4.87, 8.36, 0.6),
-      site(5.4, 6, 0.82),
-      site(7.6, 8.8, 1.1),
-      site(8.7, 7.1, 0.72),
-      site(8.1, 6.64, 0.87),
-      site(10.74, 6.35, -0.2),
-      site(10.74, 8.32, 0.61),
+      site(4.87, 7.56, 0.6),
+      site(5.4, 5.2, 0.82),
+      site(7.6, 8.0, 1.1),
+      site(8.7, 6.3, 0.72),
+      site(8.1, 5.84, 0.87),
+      site(10.74, 5.55, -0.2),
+      site(10.74, 7.52, 0.61),
     ]),
   },
   close: {
@@ -266,7 +311,8 @@ P.define({
   },
   four: { az: 0.58, el: 0.54, d: 8.3, to: [2.5, 2.3, 1.18] },
   wind: crowns,
-  solid: [...scenery, "service", "sacks", "refuse"],
+  solid: [...scenery, "water", "service", "sacks", "refuse"],
+  pond: "water",
   section: "section",
   orbitDatum: -0.61,
   orbitScale: 1.144,

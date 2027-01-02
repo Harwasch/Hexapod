@@ -8,6 +8,32 @@ from shared.geometry import UP, color, xy
 from shared.ground import slab
 
 
+def prism(m, rows, c, material, size):
+    # Six independent projections keep the top and both returns as sharp
+    # as the front face. The trapezoids of the wing walls have their own UVs.
+    lower, upper = np.asarray(rows)
+    for j in range(4):
+        i = (j + 1) % 4
+        short = np.linalg.norm(lower[j] - lower[i]) < 0.21
+        m.chart(
+            [[lower[j], lower[i]], [upper[j], upper[i]]],
+            c,
+            material,
+            size=(18, 42) if short else size,
+        )
+    for face in (lower[::-1], upper):
+        m.chart([face[:2], face[3:1:-1]], color(c) * 1.05, material, size=(14, 21))
+
+
+def block(m, p, r, c, material, size):
+    x, y, z = r
+    rows = [
+        [np.add(p, [u, v, w]) for u, v in [(-x, -y), (x, -y), (x, y), (-x, y)]]
+        for w in [-z, z]
+    ]
+    prism(m, rows, c, material, size)
+
+
 def cone(m, p, a):
     m.box(p + UP * 0.029, [0.194, 0.194, 0.029], "393530", a)
     z = [
@@ -47,14 +73,17 @@ def cone(m, p, a):
     m.tube(
         [p + UP * t for t in z],
         [0.14, 0.14] + [0.139 - 0.154 * t for t in z[2:-2]] + [0.02, 0.019],
-        list(map(color, hues)),
+        [
+            color(h) * (0.94 + 0.115 * sin(j * 0.36 + a * 17))
+            for j, h in enumerate(hues)
+        ],
         12,
-        mat="paint",
-        size=(22, 54),
+        mat="cone",
+        size=(18, 42),
     )
 
 
-def rail(m):
+def rail(m, date):
     m.part("rail")
     profile = [
         (0, 0.468),
@@ -72,7 +101,7 @@ def rail(m):
     ]
     for a, b in zip([0, 1.7375, 5.5475, 9.3575], [1.7375, 5.5475, 9.3575, 13]):
         points = np.linspace(a, b, 10)
-        rings = [[[u, 4.089 - depth, h] for u in points] for depth, h in profile]
+        rings = [[[u, 3.289 - depth, h] for u in points] for depth, h in profile]
         t = color("adb3b6")
         m.chart(
             rings,
@@ -93,17 +122,17 @@ def rail(m):
                     1.24,
                 ]
             ],
-            "paint",
+            "iron",
             size=(181, 36),
         )
         for h in (0.468, 0.79):
-            m.rod([a, 4.09, h], [b, 4.09, h], 0.008, "c6c7c2", 4, mat="paint")
+            m.rod([a, 3.29, h], [b, 3.29, h], 0.008, "c6c7c2", 4, mat="paint")
         if b != 13:
             for h in [0.51, 0.604, 0.658, 0.751]:
                 for j in [-1, 1]:
                     m.rod(
-                        [b + 0.046 * j, 4.059, h],
-                        [b + 0.046 * j, 4.035, h],
+                        [b + 0.046 * j, 3.259, h],
+                        [b + 0.046 * j, 3.235, h],
                         0.016,
                         "727771",
                         6,
@@ -112,12 +141,12 @@ def rail(m):
     for j in range(7):
         a = 0.785 + j * 1.905
         t = color("94806a") * m.r.uniform(0.84, 1.11)
-        m.box([a, 4.407, 0.342], [0.076, 0.102, 0.433], t, mat="wood")
-        m.box([a, 4.19, 0.585], [0.076, 0.119, 0.181], t * 0.87, mat="wood")
-        m.rod([a, 4.522, 0.631], [a, 4.045, 0.631], 0.017, "545456", 6, mat="paint")
+        block(m, [a, 3.607, 0.342], [0.076, 0.102, 0.433], t, "timber", (18, 42))
+        block(m, [a, 3.39, 0.585], [0.076, 0.119, 0.181], t * 0.88, "timber", (18, 42))
+        m.rod([a, 3.722, 0.631], [a, 3.245, 0.631], 0.017, "545456", 6, mat="paint")
         if j % 3 == 1:
-            m.box([a, 4.29, 0.827], [0.018, 0.068, 0.06], "c2c3b7")
-            m.box([a + 0.019, 4.29, 0.83], [0.004, 0.049, 0.037], "eae6c9")
+            m.box([a, 3.49, 0.827], [0.018, 0.068, 0.06], "c2c3b7")
+            m.box([a + 0.019, 3.49, 0.83], [0.004, 0.049, 0.037], "eae6c9")
     m.part("fence")
     last = None
     for j in range(6):
@@ -140,8 +169,37 @@ def rail(m):
             b = p + u * UP + sway * u * 0.74 + xy(-1.57, 0.062)
             if last:
                 c = last[len(wires)]
+                mid = (c + b) * 0.5 - UP * m.r.uniform(0.048, 0.087)
+                if date == "mar" and (j, len(wires)) in ((4, 3), (2, 1), (5, 2)):
+                    # A handle catches a barb and twists round the lower strand.
+                    m.rod(mid, mid - 0.147 * UP, 0.018, "c0ba9e", 5)
+                    rows = []
+                    for t in np.linspace(0, 1, 7):
+                        rows.append(
+                            [
+                                mid
+                                + np.array(
+                                    [
+                                        0.24 * t * u + 0.13 * t,
+                                        0.06 * sin(9 * u + 4 * t) - 0.39 * t * t,
+                                        -0.107 - 0.38 * t + 0.058 * sin(3 * u + 2 * t),
+                                    ]
+                                )
+                                for u in np.linspace(-1, 1, 11)
+                            ]
+                        )
+                    m.chart(rows, "ede5c8", "paint", size=(18, 42))
+                    m.ball(
+                        mid + [0.127, -0.233, -0.376],
+                        [0.225, 0.143, 0.103],
+                        "d2cdb5",
+                        8,
+                        4,
+                        0.38,
+                        rough=0.31,
+                    )
                 m.tube(
-                    [c, (c + b) * 0.5 - UP * m.r.uniform(0.048, 0.087), b],
+                    [c, mid, b],
                     0.006,
                     "8b8b82",
                     3,
@@ -156,7 +214,7 @@ def drain(m, date):
     m.part("keep_03")
     a, b = INLET
     # Sunken apron, perimeter angle, cross braces and iron bearing bars.
-    m.box([a, b, -0.345], [0.77, 0.586, 0.109], "898778", mat="stone")
+    block(m, [a, b, -0.345], [0.77, 0.586, 0.109], "958e7e", "concrete", (98, 66))
     m.box([a, b, -0.222], [0.621, 0.411, 0.016], "2c302d")
     for s in (-1, 1):
         m.box([a + 0.654 * s, b, -0.211], [0.041, 0.454, 0.047], "6b6255")
@@ -164,9 +222,51 @@ def drain(m, date):
         m.box([a, b + 0.21 * s, -0.19], [0.62, 0.016, 0.019], "554f41")
     for u in np.linspace(-0.58, 0.58, 16):
         m.box([a + u, b, -0.174], [0.019, 0.413, 0.016], "786e5d")
+    # Eroded concrete shoulder tapers down onto the stone apron.
+    for sign in [-1, 1]:
+        for axis in [0, 1]:
+            row = []
+            for k in range(4):
+                w = 0.027 * k
+                row.append(
+                    [
+                        [a + sign * (0.69 + w), b + v * (0.45 + w), -0.184 - 0.031 * k]
+                        if axis
+                        else [
+                            a + v * (0.69 + w),
+                            b + sign * (0.45 + w),
+                            -0.184 - 0.031 * k,
+                        ]
+                        for v in [-1, 1]
+                    ]
+                )
+            m.chart(row, "7c7463", "concrete", size=(98, 32))
     # The poured collar surrounds a 610 mm bore, daylighting above the grate.
-    by = 8.37
-    m.box([a, by + 0.263, 0.31], [0.872, 0.22, 0.608], "aba490", mat="stone")
+    by = 7.57
+    block(
+        m, [a, by + 0.263, 0.31], [0.872, 0.22, 0.608], "b7afa2", "concrete", (138, 89)
+    )
+    block(
+        m, [a, by + 0.223, 0.934], [0.916, 0.269, 0.061], "afa89b", "concrete", (98, 32)
+    )
+    for sign in [-1, 1]:
+        for z in [0.274, 0.745]:
+            p = np.array([a + 0.633 * sign, by + 0.041, z])
+            m.rod(p, p - [0, 0.008, 0], 0.021, "524e45", 7)
+        # Bits of spall below the cap and moss on the damp return.
+        for i in range(16):
+            t = m.r.uniform(0.04, 0.97)
+            p = np.array(
+                [a + sign * (0.657 + 0.476 * t), by - 1.14 * t, 0.803 - 0.747 * t]
+            )
+            m.ball(
+                p,
+                [0.018, 0.044, 0.027],
+                m.r.choice(["8c886b", "807b5b", "676e4b"]),
+                5,
+                3,
+                rough=0.32,
+            )
     c = np.array([a, by, 0.31])
 
     def rim(offset, r):
@@ -191,7 +291,7 @@ def drain(m, date):
                 ["a49b85", "c2b7a2", "cec4b1", "b2af9e", "706d61", "433d33", "201f1c"],
             )
         ),
-        "paint",
+        "concrete",
         True,
         True,
         (121, 46),
@@ -210,8 +310,21 @@ def drain(m, date):
                     for u, v in ((0, -0.083), (1, -0.083), (1, 0.083), (0, 0.083))
                 ]
             )
-        m.chart(rows, "c2b9a8", "stone", True, True, (80, 43))
+        prism(
+            m,
+            rows if sign > 0 else [row[::-1] for row in rows],
+            "b9afa0",
+            "concrete",
+            (98, 66),
+        )
     if date == "mar":
+        m.part("water")
+        m.chart(
+            [[[u, v, -0.125] for u in [9.08, 12.42]] for v in [4.02, 7.41]],
+            "846648",
+            "pool",
+        )
+        m.part("keep_03")
         for j in range(33):
             u, b0 = m.r.uniform(-0.64, 0.44), m.r.uniform(-0.46, 0.51)
             p = np.array([a + u, b + b0, -0.139])
@@ -247,16 +360,16 @@ def terrain(m, date):
     r = m.r.uniform
     for i in range(391):
         if i < 287:
-            u, v = r(0.06, 12.93), r(3.8, 5.19)
+            u, v = r(0.06, 12.93), r(3.0, 4.39)
             h = r(0.012, 0.047)
-            if 4.04 < v < 4.62:
+            if 3.24 < v < 3.82:
                 continue
         else:
-            u, v = r(9.32, 12.65), r(5.13, 8.35)
+            u, v = r(9.32, 12.65), r(4.33, 7.55)
             h = r(0.035, 0.142)
             if abs(u - INLET[0]) < 0.81 and abs(v - INLET[1]) < 0.61:
                 continue
-            if v > 7.3 and 0.71 < abs(u - INLET[0]) < 1.31:
+            if v > 6.5 and 0.71 < abs(u - INLET[0]) < 1.31:
                 continue
         p = foot(u, v)
         m.site(p, "stone")
@@ -270,7 +383,7 @@ def terrain(m, date):
             mat="stone",
             rough=0.2,
         )
-    rail(m)
+    rail(m, date)
     drain(m, date)
 
 
@@ -279,10 +392,13 @@ def truck(m):
 
     # Short cab and utility bed. Local x runs from the radiator to the tailgate.
     def at(x, y, z):
-        return np.array([0.42 + x, 2.59 + y, z])
+        return np.array([0.14 + x, 1.79 + y, z])
 
     def panel(x, y, z, w, d, h, c):
-        m.box(at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c)
+        if max(w, d) > 0.56 and h > 0.24:
+            block(m, at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c, "body", (58, 27))
+        else:
+            m.box(at(x, y, z), [w * 0.5, d * 0.5, h * 0.5], c)
 
     def shell(rows, shade):
         rings = []
@@ -302,9 +418,28 @@ def truck(m):
                     )
                 ]
             )
-        m.chart(rings, shade, "paint", True, True, (116, 48))
+        mat = "glass" if isinstance(shade, list) else "body"
+        for j in range(8):
+            m.chart(
+                [[ring[j], ring[(j + 1) % 8]] for ring in rings],
+                shade,
+                mat,
+                size=(58, 27) if j % 2 == 0 else (18, 42),
+            )
+        for i in (0, -1):
+            ring = rings[i]
+            tint = shade[i] if isinstance(shade, list) else shade
+            m.chart(
+                [
+                    [ring[0], ring[1], ring[2], ring[3]],
+                    [ring[7], ring[6], ring[5], ring[4]],
+                ],
+                tint,
+                mat,
+                size=(58, 27),
+            )
 
-    ivory = color("d9d7ca")
+    ivory = color("c2c3b8")
     dark = "34383c"
     steel = "9fa4a2"
     panel(2.81, 0, 0.421, 5.23, 1.42, 0.229, dark)
@@ -341,7 +476,43 @@ def truck(m):
     panel(4.26, 0, 0.719, 2.43, 1.714, 0.214, "6b6861")
     panel(5.443, 0, 0.984, 0.101, 1.998, 0.604, ivory)
     panel(5.544, 0, 0.521, 0.225, 2.007, 0.132, steel)
+    # Hinges, recessed tailgate latch, step, safety reflectors and ribs.
+    panel(5.501, 0, 1.139, 0.019, 0.253, 0.102, "343c3d")
+    panel(5.518, 0, 1.149, 0.022, 0.191, 0.036, "949993")
+    panel(5.631, 0, 0.461, 0.132, 0.92, 0.058, dark)
+    panel(5.428, 0, 1.299, 0.177, 1.95, 0.036, "636c6c")
+    for j in range(14):
+        panel(4.239, (j - 6.5) * 0.107, 0.834, 2.248, 0.041, 0.023, "676960")
     for s in [-1, 1]:
+        for j in range(2):
+            panel(5.497, s * (0.36 + 0.32 * j), 0.717, 0.035, 0.155, 0.056, "5f625b")
+            panel(5.621, s * (0.66 + 0.176 * j), 0.536, 0.016, 0.159, 0.031, "a8463c")
+        panel(5.573, 0.903 * s, 0.592, 0.24, 0.194, 0.023, dark)
+        panel(5.432, 0.793 * s, 0.984, 0.149, 0.016, 0.553, "686c6b")
+        panel(1.56, 0.957 * s, 0.908, 0.016, 0.023, 0.538, "4f554f")
+        panel(2.175, 0.957 * s, 0.676, 1.334, 0.022, 0.043, "545859")
+        panel(2.2, 1.006 * s, 0.456, 1.43, 0.124, 0.023, dark)
+        panel(4.833, 0.879 * s, 0.394, 0.04, 0.303, 0.479, dark)
+        # Pillar, rubber window seals and a narrow quarter light.
+        for a in [2.51, 2.77]:
+            m.rod(
+                at(a, 0.909 * s, 1.236),
+                at(a, 0.789 * s, 1.887),
+                0.021,
+                dark,
+                5,
+                mat="paint",
+            )
+        m.rod(
+            at(1.89, 0.793 * s, 1.869),
+            at(2.79, 0.793 * s, 1.869),
+            0.031,
+            dark,
+            5,
+            mat="paint",
+        )
+        for j in range(3):
+            panel(2.398, 0.25 * s + j * 0.147 * s, 2.106, 0.204, 0.014, 0.094, "ad812c")
         panel(0.115, 0.752 * s, 0.938, 0.124, 0.412, 0.186, "c4caca")
         panel(0.17, 0.925 * s, 0.921, 0.073, 0.085, 0.139, "d18229")
         panel(2.224, s * 0.898, 0.851, 1.391, 0.1, 0.732, ivory)
@@ -410,6 +581,35 @@ def truck(m):
                 )
             for a in [0, 1]:
                 panel(u + (-1) ** a * 0.651, s * 0.881, 0.62, 0.337, 0.239, 0.32, ivory)
+            # Dust on sidewalls, bright rim, central hub.
+            for rad, w, hue in [
+                (0.308, 0.009, "4b4641"),
+                (0.218, 0.013, "898781"),
+                (0.091, 0.012, "d2c8b5"),
+            ]:
+                m.tube(
+                    [
+                        at(
+                            u + rad * cos(t),
+                            s * (1.052 if rad < 0.1 else 1.029),
+                            0.4 + rad * sin(t),
+                        )
+                        for t in np.linspace(0, tau, 23)
+                    ],
+                    w,
+                    hue,
+                    4,
+                    mat="paint",
+                    caps=False,
+                )
+            m.rod(
+                at(u, 1.04 * s, 0.4),
+                at(u, 1.078 * s, 0.4),
+                0.061,
+                "676563",
+                10,
+                mat="paint",
+            )
             arc = np.linspace(0.04, 3.1, 15)
             m.tube(
                 [
@@ -443,5 +643,12 @@ def truck(m):
                 8,
                 mat="paint",
             )
-    for i, u in enumerate([0.75, 3.37, 5.91, 8.36, 10.57, 12.58]):
-        cone(m, np.array([u, 0.827 + 0.047 * sin(i), 0]), 0.12 * cos(u))
+
+
+def coneline(m, date):
+    m.part("closure")
+    line = (
+        [0.67, 3.42, 6.06, 8.13, 10.63, 12.36] if date == "jul" else [4.17, 6.53, 8.62]
+    )
+    for i, u in enumerate(line):
+        cone(m, np.array([u, 0.36 + 0.061 * sin(i * 2.7), 0]), 0.12 * cos(u))
