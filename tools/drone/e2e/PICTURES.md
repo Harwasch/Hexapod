@@ -222,3 +222,31 @@ and the local soft threshold is 18 luma units. Compare with the explicit
 legacy-picture switch using the [audit commands](README.md#indoor-picture-calibration).
 Use the home, factory and ranch traces in order. That runner
 records the inventory hash and overrides. The source traces remain local.
+
+## Independent check with the picture setting frozen at 3219be34f
+
+The only eligible additional public recording I found locally was JB3D
+Flight to Tower. It is an outdoor aerial clip. It was excluded from section F
+and from sensor tuning. The previously tuned three-path pool is indoor-heavy.
+The outdoor renderer on the ranch bypasses the indoor filter. These comparisons
+test the reach of the pooled fit across scenes. They cannot validate indoor
+generalization or isolate sensor differences from scene texture and motion.
+
+| 480×270 at 10 Hz | Frames | ORB | Matches | Retained % | Mean | Contrast | Noise | Sharpness | Flat % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Six real, tuning target | 2,931 | 722 | 401 | 58.0 | 111 | 69.6 | 0.49 | 271 | 50.5 |
+| Three simulated, fixed setting | 1,161 | 652 | 368 | 58.26 | 110.98 | 41.04 | 0.74 | 272.82 | 50.71 |
+| Simulated ranch alone | 161 | 648 | 191 | 35.32 | 112.99 | 33.98 | 1.73 | 1,833.26 | 21.87 |
+| JB3D Tower, independent | 254 | 767 | 555.5 | 72.34 | 112.85 | 46.09 | 1.98 | 793.27 | 9.44 |
+
+The fixed pool misses Tower by 520.45 in Laplacian variance, 41.27 percentage
+points in flat area and 14.09 points in retention. Tower kept 138,573 of
+191,546 descriptors. Medians over frames for the other columns. No retuning.
+
+Run `python3 tools/drone/e2e/tower_audit.py` on the existing local copy.
+Use the public aerial protocol from `74e7bade8`, frames 172–932,
+area-resized luma and the supplied radial calibration. Select the nearest
+exposures at 10 Hz, then apply the same 1 Mbps H.264 feed and
+`picture_audit.py` measurements as above. Data credit goes to Max Hermann,
+Dennis Böhmer, Stefan Hinz and Martin Weinmann,
+[JB3D](https://zenodo.org/records/22787920), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
