@@ -47,7 +47,13 @@ export async function independentTests(kit) {
         client().ok(directory.path + "/" + entry.id, patch(false), directory.cred, "PATCH"),
       leaving: ({ who }) =>
         db.query("DELETE FROM memberships WHERE account_id=$1 AND person_id=$2", [org, who]),
-      team: () => db.query("UPDATE accounts SET deleted_at=now() WHERE id=$1", [org]),
+      team: async () => {
+        await db.query("UPDATE accounts SET kind='team' WHERE id=$1", [org]);
+        await db.query(
+          "UPDATE accounts SET deleted_at=now() WHERE id=set_config('teloverse.owner_deletions',$1,true)::uuid",
+          [org],
+        );
+      },
     };
     for (const [name, end] of Object.entries(endings)) {
       const person = await employee("former-" + name);
@@ -59,7 +65,8 @@ export async function independentTests(kit) {
         ensure(!(await connections(person.address)).length, name + " left a connection");
         ensure(!(await person.c.session()) && !(await again.c.session()), name + " session");
       } finally {
-        await db.query("UPDATE accounts SET deleted_at=NULL WHERE id=$1", [org]);
+        if (name === "team")
+          await db.query("UPDATE accounts SET deleted_at=NULL, kind='personal' WHERE id=$1", [org]);
       }
       // Even a connection written by an unfinished login opens nothing.
       if (name !== "team") {

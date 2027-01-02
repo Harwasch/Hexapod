@@ -246,6 +246,7 @@ async function visit(browser, width) {
   console.info("Share recipient entered");
   await button(modal, "Share").click();
   await expect(modal.getByText("Shared", { exact: true })).toBeVisible();
+  if ((await take(outsider)) !== place) throw Error("Share delivery does not name this place");
   console.info("Place shared");
   await back();
   await button(modal, "Activity").click();

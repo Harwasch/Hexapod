@@ -70,7 +70,10 @@ jobs:
       - name: fly deploy
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
-        run: flyctl deploy --config fly.staging.toml --remote-only --ha=false --wait-timeout 10m > /dev/null
+          ORGANIZATIONS: ${{ vars.STAGING_VITE_ORGANIZATIONS }}
+        run: |
+          [ "$ORGANIZATIONS" = true ] || ORGANIZATIONS=false
+          flyctl deploy --env "ORGANIZATIONS=$ORGANIZATIONS" --config fly.staging.toml --remote-only --ha=false --wait-timeout 10m > /dev/null
       # The same ownership fix production's deploy makes: a new volume is root's.
       - name: The Worlds ledger volume is the API user's
         env:
@@ -108,14 +111,24 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build against the test copy's API
         env:
+          VITE_ORGANIZATIONS: ${{ vars.STAGING_VITE_ORGANIZATIONS }}
           VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
           VITE_SENTRY_DSN: ${{ vars.STAGING_VITE_SENTRY_DSN }}
           VITE_SENTRY_ENVIRONMENT: staging
           WEB_SITE: app
         run: |
+          [ "$VITE_ORGANIZATIONS" = true ] || unset VITE_ORGANIZATIONS
+          grep -q '^ *CUSTOMER_AUTH_BASE_URL *= *"https://' fly.toml && export VITE_NEON_AUTH_URL=/neon-auth
           VITE_API_BASE_URL="$STAGING_API" pnpm --filter @twin/web build
           grep -rqF "$STAGING_API" apps/web/dist/assets || { echo "::error::$STAGING_API is not in the bundle"; exit 1; }
           cp infra/pages/_headers apps/web/dist/_headers
+      - name: Pin the sign-in proxy to the API's Neon Auth
+        run: |
+          set -euo pipefail
+          url=$(sed -n 's/^ *CUSTOMER_AUTH_BASE_URL *= *"\(.*\)"/\1/p' fly.toml | head -1)
+          sed -i "s|^NEON_AUTH_URL = .*$|NEON_AUTH_URL = \"${url}\"|" wrangler.toml
+          grep -qxF "NEON_AUTH_URL = \"${url}\"" wrangler.toml \
+            || { echo "::error::could not write NEON_AUTH_URL into wrangler.toml"; exit 1; }
       # `--branch staging` makes a preview deployment at staging.<project>.pages.dev;
       # production is only ever `--branch main` (deploy.yml).
       - name: wrangler pages deploy

@@ -284,6 +284,8 @@ class Settings(BaseSettings):
     invite_smtp_host: str | None = None
     invite_smtp_port: int = Field(default=465, ge=1, le=65535)
     invite_from: str | None = None
+    invite_smtp_user: str | None = None
+    invite_smtp_password: SecretStr | None = Field(default=None, repr=False)
     auth_self_hosted: bool = False
     auth_issuers: list[AuthIssuer] = Field(default_factory=list)
 

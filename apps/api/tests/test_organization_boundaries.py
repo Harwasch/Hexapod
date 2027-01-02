@@ -58,20 +58,23 @@ def authorize(api: TestClient, h: Headers, path: str, **params: UUID) -> gate.Ca
 
 def test_nested_place(api: TestClient, db: Session) -> None:
     a = login(api, "a")
-    p = place(db, profile(api, a)["organization"]["id"])
+    org = profile(api, a)["organization"]["id"]
+    p = place(db, org)
     q = place(db, p.owner_id)
     scan = SceneScan(scene_id=q.id, stopped_at=utcnow())
     db.add(scan)
     db.commit()
 
-    def check(scene: UUID) -> None:
+    def check(scene: UUID, h: Headers) -> None:
         authorize(
-            api, a, f"/scenes/{scene}/scans/{scan.id}/progress", scene_id=scene, scan_id=scan.id
+            api, h, f"/scenes/{scene}/scans/{scan.id}/progress", scene_id=scene, scan_id=scan.id
         )
 
-    check(q.id)
-    with pytest.raises(NotFoundError):
-        check(p.id)
+    # Naming the team skips the lookup by object, so both paths must refuse.
+    for h in (a, a | {"X-Organization": org}):
+        check(q.id, h)
+        with pytest.raises(NotFoundError):
+            check(p.id, h)
 
 
 def test_address_and_target(api: TestClient, db: Session) -> None:

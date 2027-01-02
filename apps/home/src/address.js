@@ -1,29 +1,27 @@
-// Real US addresses offered while someone types. They come from OpenStreetMap through Photon, which
-// needs no key and answers the browser itself. It is only a help: whether the address is in the
-// United States is for our API to say (services/addresses.py), and without Photon the field is a plain one.
-const PHOTON = "https://photon.komoot.io/api/";
-const STATES =
-  "Alabama AL,Alaska AK,Arizona AZ,Arkansas AR,California CA,Colorado CO,Connecticut CT,Delaware DE,District of Columbia DC,Florida FL,Georgia GA,Hawaii HI,Idaho ID,Illinois IL,Indiana IN,Iowa IA,Kansas KS,Kentucky KY,Louisiana LA,Maine ME,Maryland MD,Massachusetts MA,Michigan MI,Minnesota MN,Mississippi MS,Missouri MO,Montana MT,Nebraska NE,Nevada NV,New Hampshire NH,New Jersey NJ,New Mexico NM,New York NY,North Carolina NC,North Dakota ND,Ohio OH,Oklahoma OK,Oregon OR,Pennsylvania PA,Puerto Rico PR,Rhode Island RI,South Carolina SC,South Dakota SD,Tennessee TN,Texas TX,Utah UT,Vermont VT,Virginia VA,Washington WA,West Virginia WV,Wisconsin WI,Wyoming WY";
-const SHORT = new Map(STATES.split(",").map((s) => [s.slice(0, -3), s.slice(-2)]));
+// Real US addresses offered while someone types, from Geoapify (free up to 3,000 questions a day). Its key
+// is public: it is set at build time and locked to our own address at Geoapify. The list is only a help.
+// Without a key, or an answer, the field is a plain one, and whether the address is in the United States
+// is for our API to say (services/addresses.py). Photon's public server refuses pages like ours.
+const GEOAPIFY = "https://api.geoapify.com/v1/geocode/autocomplete";
+const KEY = import.meta.env.VITE_GEOAPIFY_KEY ?? "";
 
-/** The addresses in an answer of Photon's, as people write them, each once. */
+/** The addresses in an answer of Geoapify's, as people write them, each once. */
 export function written(answer, typed) {
   // A street it knows without the house: the number they typed goes in front.
   const typedNumber = /^\s*(\d+[A-Za-z]?(?:-\d+)?)\s/.exec(typed)?.[1];
-  const all = (answer.features ?? []).map(({ properties: p }) => {
-    const street = p.street ?? (p.type === "street" ? p.name : "");
-    const number = p.housenumber ?? (p.type === "street" ? typedNumber : "");
-    const town = p.city ?? p.town ?? p.village ?? p.county;
-    const state = SHORT.get(p.state);
-    if (p.countrycode !== "US" || !street || !town || !state) return "";
-    const line = number ? `${number} ${street}` : street;
-    return `${line}, ${town}, ${state} ${p.postcode ?? ""}`.trim();
+  const all = (answer.results ?? []).map((p) => {
+    const number = p.housenumber ?? (p.result_type === "street" ? typedNumber : "");
+    const town = p.city ?? p.county;
+    if (p.country_code !== "us" || !p.street || !town || !p.state_code) return "";
+    const line = number ? `${number} ${p.street}` : p.street;
+    return `${line}, ${town}, ${p.state_code} ${p.postcode ?? ""}`.trim();
   });
   return [...new Set(all.filter(Boolean))].slice(0, 4);
 }
 
 /** Makes a text field offer them in the list beside it. */
-export function addresses(field, list, { rest = 250 } = {}) {
+export function addresses(field, list, { key = KEY, rest = 250 } = {}) {
+  if (!key) return;
   let wait = 0;
   let asked = null;
   let at = -1;
@@ -45,6 +43,12 @@ export function addresses(field, list, { rest = 250 } = {}) {
     field.value = option.textContent;
     shut();
   };
+  // Both ask for this, Geoapify with a link.
+  const from = Object.assign(document.createElement("li"), {
+    role: "presentation",
+    className: "from",
+    innerHTML: `<a href="https://www.geoapify.com/" target="_blank" rel="noopener" tabindex="-1">Powered by Geoapify</a> © OpenStreetMap`,
+  });
   const show = (found) => {
     list.replaceChildren(
       ...found.map((text, i) =>
@@ -54,12 +58,7 @@ export function addresses(field, list, { rest = 250 } = {}) {
           textContent: text,
         }),
       ),
-      // Its licence asks for this.
-      Object.assign(document.createElement("li"), {
-        role: "presentation",
-        className: "from",
-        textContent: "© OpenStreetMap",
-      }),
+      from,
     );
     list.hidden = !found.length;
     field.setAttribute("aria-expanded", `${!!found.length}`);
@@ -73,11 +72,16 @@ export function addresses(field, list, { rest = 250 } = {}) {
     const typed = field.value.trim();
     asked = new AbortController();
     const { signal } = asked;
-    const query = new URLSearchParams({ q: typed, limit: 10, lang: "en", countrycode: "US" });
-    query.append("layer", "house");
-    query.append("layer", "street");
+    const query = new URLSearchParams({
+      text: typed,
+      filter: "countrycode:us",
+      lang: "en",
+      limit: 8,
+      format: "json",
+      apiKey: key,
+    });
     try {
-      const r = await fetch(`${PHOTON}?${query}`, { signal, referrerPolicy: "origin" });
+      const r = await fetch(`${GEOAPIFY}?${query}`, { signal });
       if (!r.ok) throw new Error(`addresses: ${r.status}`);
       const answer = await r.json();
       if (!signal.aborted) show(written(answer, typed));

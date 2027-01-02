@@ -50,7 +50,7 @@ from app.models.account import (
     SupportGrant,
 )
 from app.models.base import utcnow
-from app.models.scene import PhonePlace, Scene, SceneScan
+from app.models.scene import PhonePlace, PlacePairing, Scene, SceneScan
 from app.services import (
     audit,
     browser_pairing,
@@ -62,6 +62,8 @@ from app.services import (
     organizations,
     phone_key,
     place_keys,
+    place_pairing,
+    recent_signin,
     staff,
     usage,
 )
@@ -107,6 +109,7 @@ class Caller:
     signin_method: str = ""
     missing_policy: str | None = None
     auth_time: int | None = None
+    receipt: recent_signin.Receipt | None = field(default=None, repr=False)
     subject: str = field(default="", repr=False)
 
     @property
@@ -596,12 +599,61 @@ class LazyDb:
             source.close()
 
 
-def lazy_db(request: Request) -> Iterator[LazyDb]:
+async def phone_target(request: Request) -> None:
+    # FastAPI has already parsed these JSON bodies. Keep database work in the sync gate.
+    if (
+        request.app.state.settings.organizations
+        and "x-organization" not in request.headers
+        and request.method == "POST"
+        and request.url.path.removeprefix("/api")
+        in {"/v1/places/phone", "/v1/scenes/phone", "/v1/places/pairing/redeem"}
+        and "json" in request.headers.get("content-type", "application/json").lower()
+        and await request.body()
+    ):
+        body = await request.json()
+        if isinstance(body, dict):
+            request.state.phone_target = body
+
+
+def lazy_db(request: Request, _: Annotated[None, Depends(phone_target)]) -> Iterator[LazyDb]:
     session = LazyDb(request)
     try:
         yield session
     finally:
         session.close()
+
+
+def object_owner(request: Request, db: Session) -> uuid.UUID | None:
+    """An existing object can select its membership. The handler still checks its IDs."""
+    params = dict(request.path_params)
+    body = getattr(request.state, "phone_target", {})
+    if request.url.path.endswith("/places/pairing/redeem"):
+        code = body.get("code")
+        if isinstance(code, str) and len(code) <= 32:
+            return db.scalar(
+                select(Scene.owner_id)
+                .join(PlacePairing, PlacePairing.scene_id == Scene.id)
+                .where(
+                    PlacePairing.kind == "phone",
+                    PlacePairing.redeemed_at.is_(None),
+                    PlacePairing.expires_at > utcnow(),
+                    PlacePairing.code_hash == place_pairing.digest(code),
+                )
+            )
+    elif body:
+        params = {
+            "place_id": body.get("placeId", body.get("place_id")),
+            "scan_id": body.get("scanId", body.get("scan_id")),
+        }
+    if not params.keys() & set(_SLOTS):
+        return None
+    rows = owners_of(db, params)
+    if not rows:
+        return None
+    slot, _, owner = rows[0]
+    if slot in ("scene_id", "place_id"):
+        request.state.scene_owner = owner
+    return owner
 
 
 def identify(request: Request, settings: Settings, session: Callable[[], Session]) -> Caller:
@@ -701,7 +753,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
                 personal=(request.method, request.url.path) in PERSONAL_ROUTES,
-                deleting=request.method == "DELETE" and request.url.path == V1 + "/me",
+                object_owner=None if selected else object_owner(request, db),
                 allow_deleted=bool(selected)
                 and (
                     request.url.path == V1 + "/organization/cancel-deletion"
@@ -732,6 +784,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 signin_session=str(claims.get("sid", "")) if settings.auth_self_hosted else None,
                 signin_method=login,
                 missing_policy=missing,
+                receipt=recent_signin.verified(settings, person.principal_id, person.id, request),
                 auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
@@ -825,6 +878,13 @@ PRIVACY_ROUTES = {
     ("GET", V1 + "/privacy/pending"): "viewer",
     ("POST", V1 + "/privacy/agree"): "viewer",
 }
+# These upload operations require an existing parent before checking the upload token.
+_EXISTING_UPLOADS = {
+    ("POST", V1 + "/captures/{capture_id}/upload-progress"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/abort"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+}
+
 _RECORDING = _compile(
     [
         ("POST", V1 + "/guest-scans/import"),
@@ -848,6 +908,7 @@ _RECORDING = _compile(
 )
 ORGANIZATION_ROUTES = {
     **PRIVACY_ROUTES,
+    ("POST", V1 + "/me/verify"): "viewer",
     ("POST", V1 + "/guest-scans/import"): "editor",
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
@@ -958,6 +1019,7 @@ def _link_caller(db: Session, token: str) -> Caller:
 def _exit_or_payment(operation: tuple[str, str]) -> bool:
     return operation in {
         ("GET", V1 + "/billing"),
+        ("POST", V1 + "/me/verify"),
         ("POST", V1 + "/billing/open"),
         ("DELETE", V1 + "/me"),
         ("DELETE", V1 + "/organization"),
@@ -1002,8 +1064,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         return
     if place:
         db = lazy()
-        owner = db.scalar(select(Scene.owner_id).where(Scene.id == place))
-        if owner is not None and owner != caller.owner_id:
+        owner = getattr(request.state, "scene_owner", None) or db.scalar(
+            select(Scene.owner_id).where(Scene.id == place)
+        )
+        if owner is None:
+            raise NotFoundError("place", place)
+        if owner != caller.owner_id:
             share_role = SHARED_ROUTES.get(operation)
             if not share_role or not caller.email or "x-organization" in request.headers:
                 raise NotFoundError("place", place)
@@ -1073,6 +1139,12 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             caller.shared_place, caller.owner_id = place, owner
             return
     if RANK.get(caller.role, 0) < RANK[required]:
+        if (
+            place
+            and (scan := _uuid(params.get("scan_id")))
+            and lazy().scalar(select(SceneScan.scene_id).where(SceneScan.id == scan)) != place
+        ):
+            raise NotFoundError("scan", scan)
         raise ForbiddenError("Insufficient role.")
     if operation[1] in (V1 + "/activity", V1 + "/activity.csv") and not caller.activity_log:
         raise ForbiddenError("Activity unavailable.")
@@ -1090,6 +1162,7 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         and operation[0] != "GET"
         and operation[1] not in _VIEW_POSTS
         and operation != ("DELETE", V1 + "/me")
+        and operation != ("POST", V1 + "/me/verify")
         # The handler locks and checks suspension again for every non-deletion choice.
         and operation != ("POST", V1 + "/privacy")
     ):
@@ -1190,6 +1263,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
                     ("DELETE", V1 + "/me"),
                     ("GET", V1 + "/me"),
                     ("POST", V1 + "/me/age"),
+                    ("POST", V1 + "/me/verify"),
                 }
                 and settings.legal_live
                 and consents.pending(lazy(), settings, caller.person_id)
@@ -1292,6 +1366,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
             params,
             method,
             path,
+            require_upload=settings.organizations and operation in _EXISTING_UPLOADS,
             allow_support=not (settings.staff_login or owner_only or placement),
         )
     # The founder's own sign-in builds without a cap, like the founder's keys.
@@ -1362,8 +1437,13 @@ def _check_owners(
     path: str,
     *,
     allow_support: bool = True,
+    require_upload: bool = False,
 ) -> None:
-    for slot, value, owner in owners_of(db, params):
+    rows = owners_of(db, params)
+    if require_upload and not rows:
+        slot = "bundle_id" if "bundle_id" in params else "capture_id"
+        raise NotFoundError(slot.removesuffix("_id"), params[slot])
+    for slot, value, owner in rows:
         if owner == caller.owner_id:
             continue
         # The modeling worker runs on our personal plans: a support grant is not for it,

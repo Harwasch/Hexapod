@@ -10525,6 +10525,36 @@
         "title": "ElementRead",
         "type": "object"
       },
+      "EmailCode": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "new_team",
+              "transfer",
+              "delete_team",
+              "member_change",
+              "delete_account"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "otp": {
+            "format": "password",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Otp",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "action",
+          "otp"
+        ],
+        "title": "EmailCode",
+        "type": "object"
+      },
       "Entitlements": {
         "additionalProperties": false,
         "properties": {
@@ -24797,6 +24827,65 @@
         "title": "PlaceScenes",
         "type": "object"
       },
+      "PlaceShareDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery": {
+            "default": "unconfigured",
+            "enum": [
+              "sent",
+              "unknown",
+              "unconfigured"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiresat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "editor"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "expiresAt"
+        ],
+        "title": "PlaceShareDelivery",
+        "type": "object"
+      },
       "PlaceShareRead": {
         "additionalProperties": false,
         "properties": {
@@ -32562,6 +32651,20 @@
           "flaggedAt"
         ],
         "title": "SidecarFlag",
+        "type": "object"
+      },
+      "SignInProof": {
+        "additionalProperties": false,
+        "properties": {
+          "proof": {
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proof"
+        ],
+        "title": "SignInProof",
         "type": "object"
       },
       "SignatureFeature": {
@@ -55761,6 +55864,79 @@
         ]
       }
     },
+    "/api/v1/me/verify": {
+      "post": {
+        "operationId": "verify_api_v1_me_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInProof"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Verify"
+      }
+    },
     "/api/v1/memberships": {
       "get": {
         "operationId": "members_api_v1_memberships_get",
@@ -59446,7 +59622,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PlaceShareRead"
+                  "$ref": "#/components/schemas/PlaceShareDelivery"
                 }
               }
             },

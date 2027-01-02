@@ -68,6 +68,20 @@ REDACTED = "[redacted]"
 #: "secret" is a test fixture or a placeholder, and replacing it would mangle ordinary text.
 _MIN_SECRET_LENGTH = 8
 
+_PRIVATE_FIELDS = {
+    "otp",
+    "token",
+    "proof",
+    "x-sign-in-proof",
+    "cookie",
+    "cookies",
+    "set-cookie",
+    "x-hex-phone-instance",
+}
+_PROOF = re.compile(r"\b\d+\.r1\.[0-9a-f]{32}\.[0-9a-f]{64}")
+_PRIVATE = re.compile(
+    r"(?i)\b(x-sign-in-proof|otp|proof|token|(?:set-)?cookies?)\b[\"']?\s*[:=]\s*[^\r\n]+"
+)
 _BEARER = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
 _HANDOFF = re.compile(r"\bh1\.[0-9a-f]{32}\.\d+\.\d+\.[A-Za-z0-9_-]+")
 _PBKDF2 = re.compile(r"pbkdf2_sha256\$[^\s\"',;]+")
@@ -99,6 +113,9 @@ class Redactor:
                 settings.stripe_webhook_secret.get_secret_value()
                 if settings.stripe_webhook_secret
                 else None,
+                settings.invite_smtp_password.get_secret_value()
+                if settings.invite_smtp_password
+                else None,
                 settings.agent_write_token,
                 settings.api_handoff_secret,
                 settings.api_phone_key_hash,
@@ -122,10 +139,28 @@ class Redactor:
             ]
         )
 
+    def scrub(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                k: REDACTED if str(k).lower() in _PRIVATE_FIELDS else self.scrub(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            if (
+                len(value) == 2
+                and isinstance(value[0], str)
+                and value[0].lower() in _PRIVATE_FIELDS
+            ):
+                return [value[0], REDACTED]
+            return [self.scrub(v) for v in value]
+        return self(value) if isinstance(value, str) else value
+
     def __call__(self, text: str) -> str:
         for secret in self._secrets:
             if secret in text:
                 text = text.replace(secret, REDACTED)
+        text = _PROOF.sub(REDACTED, text)
+        text = _PRIVATE.sub(lambda m: m[1] + "=" + REDACTED, text)
         text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
         text = _HANDOFF.sub(f"h1.{REDACTED}", text)
         text = _PBKDF2.sub(f"pbkdf2_sha256${REDACTED}", text)
@@ -244,8 +279,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": self._redact(record.getMessage()),
         }
-        for key, value in _extras(record).items():
-            payload[key] = self._redact(value) if isinstance(value, str) else value
+        payload.update(self._redact.scrub(_extras(record)))
         if record.exc_info:
             payload["exception"] = self._redact(self.formatException(record.exc_info))
         elif record.exc_text:
@@ -365,6 +399,7 @@ def init_sentry(settings: Settings) -> bool:
         include_local_variables=False,
         max_request_body_size="never",
         before_send=before_send,
+        before_send_transaction=before_send,
         before_breadcrumb=before_breadcrumb,
     )
     _sentry_dsn = dsn
@@ -376,47 +411,18 @@ def _redact_breadcrumb(crumb: dict[str, Any], redact: Redactor) -> dict[str, Any
     `{"type": "http", "data": {"url": ..., "http.query": ...}}`, and that URL is whatever
     the request went to -- a check URL that is a secret, a presigned URL that is a
     credential for an hour."""
-    if isinstance(crumb.get("message"), str):
-        crumb["message"] = redact(crumb["message"])
-    data = crumb.get("data")
-    if isinstance(data, dict):
-        for key, value in data.items():
-            if isinstance(value, str):
-                data[key] = redact(value)
+    crumb.update(redact.scrub(crumb))
     return crumb
 
 
 def _redact_event(event: dict[str, Any], redact: Redactor) -> dict[str, Any]:
     logentry = event.get("logentry")
-    if isinstance(logentry, dict):
-        for key in ("message", "formatted"):
-            if isinstance(logentry.get(key), str):
-                logentry[key] = redact(logentry[key])
-        if isinstance(logentry.get("params"), list):
-            logentry["params"] = [
-                redact(param) if isinstance(param, str) else param for param in logentry["params"]
-            ]
-    for exception in (event.get("exception") or {}).get("values") or []:
-        if isinstance(exception.get("value"), str):
-            exception["value"] = redact(exception["value"])
+    if isinstance(logentry, dict) and _PRIVATE.search(str(logentry.get("message", ""))):
+        logentry.pop("params", None)
     request = event.get("request")
     if isinstance(request, dict):
         query = request.get("query_string")
         if isinstance(query, str) and _SIGNED_QUERY.search(query):
             request["query_string"] = REDACTED
-        if isinstance(request.get("url"), str):
-            request["url"] = redact(request["url"])
-        headers = request.get("headers")
-        if isinstance(headers, dict):
-            for name in list(headers):
-                # The phone's installation UUID identifies one device.
-                if name.lower() == "x-hex-phone-instance":
-                    headers[name] = REDACTED
-    # Breadcrumbs pass through `before_breadcrumb` when they are recorded; the copies on
-    # the event are redacted again, so nothing depends on that having happened.
-    crumbs = event.get("breadcrumbs")
-    values = crumbs.get("values") if isinstance(crumbs, dict) else crumbs
-    for crumb in values if isinstance(values, list) else []:
-        if isinstance(crumb, dict):
-            _redact_breadcrumb(crumb, redact)
+    event.update(redact.scrub(event))
     return event

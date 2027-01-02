@@ -294,12 +294,13 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
 });
 
 // Answers every question on the reservation page. `asked` collects what reaches our API.
-const house = (housenumber, street, city, state, postcode) => ({
-  properties: { type: "house", countrycode: "US", housenumber, street, city, state, postcode },
+const house = (housenumber, street, city, state_code, postcode) => ({
+  ...{ result_type: "building", country_code: "us" },
+  ...{ housenumber, street, city, state_code, postcode },
 });
 const FOUND = [
-  house("1", "Main Street", "Springfield", "Illinois", "62701"),
-  house("1", "Main Street", "Springfield", "Oregon", "97478"),
+  house("1", "Main Street", "Springfield", "IL", "62701"),
+  house("1", "Main Street", "Springfield", "OR", "97478"),
 ];
 const TOKEN = "q3VtN8sYw1Zr5KdLx7Bm2AqW9eRt4uYp";
 const listen = async (page, status = 202) => {
@@ -311,7 +312,7 @@ const listen = async (page, status = 202) => {
   await page.route("**/scan-requests/video/status", (r) =>
     r.fulfill({ json: { received: false } }),
   );
-  await page.route("https://photon.komoot.io/**", (r) => r.fulfill({ json: { features: FOUND } }));
+  await page.route("https://api.geoapify.com/**", (r) => r.fulfill({ json: { results: FOUND } }));
   return asked;
 };
 const fill = async (page) => {
@@ -367,7 +368,7 @@ test("a request that fails says so and keeps the answers", async ({ page }) => {
     await expect(page.locator("#paid")).toBeHidden();
     await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
   }
-  page.faults = page.faults.filter((f) => !/request|photon|502|429|422/.test(f));
+  page.faults = page.faults.filter((f) => !/request|geoapify|502|429|422/.test(f));
 });
 
 test("a test key never tells the public they have paid", async ({ page }) => {
@@ -425,7 +426,7 @@ const connect = async (page, key) => {
 // These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
   page.faults = page.faults.filter(
-    (f) => !/js\.stripe\.com|photon\.komoot\.io|\/scan-requests|\/deposit$/.test(f),
+    (f) => !/js\.stripe\.com|api\.geoapify\.com|\/scan-requests|\/deposit$/.test(f),
   );
 };
 

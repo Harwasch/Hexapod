@@ -1,8 +1,10 @@
 # Activity log database roles
 
 Run `psql -X -v ON_ERROR_STOP=1 -f scripts/audit_roles.sql` as the migration owner
-on the target database after migration 0079. Reapply after recreating the table.
-The script creates two non-login groups and grants only activity-log privileges.
+on the target database after migration 0083. Reapply after recreating the table.
+The script creates two non-login groups. The application can insert spent
+sign-in digests and run expiry cleanup. Keep general table grants off
+`spent_signins` so only expired entries can be removed by the runtime.
 
 Use a separate non-owner runtime login with the normal application grants on
 other tables. Grant it `teloverse_app`. Check that it has no ownership, schema

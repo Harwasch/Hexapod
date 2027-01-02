@@ -456,7 +456,10 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @twin/home
+      # Address suggestions (src/address.js). Public; without it the field is a plain one.
       - run: pnpm --filter @twin/home build
+        env:
+          VITE_GEOAPIFY_KEY: ${{ vars.VITE_GEOAPIFY_KEY }}
       # The page asks the API itself, from the visitor's browser, so each visitor has their own limit.
       # Checked before publishing: without it, every request from the page would fail.
       - name: The API takes scan requests from this page
@@ -611,6 +614,9 @@ jobs:
           fi
           # Customer sign-in goes through functions/neon-auth/ on this site, which forwards to
           # the Neon Auth the API trusts (pinned below).
+          # Teams: the API and this build read the same line of fly.toml.
+          unset VITE_ORGANIZATIONS
+          grep -q '^ *ORGANIZATIONS *= *"true"' fly.toml && export VITE_ORGANIZATIONS=true
           grep -q '^ *CUSTOMER_AUTH_BASE_URL *= *"https://' fly.toml && export VITE_NEON_AUTH_URL=/neon-auth
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.

@@ -1,4 +1,5 @@
-import { read, sceneBase, sceneHeaders } from "./api";
+import { selected } from "../account/selection";
+import { opening, placeHeaders, read, sceneBase, SceneError, sceneHeaders } from "./api";
 import type { Snapshot } from "./store";
 
 /**
@@ -34,7 +35,10 @@ const lods = new Map<string, { at: number; promise: Promise<unknown> }>();
 export function prefetchLod(id: string) {
   const hit = lods.get(id);
   if (hit && Date.now() - hit.at < PREFETCH_FRESH_MS) return;
-  const promise = fetch(sceneBase(id) + "/lod", { cache: "no-store", headers: sceneHeaders() })
+  const promise = fetch(sceneBase(id) + "/lod", {
+    cache: "no-store",
+    headers: import.meta.env.VITE_ORGANIZATIONS === "true" ? placeHeaders(id) : sceneHeaders(),
+  })
     .then((response) => (response.ok ? (response.json() as Promise<unknown>) : null))
     .catch(() => null);
   lods.set(id, { at: Date.now(), promise });
@@ -50,25 +54,41 @@ export function takeLod(id: string) {
 /** Start loading a place the person is about to open: its code and its snapshot. */
 export function prefetchPlace(id: string) {
   void loadRoomView().catch(() => undefined);
-  prefetchLod(id);
+  if (import.meta.env.VITE_ORGANIZATIONS !== "true" || !selected()) prefetchLod(id);
   const hit = early.get(id);
   if (hit && Date.now() - hit.at < PREFETCH_FRESH_MS) return;
   const promise = read<Snapshot>(sceneBase(id) + "/snapshot", new AbortController().signal);
-  promise.catch(() => undefined);
+  if (import.meta.env.VITE_ORGANIZATIONS === "true" && selected())
+    void promise.then(
+      () => {
+        if (early.get(id)?.promise === promise) prefetchLod(id);
+      },
+      () => undefined,
+    );
+  else promise.catch(() => undefined);
   early.set(id, { at: Date.now(), promise });
 }
 
 /** The place's snapshot: the prefetched one while fresh, else a new read. Used once. */
 export async function openSnapshot(id: string, signal: AbortSignal): Promise<Snapshot> {
   const hit = early.get(id);
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") opening(id);
   early.delete(id);
   if (hit && Date.now() - hit.at < PREFETCH_FRESH_MS) {
     try {
       const data = await hit.promise;
       signal.throwIfAborted();
+      if (import.meta.env.VITE_ORGANIZATIONS === "true" && selected()) prefetchLod(id);
       return data;
     } catch (error) {
       if (signal.aborted) throw error;
+      if (
+        import.meta.env.VITE_ORGANIZATIONS === "true" &&
+        selected() &&
+        error instanceof SceneError &&
+        error.status === 404
+      )
+        throw error;
       // A failed early read says nothing about now: ask again.
     }
   }

@@ -50,7 +50,13 @@ def decode(cursor: str) -> tuple[datetime, str]:
 
 
 def rows(
-    db: Session, device: str | None, query: s.HistoryQuery, *, phone: bool, owner: UUID
+    db: Session,
+    device: str | None,
+    query: s.HistoryQuery,
+    *,
+    phone: bool,
+    owner: UUID,
+    named: set[UUID] | None = None,
 ) -> list[s.HistoryRow]:
     scan_ids, capture_ids = set(query.scan_ids), set(query.capture_ids)
     if not device and not scan_ids and not capture_ids:
@@ -61,13 +67,16 @@ def rows(
         SceneScan.id.in_(scan_ids),
         SceneScan.capture_id.in_(capture_ids),
     ]
+    scan_scope = Scene.owner_id == owner
+    if named:
+        scan_scope |= Scene.owner_id.in_(named) & or_(*claims)
     if device:
         claims.append(SceneScan.device_hash == device)
     stmt = (
         select(SceneScan, Scene, Sensor.simulated)
         .join(Scene, Scene.id == SceneScan.scene_id)
         .outerjoin(Sensor, Sensor.id == SceneScan.sensor_id)
-        .where(or_(*claims), Scene.owner_id == owner)
+        .where(or_(*claims), scan_scope)
         .order_by(SceneScan.id)
     )
     for scan, place, simulated in db.execute(stmt).tuples():
@@ -98,13 +107,16 @@ def rows(
                 simulated=simulated,
             )
         )
+    capture_scope = Capture.owner_id == owner
+    if named:
+        capture_scope |= Capture.owner_id.in_(named) & Capture.id.in_(capture_ids)
     claims = [Capture.id.in_(capture_ids)]
     if device:
         claims.append(CaptureDevice.device_hash == device)
     captures = (
         select(Capture, CaptureDevice.device_hash)
         .outerjoin(CaptureDevice, CaptureDevice.capture_id == Capture.id)
-        .where(or_(*claims), Capture.owner_id == owner)
+        .where(or_(*claims), capture_scope)
     )
     slugs = {f"hex-{key}" for key in linked}
     for capture, bound in db.execute(captures).tuples():

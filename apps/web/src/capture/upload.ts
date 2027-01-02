@@ -75,6 +75,7 @@ type Recording = components["schemas"]["BrowserRecordingUpload"];
 /** The credential for one recording's files. Each answer carries the next one, because one
  * lasts ten minutes and an upload may take longer. */
 class Uploader {
+  declare organization?: string;
   constructor(
     private token: string,
     private readonly captureId: string,
@@ -115,6 +116,9 @@ class Uploader {
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + this.token,
+        ...(import.meta.env.VITE_ORGANIZATIONS === "true" && this.organization
+          ? { "X-Organization": this.organization }
+          : {}),
         ...recordingHeaders(),
       },
       body: JSON.stringify({ confirmedBytes, bytesPerSecond, fraction }),
@@ -128,6 +132,9 @@ class Uploader {
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + this.token,
+        ...(import.meta.env.VITE_ORGANIZATIONS === "true" && this.organization
+          ? { "X-Organization": this.organization }
+          : {}),
         ...recordingHeaders(),
       },
       body: JSON.stringify(body),
@@ -156,6 +163,8 @@ export async function uploadRecording(u: Upload): Promise<void> {
   if (u.access.key) await guestRecording();
   else await consent("recording");
   const place = encodeURIComponent(u.access.placeId);
+  const headers =
+    import.meta.env.VITE_ORGANIZATIONS === "true" ? accessHeaders(u.access) : undefined;
   const response = await fetch(
     `${apiBase}/places/${place}/browser-camera/${u.sensorId}/recordings`,
     {
@@ -163,7 +172,7 @@ export async function uploadRecording(u: Upload): Promise<void> {
       signal: u.signal ?? null,
       headers: {
         "Content-Type": "application/json",
-        ...accessHeaders(u.access),
+        ...(headers ?? accessHeaders(u.access)),
         ...recordingHeaders(),
       },
       body: JSON.stringify({
@@ -182,6 +191,7 @@ export async function uploadRecording(u: Upload): Promise<void> {
   ];
   const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
   const uploader = new Uploader(token, captureId, u.signal);
+  if (headers) uploader.organization = headers["X-Organization"] ?? "";
   let done = 0;
   for (const file of files) {
     const began = performance.now();

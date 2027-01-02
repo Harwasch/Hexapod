@@ -16,9 +16,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, text, update
+from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, LazyDb, caller_of, lock_member
@@ -43,9 +44,17 @@ from app.services import (
     invite_mail,
     organizations,
     place_keys,
+    recent_signin,
     signin,
 )
-from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.services.errors import (
+    ConflictError,
+    ForbiddenError,
+    KeysUnavailableError,
+    NotFoundError,
+    UnauthorizedError,
+)
+from app.services.ratelimit import limits_of
 
 router = APIRouter(tags=["account"])
 
@@ -242,18 +251,28 @@ def confirm_age(
     return me(db, settings, caller)
 
 
-def require_fresh_sign_in(caller: SignedIn) -> None:
+def fresh(caller: Caller) -> bool:
+    return caller.auth_time is not None and -10 <= utcnow().timestamp() - caller.auth_time <= 300
+
+
+def require_fresh_sign_in(caller: SignedIn, db: Session | None = None) -> None:
     """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
     if caller.signin_session is not None:
         raise ForbiddenError("Sign in again.")
-    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
-        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+    if caller.receipt and db is not None and recent_signin.consume(db, caller.receipt):
+        return
+    if not fresh(caller):
+        if not caller.email:
+            raise ForbiddenError("Verify your email address first.", code="verify_email")
+        raise ForbiddenError(
+            "Sign in again. A recent sign-in must be verified.", code="fresh_sign_in"
+        )
 
 
 def require_recent_login(caller: SignedIn, db: DbSession, request: Request) -> None:
     """The hosted service keeps the login time on its session. Otherwise use the token."""
     if caller.signin_session is None:
-        return require_fresh_sign_in(caller)
+        return require_fresh_sign_in(caller, db)
     personal = request.url.path.endswith(("/me", "/privacy"))
     action = "delete" if personal or request.method == "DELETE" else "transfer"
     # Hosted sessions are private to the identity service. Query them before
@@ -270,6 +289,38 @@ def require_recent_login(caller: SignedIn, db: DbSession, request: Request) -> N
 
 legacy_deletion = APIRouter()
 organization_deletion = APIRouter()
+
+
+class EmailCode(schema.Model):
+    action: recent_signin.Action
+    otp: SecretStr = Field(min_length=6, max_length=6)
+
+
+class SignInProof(schema.Model):
+    proof: str = Field(repr=False)
+
+
+@organization_deletion.post("/me/verify")
+def verify(
+    value: EmailCode, request: Request, caller: SignedIn, settings: SettingsDep
+) -> SignInProof:
+    if settings.auth_self_hosted or not caller.person_id:
+        raise NotFoundError("verification", "")
+    if not caller.email:
+        raise ForbiddenError("Verify your email address first.", code="verify_email")
+    secret = settings.api_write_token
+    if not secret:
+        raise KeysUnavailableError
+    limits = limits_of(request)
+    limits.verify_person.take(str(caller.person_id))
+    limits.verify_address.take(place_keys.digest(caller.email))
+    recent_signin.confirm(settings, caller.email, caller.subject, value.otp.get_secret_value())
+    from app.services.identity import principal_id
+
+    principal = principal_id(
+        settings.customer_auth_issuer or customer_auth.origin(settings), caller.subject
+    )
+    return SignInProof(proof=recent_signin.proof(secret, principal, caller.person_id, value.action))
 
 
 @legacy_deletion.delete("/me", status_code=202, name="delete_me", response_model=dict[str, str])
@@ -304,11 +355,31 @@ def delete_me(
             from app.services.staff import require_customer
 
             require_customer(db, caller.person_id)
-        require_recent_login(caller, db, request)
+        plain = value is None and "x-organization" not in request.headers
+        personal_only = (
+            plain
+            and caller.receipt is None
+            and caller.signin_session is None
+            and not settings.rights
+            and not fresh(caller)
+        )
+        if not personal_only:
+            require_recent_login(caller, db, request)
         plan = account_deletion.plan_exit(
-            db, settings, account_id, caller.person_id, value or schema.DeletePerson()
+            db,
+            settings,
+            account_id,
+            caller.person_id,
+            value or schema.DeletePerson(),
+            personal_only=personal_only,
         )
         if isinstance(plan, schema.DecisionsRequired):
+            db.rollback()
+            if plain:
+                raise ConflictError(
+                    "Open your account on the web to choose a new Owner.",
+                    code="ownership_required",
+                )
             return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)
         home, mail = plan
         account_id = home.id
@@ -318,8 +389,10 @@ def delete_me(
         when = account_deletion.register(
             db, account_id, caller.person_id, caller.subject, caller.email
         )
-    else:
+    elif caller.person_id:
         when = account_deletion.request(db, account_id)
+    else:
+        when = account_deletion.legacy_request(db, account_id)
     db.commit()
     billing.after_deletion(db)
     if mail:

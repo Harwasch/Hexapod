@@ -47,7 +47,7 @@
 {"id": "F46", "rule": "exit billing", "path": "app/api/gate.py", "old": "V1 + \"/billing\"", "new": "\"/unused\"", "test": "billing::test_boundaries", "nth": 3}
 {"id": "F47", "rule": "exit billing/open", "path": "app/api/gate.py", "old": "V1 + \"/billing/open\"", "new": "\"/unused\"", "test": "billing::test_boundaries", "nth": 3}
 {"id": "F48", "rule": "exit organization", "path": "app/api/gate.py", "old": "V1 + \"/organization\"", "new": "\"/unused\"", "test": "billing_access::test_delete_and_leave", "nth": 3}
-{"id": "F49", "rule": "exit me", "path": "app/api/gate.py", "old": "V1 + \"/me\"", "new": "\"/unused\"", "test": "billing_access::test_delete_and_leave", "nth": 6}
+{"id": "F49", "rule": "exit me", "path": "app/api/gate.py", "old": "V1 + \"/me\"),\n        (\"DELETE\", V1 + \"/organization\"),", "new": "\"/unused\"),\n        (\"DELETE\", V1 + \"/organization\"),", "test": "billing_access::test_delete_and_leave", "nth": 1}
 {"id": "F50", "rule": "delete place", "path": "app/api/gate.py", "old": "if method == \"DELETE\" and path in", "new": "if False and path in", "test": "billing_access::test_gate", "nth": 1}
 {"id": "F51", "rule": "plan profile", "path": "app/api/v1/organizations.py", "old": "plan=plan_for(settings, org)", "new": "plan=org.plan", "test": "billing::test_plan_selected", "nth": 1}
 {"id": "F52", "rule": "plan entitlements", "path": "app/api/v1/organizations.py", "old": "plan_for(settings, db.get_one(Account, caller.owner_id))", "new": "\"default\"", "test": "billing::test_parallel[older]", "nth": 1}

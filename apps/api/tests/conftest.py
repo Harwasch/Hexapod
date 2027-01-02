@@ -135,6 +135,7 @@ def db(engine: Engine) -> Iterator[Session]:
             connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
             # The founder and guest rows are migration data (0057, 0068); customers are not.
             keep = f"('{FOUNDER_ACCOUNT_ID}', '{GUEST_ACCOUNT_ID}')"
+            connection.execute(text(f"DELETE FROM memberships WHERE account_id NOT IN {keep}"))
             connection.execute(text(f"DELETE FROM accounts WHERE id NOT IN {keep}"))
             connection.execute(text("UPDATE accounts SET principal_id = NULL, email = NULL"))
 

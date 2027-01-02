@@ -378,6 +378,9 @@ def test_link_recheck(api: TestClient, db: Session, protected: None) -> None:
     for owner, scene in [(other, head.id), (org, sibling.id)]:
         with pytest.raises(ForbiddenError):
             issue(owner, scene)
+    # A home with another member cannot close.
+    db.delete(db.get_one(Membership, (org, UUID(another["id"]))))
+    db.commit()
     # Changes between authorization and the locked issuance.
     for row, field, value in [
         (head, "deleted_at", utcnow()),

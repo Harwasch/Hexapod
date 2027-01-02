@@ -126,6 +126,7 @@ test("an empty catalog shows only the empty state", async ({ page }) => {
 });
 
 test("a rejected token can be replaced in the shared setting", async ({ page }) => {
+  test.skip(process.env.VITE_ORGANIZATIONS === "true", "Teams hides the Use token button");
   const token = randomUUID();
   await page.route("**/api/v1/scenes", async (route) => {
     const valid = (await route.request().headerValue("authorization")) === "Bearer " + token;

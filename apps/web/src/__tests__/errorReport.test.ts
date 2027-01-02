@@ -96,3 +96,20 @@ describe("errorReport", () => {
     expect(startErrorReporting({})).toBe(false);
   });
 });
+
+it("omits account verification details from exception reports", () => {
+  vi.stubEnv("VITE_ORGANIZATIONS", "true");
+  try {
+    const value = crypto.randomUUID().replaceAll("-", "");
+    for (const text of [
+      "otp=" + value,
+      JSON.stringify({ token: value }),
+      "Set-Cookie: session=" + value,
+      "X-Sign-In-Proof: " + value,
+      `${Date.now()}.r1.${value}.${value}${value}`,
+    ])
+      expect(scrub(text)).not.toContain(value);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
