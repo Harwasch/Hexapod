@@ -744,7 +744,7 @@ def _cut_model(data: bytes) -> tuple[bytes, int]:
         return packed.read_bytes(), count
 
 
-# The mesh step's image, for its gltfpack and scipy. LR4 took about four minutes and 6 GB.
+# The mesh step's image, for its gltfpack and scipy. LR4 took six minutes and 6 GB.
 cut_model = app.function(
     image=mesh_cpu_image, cpu=MESH_CPU_CORES, memory=MESH_CPU_MEMORY_MIB, timeout=3600, name="cut_model"
 )(_cut_model)
