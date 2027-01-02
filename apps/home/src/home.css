@@ -2242,3 +2242,35 @@ footer a:hover {
     font-size: 15px;
   }
 }
+
+/* how many of the thousand tries made it */
+.odds {
+  position: absolute;
+  left: max(20px, (100% - 1320px) / 2);
+  bottom: 12px;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  column-gap: 14px;
+  pointer-events: none;
+}
+.odds #said {
+  font-size: clamp(56px, 7vw, 104px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+.odds #gain {
+  font-size: clamp(24px, 2.6vw, 38px);
+  font-weight: 600;
+  color: var(--live);
+}
+.odds #gain.no {
+  color: #ff8a80;
+}
+.odds span {
+  grid-column: 1 / -1;
+  color: var(--mute);
+  font-weight: 500;
+}

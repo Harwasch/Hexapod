@@ -305,23 +305,21 @@
       </section>
 
       <section>
-        <div class="in"><h2>Simulate robots before deployment</h2></div>
+        <div class="in"><h2>1,000 tries before the real one</h2></div>
         <div class="stage">
           <canvas
             id="c-sim"
             role="img"
             aria-label="A clean 3D copy of the place with a robot working in it. Move something and the robot finds a new way"
           ></canvas>
-          <div class="tags">
-            <span class="say"><b id="said"></b></span>
-          </div>
+          <p class="odds"><b id="said"></b><b id="gain"></b><span>made it</span></p>
         </div>
         <div class="in">
           <div class="row" id="jobs">
             <button data-j="clean" aria-pressed="false">Clean the floor</button
-            ><button data-j="tidy" aria-pressed="true">Tidy up</button
+            ><button data-j="tidy" aria-pressed="false">Tidy up</button
             ><button data-j="look" aria-pressed="false">Check the room</button
-            ><button data-j="carry" aria-pressed="false">Carry a box</button>
+            ><button data-j="carry" aria-pressed="true">Carry a box</button>
           </div>
           <div class="tools">
             <span id="hint"

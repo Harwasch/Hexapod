@@ -516,6 +516,7 @@
         ["trotor", [3.05, 2.72, 0.0225]],
         ["tcoil", [3.95, 0.7, 0.02]],
       ],
+      left: { carry: { part: "pallet2", by: [1.47, 2.25] } },
       parcel: [1.42, 0.42, 0.0575],
       goal: [4.0, 2.98, 0.0575],
       stops: ["mill", "belt", "cell", "rack"],

@@ -98,7 +98,7 @@
   const FS = (
     derivatives,
   ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
-    precision highp float; varying vec2 uv; varying vec3 w; uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
+    precision highp float; varying vec2 uv; varying vec3 w; uniform sampler2D tex,cov; uniform float dusk,useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
       float n=n3(w*7.)*.7+n3(w*19.)*.3;
@@ -115,7 +115,7 @@
         a=mix(1.,seen,useCov); if(a<.03) discard; c=mix(vec3(.055,.059,.059),c,a);
       }
       if(dir!=0.){ float s=abs(w.x+w.y*.35+(n-.5)*.5-cut); c=mix(vec3(1.),c,smoothstep(0.,.05,s)); }
-      c=mix(c,vec3(.2,.21,.215),stub); c=mix(c,vec3(.93),cap*.9); c+=lift; gl_FragColor=vec4(c*ghost,ghost); }`;
+      c=mix(c,vec3(.2,.21,.215),stub); c=mix(c,vec3(.93),cap*.9); c+=lift; if(dusk>0.) c=mix(c,(vec3(dot(c,vec3(.2126,.7152,.0722)))*.75+c*.25)*vec3(.5,.56,.62),dusk); gl_FragColor=vec4(c*ghost,ghost); }`;
   const PV = `precision highp float; attribute vec3 p; attribute vec2 t; uniform vec3 lo,sz; varying vec3 w; void main(){ w=lo+p*sz; gl_Position=vec4(t*2.-1.,0.,1.); }`;
   const PF = `precision highp float; varying vec3 w; uniform vec3 at,eye; uniform vec2 rad,amt; ${NOISE}
     void main(){ float d=distance(w,at)*(1.+.25*(n3(w*4.)-.5)); float s=(1.-smoothstep(rad.x*.45,rad.x,d))*amt.x, k=(1.-smoothstep(rad.y*.3,rad.y,d))*amt.y; gl_FragColor=vec4(s,k,0.,1.); }`;
@@ -328,6 +328,7 @@
       gl.uniform1f(P.u.soft, o.soft || 0);
       gl.uniform1f(P.u.pov, o.pov || 0);
       gl.uniform1f(P.u.dim, o.dim || 0);
+      gl.uniform1f(P.u.dusk, o.dusk || 0);
       if (!o.parts) {
         gl.disable(gl.CULL_FACE);
       }

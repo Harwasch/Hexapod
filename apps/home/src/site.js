@@ -1,3 +1,4 @@
+import { Futures } from "./futures.js";
 import { drawTiles, registerTiles, redrawTile } from "./tiles.js";
 import { prepareStudio, studioReady } from "./studio.js";
 import { checkout } from "./checkout.js";
@@ -1203,18 +1204,31 @@ const floor = (n, z) => {
   return t > 0 ? V.add(e, V.mul(d, t)) : null;
 };
 let bots = null,
-  job = "tidy",
+  job = "carry",
   again = 0;
 const jobs = all("#jobs button"),
   said = $("said");
+// how many of them made it, and how much moving a thing changed that
+const tally = () => {
+  const made = bots.count(),
+    over = bots.phase !== "all",
+    now = Math.round((100 * made) / bots.n),
+    was = bots.before == null ? null : Math.round(100 * bots.before),
+    key = `${now}:${over}:${was}`;
+  if (said.dataset.key === key) return;
+  said.dataset.key = key;
+  said.textContent = `${now}%`;
+  $("gain").textContent =
+    over && was != null && was !== now ? `${now > was ? "+" : "\u2212"}${Math.abs(now - was)}` : "";
+  $("gain").className = now > was ? "ok" : "no";
+};
 const sim = view("c-sim", ["sim", "bots"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
   v.orbit.step(dt);
   v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94, 1.13));
   if (!bots) {
-    bots = new Sim(kit, "sim");
-    if (job !== "tidy") bots.pick(job);
-    if (calm) for (let i = 0; i < 100; i++) bots.step(0.033);
+    bots = new Futures(kit, "sim", job);
+    if (calm) for (let i = 0; i < 300; i++) bots.step(0.033);
   }
   E.states.sim.parts.forEach((p) => {
     const g = p.goal || [0, 0, 0],
@@ -1225,13 +1239,7 @@ const sim = view("c-sim", ["sim", "bots"], (v, w, h, dt) => {
   if (again > 0 && (again -= dt) <= 0) bots.moved();
   if (!calm) bots.step(dt);
   bots.draw(v.cam);
-  if (said.textContent !== bots.say) {
-    said.textContent = bots.say;
-    said.className =
-      bots.say === "Bump" || bots.say === "No way through" ? "no" : bots.say === "Done" ? "ok" : "";
-  }
-  place(said.parentNode, v, bots.top, w, h);
-  said.parentNode.classList.add("up");
+  tally();
 });
 control(
   sim,
