@@ -2,20 +2,19 @@
 
 import argparse
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from scipy.sparse import coo_matrix
 
-from atlas import atlas, W, H
+from atlas import H, W, atlas, twig_uv
 from exporter import export, normals
-from geometry import Model
 from gear import create
+from geometry import Model
 from plants import plant
 from sprigs import silhouettes
-from atlas import twig_uv
 from valley import terrain
 
 

@@ -26,10 +26,10 @@ import survey from "./creek/survey.json";
   // The ankle target stays fixed during stance. During swing only that boot
   // travels, even while the carrier pivots to return the tray to the barrow.
   const stops = [
-    [11.22, 0],
-    [11.22, 0],
-    [11.22, pi / 2],
-    [11.22, pi],
+    [11.07, 0],
+    [11.07, 0],
+    [11.07, pi / 2],
+    [11.07, pi],
     [10.74, pi],
     [10.26, pi],
     [9.78, pi],
@@ -54,9 +54,9 @@ import survey from "./creek/survey.json";
     [9.78, 2 * pi],
     [10.26, 2 * pi],
     [10.74, 2 * pi],
-    [11.22, 2 * pi],
-    [11.22, 2 * pi],
-    [11.22, 2 * pi],
+    [11.07, 2 * pi],
+    [11.07, 2 * pi],
+    [11.07, 2 * pi],
   ];
   const stay = (i) => stops[Math.max(0, Math.min(i, stops.length - 1))];
   function stride(t) {
@@ -109,7 +109,7 @@ import survey from "./creek/survey.json";
       const chest = chain(
         root,
         T(0, 0, i ? walk.up : 0.46),
-        RY(i ? 0.17 - 0.11 * lift : 0.82 + 0.15 * dip),
+        RY(i ? 0.31 - 0.25 * lift : 0.82 + 0.15 * dip),
       );
       put(nm + "chest", chest);
       put(
@@ -119,8 +119,9 @@ import survey from "./creek/survey.json";
         RZ(i ? 0.16 * Math.sin((t * pi) / 4) : -0.12),
         RY(i ? 0.27 - 0.12 * lift : -0.24),
       );
-      const tray = chain(root, T(0.43 - 0.043 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
+      const tray = chain(root, T(0.54 - 0.153 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
       if (i) put("seedflat", tray);
+      else put("seedling", root, T(0.636, 0.097, 0));
       const dir = (p) => V.sub(at(root, p), at(root, [0, 0, 0]));
       for (const j of [-1, 1]) {
         const shoulder = at(chest, [0, j * 0.178, 0.409]);
@@ -189,8 +190,9 @@ import survey from "./creek/survey.json";
       blobs = [];
     const put = (name, ...parts) => L.push([name, chain(world, ...parts)]);
     crew(t, put, blobs);
+    const shore = L.length;
     if (date !== "jul") wildlife(t, put);
-    return { L, blobs, move: null, all: period };
+    return { L, blobs, move: null, all: period, shore, waterline: -0.44 * k };
   }
   const bytes = (s) => Uint8Array.from(atob(s), (a) => a.charCodeAt(0));
   // Row zero faces the viewer. Closed cells are water (1), slope (2),
@@ -328,7 +330,8 @@ import survey from "./creek/survey.json";
     k,
     days: ["2024", "2025", "Today"],
     lamp: [2.7, 1.6, 1.9],
-    sun: [1.12, 0.38],
+    sun: [1.34, -1.24],
+    room: [0, 0, 5, 4.6],
     eyes: [
       camera("Bank camera", [0.27, 0.35, 1.53], [2.56, 2.45, 0.28]),
       camera("Bend camera", [4.71, 2.23, 1.41], [1.86, 2.31, 0.18]),
@@ -376,10 +379,11 @@ import survey from "./creek/survey.json";
     },
     four: { az: 0.55, el: 0.48, d: 7.9, to: [2.5, 2.22, 1.05] },
     wind: keep,
+    solid: [...scenery, "works", "stubble"],
     water: "water",
     orbitDatum: -0.682,
     glassFade: 0.61,
-    orbitScale: 1.055,
+    orbitScale: 1.078,
     byDate: true,
     cast,
     sim,

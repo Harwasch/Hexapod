@@ -1,7 +1,7 @@
 """Metres, Z up. Rectangular charts, including for the tapered and wrapped surfaces."""
 
 from collections import defaultdict
-from math import sin, cos, tau
+from math import cos, sin, tau
 from random import Random
 
 import numpy as np

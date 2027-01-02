@@ -1,10 +1,11 @@
 """The same carved terrain and cobbles under all four states."""
 
+import itertools
 from math import sin, tau
 
 import numpy as np
 
-from geometry import X, Y, WATER, color, xy
+from geometry import WATER, X, Y, color, xy
 
 NX, NY = 104, 96
 
@@ -38,6 +39,13 @@ def elevation(x, y):
     )
     pool = -0.4 + 0.018 * (1 + rock) + 0.077 * (1 + np.cos(x * 1.67))
     z = WATER + pool * (1 - smooth((d + 0.98) / 0.98))
+    # Gravel carried out of the bend. Lift the exposed shelf slightly above summer water.
+    bar = (
+        smooth((1.5 - np.abs(x - 4.25)) * 1.42)
+        * smooth((s - 0.35) * 2.1)
+        * smooth((1.8 - s) * 2.7)
+    )
+    z += bar * (WATER + 0.108 + 0.036 * rock - z)
     cut = smooth(0.45 + np.sin(0.93 * x) * 0.55) * (s > 0)
     bluff = 0.76 + 0.36 * np.sin(y * 1.5 + x * 0.29) + 0.082 * rock
     ridge = (s > 0) * bluff * smooth((d - 0.24) / 2.4)
@@ -82,6 +90,21 @@ def terrain(m):
         bottom = p.copy()
         bottom[:, 2] = -1.24
         m.chart([bottom, p], "62442e", "cut")
+        # At both open ends of the reach, clip each interval to the waterline.
+        for a, b in itertools.pairwise(p):
+            if min(a[2], b[2]) >= WATER:
+                continue
+            if max(a[2], b[2]) > WATER:
+                q = a + (b - a) * (WATER - a[2]) / (b[2] - a[2])
+                if a[2] > WATER:
+                    a = q
+                else:
+                    b = q
+            m.chart(
+                [[a, b], [[*a[:2], WATER], [*b[:2], WATER]]],
+                [color("303d36"), color("81978b")],
+                "paint",
+            )
     m.part("water")
     # Submerged geometry is retained in the cross section. Cycles sees through the
     # surface, so the opaque renderer can display the cobble bed on it.
@@ -130,7 +153,7 @@ def terrain(m):
     # A low gravel spit inside the bend, sorted from shingle to larger clasts.
     for i in range(308):
         x = r.uniform(3.12, 5.83)
-        y = stream(x) + r.uniform(1.04, 1.68)
+        y = stream(x) + r.uniform(0.63, 1.68)
         p = foot(x, y)
         a = r.uniform(0.028, 0.14)
         if p[2] < WATER - 0.34 * a or any(
@@ -169,4 +192,50 @@ def terrain(m):
             mid = q[3]
             m.rod(
                 mid, foot(mid[0] + dx * 0.6, mid[1] - 0.21), [0.019, 0.004], "875932", 4
+            )
+
+    # Small protrusions in the exposed horizon. Centres lie inside the slab.
+    for side in (0, 1):
+
+        def face(t, depth, z, side=side):
+            return np.array([X - depth, t, z] if side else [t, depth, z])
+
+        for j in range(65):
+            t = r.uniform(0.16, (Y if side else X) - 0.16)
+            z = -0.76 + 0.074 * sin(t * 1.3) + r.uniform(-0.084, 0.074)
+            if z > ground(*face(t, 0, 0)[:2]) - 0.11:
+                continue
+            s = r.uniform(0.028, 0.093)
+            m.ball(
+                face(t, 0.011, z),
+                [s * 0.44, s, s * 0.68] if side else [s, s * 0.44, s * 0.68],
+                r.choice(["796651", "8a7866", "7b705f", "554436"]),
+                6,
+                4,
+                0,
+                "stone",
+                0.19,
+            )
+        for j in range(15):
+            t = r.uniform(0.32, (Y if side else X) - 0.32)
+            z = ground(*face(t, 0, 0)[:2])
+            if z < -0.05:
+                continue
+            points = [
+                face(
+                    t + 0.086 * sin(1.44 * a + j),
+                    0.006 + 0.009 * sin(a * 1.7),
+                    z - 0.03 - 0.074 * a,
+                )
+                for a in range(7)
+            ]
+            m.tube(
+                points, [0.022, 0.019, 0.015, 0.012, 0.009, 0.007, 0.002], "765337", 4
+            )
+            m.rod(
+                points[2],
+                points[3] + face(0.1, 0, -0.09) - face(0, 0, 0),
+                [0.01, 0.002],
+                "886c50",
+                4,
             )

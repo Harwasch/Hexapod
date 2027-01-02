@@ -1,8 +1,8 @@
 """Use the page's encoder. Compute bounds from the stream the GPU will actually see."""
 
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import numpy as np
 
@@ -24,13 +24,13 @@ def export(m, path, uv=None, normals=None):
         else:
             v = back[t]
             parts.append(
-                dict(
-                    name=name,
-                    start=at,
-                    count=len(t),
-                    min=v.min(axis=0).tolist(),
-                    max=v.max(axis=0).tolist(),
-                )
+                {
+                    "name": name,
+                    "start": at,
+                    "count": len(t),
+                    "min": v.min(axis=0).tolist(),
+                    "max": v.max(axis=0).tolist(),
+                }
             )
         idx.extend(t)
     if kit:
@@ -48,7 +48,7 @@ def export(m, path, uv=None, normals=None):
             np.asarray(idx, "<u4"),
         ]
         lo, hi = lo.tolist(), hi.tolist()
-    meta = dict(verts=len(data), idx=len(idx), lo=lo, hi=hi, parts=parts)
+    meta = {"verts": len(data), "idx": len(idx), "lo": lo, "hi": hi, "parts": parts}
     if any(q[3] == "twig" for q in m.charts):
         meta["sprigs"] = True
     raw = json.dumps(meta).encode() + b"\n" + b"".join(s.tobytes() for s in streams)

@@ -1,0 +1,27 @@
+# Sources for the creek
+
+The reach, banks, gravel, silhouettes, twig and leaf patterns, equipment, cast, rigs, clothing, animals and animations are original procedural work. The creek and survey readings are fictional. The 13 m by 11.96 m footprint, roughly 40 cm pool depth and restoration sequence are art direction from the brief. The scenes illustrate the work and are not engineering drawings.
+
+## Materials in the files
+
+All seven photographs used as material inputs are [Poly Haven CC0 assets](https://polyhaven.com/license). The builder uses the 2K diffuse JPEG for each, checks the file against [scans.sha256](../../scripts/places/creek/scans.sha256) and bakes it into the creek atlases. Downloads stay outside the repo.
+
+| Asset                                                        | Use                                     |
+| ------------------------------------------------------------ | --------------------------------------- |
+| [Brown Mud Dry](https://polyhaven.com/a/brown_mud_dry)       | Bare soil and compacted ground          |
+| [Leafy Grass](https://polyhaven.com/a/leafy_grass)           | Low cover on the banks and path margins |
+| [Gravelly Sand](https://polyhaven.com/a/gravelly_sand)       | Worn path                               |
+| [Forest Ground 04](https://polyhaven.com/a/forest_ground_04) | Litter, soil and exposed cut faces      |
+| [Mossy Rock](https://polyhaven.com/a/mossy_rock)             | Stone relief and bank detail            |
+| [Bark Willow 02](https://polyhaven.com/a/bark_willow_02)     | Trunks, branches and split wood         |
+| [Wood Chips](https://polyhaven.com/a/wood_chips)             | Chipped cane and fibre rolls            |
+
+## Field and visual references
+
+These informed dimensions, growing habits, colour and construction. None of the reference photos or drawings are distributed or sampled as textures.
+
+- [Cal-IPC on giant reed](https://www.cal-ipc.org/resources/library/publications/ipcw/report8/) and [the management profile](https://www.cal-ipc.org/docs/ip/management/wwh/pdf/19646.pdf) informed cane clumps, the lodged stems and the cut stubble.
+- The [State Water Board streambank guidance](https://www.waterboards.ca.gov/water_issues/programs/nps/encyclopedia/5_2a_hydromod_erosion_cntrl.html) and [Caltrans fibre rolls](https://dot.ca.gov/programs/design/lap-erosion-control-design/tool-1-lap-erosion-control-toolbox/tool-1oo-41-fiber-rolls) informed the planted banks, stakes and rolls. [CAL FIRE’s fuels reduction guide](https://cdnverify.bof.fire.ca.gov/media/hw3lmvd2/7-cal-fire-fuels-reduction-guide-final-2021_ada.pdf) was background reading for the brief.
+- The bank study compared a metre of shingle, sedge and willow in the page with photos from [Mill Creek](https://www.pciecological.com/all-projects/mill-creek-dam-fish-passage), [Upper Green Valley Creek](https://fishhabitat.org/waters-to-watch/detail/upper-green-valley-creek-california) and [Bull Creek](https://www.hanfordarc.com/all-projects/bull-creek-hamilton-floodplain-restoration-project).
+- Arroyo willow form and leaves were checked against [Theodore Payne](https://theodorepayne.org/nativeplantdatabase/index.php?title=Salix_lasiolepis), [Calflora](https://www.calflora.org/app/taxon?crn=7277) and [Cal Poly SelecTree](https://selectree.calpoly.edu/tree-detail/salix-lasiolepis). The model uses a second set of broader, triangular silhouettes for cottonwood.
+- [Cornell Lab’s great blue heron guide](https://www.allaboutbirds.org/guide/Great_Blue_Heron/id) informed the posture, neck, bill and plumage.

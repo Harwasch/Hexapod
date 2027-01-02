@@ -1141,7 +1141,8 @@ const time = view("c-time", ["dec", "jul", "mar", "drone"], (v, w, h, dt) => {
       const M = Drone.map(E, W),
         X = clamp(cut - 0.35 * 1.9, 0.35, 4.6),
         h0 = Math.atan2(-0.35, -1) + Math.PI;
-      let z = M.low;
+      // The early reeds tower over the later canopy measured by the scan.
+      let z = W.byDate ? Math.max(...S.map((s) => E.states[s].meta.hi[2])) + 0.4 * M.k : M.low;
       for (let q = -0.6; q <= 0.6; q += 0.2)
         z = Math.max(z, M.top(clamp(X + q, 0, 5), 1.9, 0.45) + 0.4 * M.k);
       v.z = v.z == null || v.fly < 0.06 ? z : v.z + (z - v.z) * (1 - Math.exp(-dt * 2.2));

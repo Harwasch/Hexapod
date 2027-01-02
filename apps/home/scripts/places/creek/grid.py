@@ -1,9 +1,9 @@
 """Sample exact bed triangles at 10 cm, retaining the whole closed opposite bank."""
 
-from base64 import b64encode
 import json
-from pathlib import Path
 import sys
+from base64 import b64encode
+from pathlib import Path
 
 import numpy as np
 

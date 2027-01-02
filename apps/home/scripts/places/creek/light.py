@@ -4,8 +4,8 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 import numpy as np
+from mathutils import Vector
 
 
 def make(name, p, f, mat):
@@ -39,15 +39,15 @@ scene.cycles.denoiser = "OPENIMAGEDENOISE"
 scene.world = bpy.data.worlds.new("Skylight")
 scene.world.use_nodes = True
 bg = scene.world.node_tree.nodes.get("Background")
-bg.inputs[0].default_value = (0.22, 0.31, 0.51, 1) if eve else (0.54, 0.68, 0.91, 1)
-bg.inputs[1].default_value = 0.44 if eve else 0.59
+bg.inputs[0].default_value = (0.31, 0.42, 0.68, 1) if eve else (0.54, 0.68, 0.91, 1)
+bg.inputs[1].default_value = 0.67 if eve else 0.53
 data = bpy.data.lights.new("Sun", "SUN")
-data.energy = 4.4 if eve else 4.1
-data.angle = 0.079 if eve else 0.126
+data.energy = 6.4 if eve else 5.1
+data.angle = 0.084 if eve else 0.097
 data.color = (1, 0.39, 0.13) if eve else (1, 0.83, 0.62)
 sun = bpy.data.objects.new("Sun", data)
 sun.rotation_euler = (
-    Vector((1.12, 0.38, -0.32 if eve else -1)).to_track_quat("-Z", "Y").to_euler()
+    Vector((1.34, -1.24, -0.45 if eve else -1)).to_track_quat("-Z", "Y").to_euler()
 )
 scene.collection.objects.link(sun)
 mat = bpy.data.materials.new("Grey card")
@@ -69,7 +69,7 @@ if a["mask"].any():
     img.image.colorspace_settings.name = "Non-Color"
     clip = nodes.new("ShaderNodeMath")
     clip.operation = "GREATER_THAN"
-    clip.inputs[1].default_value = 0.31
+    clip.inputs[1].default_value = 0.285
     links.new(img.outputs[0], clip.inputs[0])
     mix = nodes.new("ShaderNodeMixShader")
     links.new(clip.outputs[0], mix.inputs[0])

@@ -7,9 +7,9 @@ from PIL import Image
 from scipy.ndimage import zoom
 from scipy.spatial import cKDTree
 
+from geometry import WATER, X, Y
 from sprigs import silhouettes
-from geometry import X, Y, WATER
-from valley import section, smooth, ground
+from valley import ground, section, smooth
 
 S = 2048
 W, H = 1440, 1324
@@ -52,7 +52,7 @@ def cobbles(x, y, rng):
     c = rng.normal([134, 119, 87], 13, (len(x), 3))
     for radius, count in ((0.034, 55000), (0.078, 9000), (0.15, 1450)):
         seeds = rng.uniform([-0.2, -0.2], [X + 0.2, Y + 0.2], (count, 2))
-        dist, j = cKDTree(seeds).query(np.c_[x, y])
+        _dist, j = cKDTree(seeds).query(np.c_[x, y])
         size = rng.uniform(0.28, 1.0, count)[j] * radius
         dx, dy = (x - seeds[j, 0]) / size, (y - seeds[j, 1]) / size
         d = np.hypot(dx, dy * rng.uniform(1.05, 1.72, count)[j])
@@ -77,16 +77,37 @@ def dirt(folder, date, light):
         + noise(shape, 165, rng) * 0.24
         + noise(shape, 6, rng) * 0.1
     )
-    path = np.abs(y - 1.44 - 0.28 * np.sin(x * 1.4))
-    worn = smooth(1.25 - path + 0.58 * v) * smooth(x - 1.45)
-    grass = smooth(0.62 + v + 0.3 * np.sin(y * 1.5) - worn)
+    path = np.abs(y - 1.55 - 0.28 * np.sin(x * 1.4) + 0.22 * v)
+    worn = smooth(1.18 - 1.38 * path + 0.36 * v) * smooth(x - 1.45) * smooth(13.8 - x)
+    grass = smooth(0.87 + v + 0.17 * np.sin(y * 1.5) - worn)
     c = mix(
         tile(folder, "brown_mud_dry", 425, shape),
         tile(folder, "leafy_grass", 564, shape),
         grass,
     )
-    c = mix(c, tile(folder, "gravelly_sand", 350, shape) * 1.14, worn * 0.9)
+    c = mix(
+        c, tile(folder, "gravelly_sand", 350, shape) * [0.89, 1.05, 1.23], worn * 0.88
+    )
     c = mix(c, tile(folder, "forest_ground_04", 600, shape), smooth(1.85 - d + v))
+    # Broken heel and toe marks along the compacted centreline.
+    for j in range(13):
+        u = 3.83 + j * 0.564
+        w = 1.55 + 0.28 * np.sin(u * 1.4) + 0.117 * (-1) ** j
+        a = 0.24 * np.cos(u * 1.4) + 0.1 * (-1) ** j
+        region = np.s_[
+            int((w - 0.28) * 110) : int((w + 0.28) * 110),
+            int((u - 0.28) * 110) : int((u + 0.28) * 110),
+        ]
+        dx = x[region] - u
+        dy = y[region] - w
+        toe = dx + a * dy
+        width = dy - a * dx
+        shoe = np.minimum(
+            np.hypot((toe - 0.063) / 0.097, width / 0.059),
+            np.hypot((toe + 0.09) / 0.057, width / 0.048),
+        )
+        tread = smooth(1.9 - 1.53 * shoe + v[region]) * (0.6 + 0.4 * np.sin(221 * toe))
+        c[region] *= (1 - 0.29 * tread)[..., None]
     if date == "jul":
         c = mix(
             c,
@@ -128,6 +149,21 @@ def dirt(folder, date, light):
         np.array([68, 91, 47]),
         smooth(0.44 + 0.49 * s + v + 0.2 * flicker) * 0.72,
     )
+    if date in ("dec", "jul", "eve"):
+        # Additional small contact penumbrae, below the resolution of the sky bake.
+        for u, w, rx, ry in (
+            (3.77, 2.03, 0.425, 0.113),
+            (3.09, 0.79, 0.216, 0.22),
+            (8.04, 0.77, 0.147, 0.145),
+            (11.24, 3.53, 0.34, 0.21),
+            (11.65, 2.3, 0.085, 0.15),
+            (11.43, 1.59, 0.051, 0.12),
+            (11.87, 1.59, 0.051, 0.12),
+        ):
+            dist = np.hypot(
+                (x - u) / rx, (y - w - (0.14 * (x - u) if u == 3.77 else 0)) / ry
+            )
+            c *= (1 - 0.4 * smooth(2 - dist))[..., None]
     return mix(c * light, sky, (0.09 + 0.18 * reflected) * pool)
 
 
@@ -180,8 +216,23 @@ def atlas(m, folder, date, lighting, shade):
             depth = np.linspace(0, 1, h)[:, None] * (top + 1.24)
             band = noise((h, W), 46, rng) * 0.04
             soil = bank[cut * h : (cut + 1) * h]
-            t = 0.38 + 0.51 * np.exp(-depth * 1.6) + 0.06 * np.sin(34 * (depth + band))
-            tex[start : start + h, 6 : 6 + W] = soil * t[..., None] * [1.08, 0.97, 0.9]
+            x = np.broadcast_to(np.linspace(0, X, W), depth.shape)
+            z = top - depth
+            horizon = noise((h, W), 9, rng) * 0.02 + band
+            t = (
+                0.64
+                + 0.32 * smooth((depth - 0.14 + horizon) * 7)
+                - 0.38 * smooth((-z - 0.61 + horizon) * 2.6)
+            )
+            matrix = soil * t[..., None] * [1.09, 0.98, 0.84]
+            lens = smooth(
+                (0.16 - abs(z + 0.76 - 0.074 * np.sin(1.3 * x) + horizon)) * 8
+            )
+            gravel = cobbles(x.ravel(), (1.68 + z.ravel()) * 1.25, rng).reshape(h, W, 3)
+            strip = mix(matrix, gravel * [0.67, 0.60, 0.56], 0.89 * lens)
+            tex[start - 2 : start + h + 2, 4 : W + 8] = np.pad(
+                strip, ((2, 2), (2, 2), (0, 0)), mode="edge"
+            )
             uv[sl] = np.stack(
                 np.meshgrid(
                     np.linspace(6.5, W + 5.5, k), [start + h - 0.5, start + 0.5]
@@ -202,8 +253,8 @@ def atlas(m, folder, date, lighting, shade):
             dx, dy = (
                 size
                 or {
-                    "leaf": (5, 6),
-                    "wood": (6, 9),
+                    "leaf": (5, 5),
+                    "wood": (6, 8),
                     "stone": (12, 12),
                     "paint": (7, 9),
                     "fiber": (20, 82),
@@ -212,11 +263,21 @@ def atlas(m, folder, date, lighting, shade):
             stored[(mat, dx, dy, n, k)].append(i)
     left = W + 16
     row = 0
-    for (mat, dx, dy, n, k), indices in sorted(stored.items()):
+    used = 0
+    last = None
+    for (mat, dx, dy, n, k), indices in sorted(
+        stored.items(), key=lambda item: item[0][1:3]
+    ):
         width = (S - left) // dx
         ind = np.array(indices)
-        x = left + (np.arange(len(ind)) % width) * dx
-        y = row + (np.arange(len(ind)) // width) * dy
+        if (dx, dy) != last:
+            used = 0
+            last = (dx, dy)
+            start = row
+        slot = used + np.arange(len(ind))
+        used += len(ind)
+        x = left + (slot % width) * dx
+        y = start + (slot // width) * dy
         row = y[-1] + dy
         if row > 1280:
             raise ValueError(f"atlas overflow at {mat} row {row}")
@@ -248,6 +309,12 @@ def atlas(m, folder, date, lighting, shade):
                 (x[:, None, None] + np.arange(dx)[None, None, :]) % 350,
             ]
             c *= np.clip(val / t.mean(), 0.59, 1.44)[..., None]
+        if mat == "basket":
+            v, u = np.indices((dy, dx))
+            weave = np.sin(2.9 * u + np.pi * (v % 2))
+            c *= (0.91 + 0.17 * weave + 0.08 * np.cos(1.57 * v))[None, :, :, None]
+        if mat == "paint":
+            c *= rng.uniform(0.934, 1.066, c.shape[:3])[..., None]
         if mat == "stone":
             c = np.clip(c * 0.76, 12, 176)
         tex[

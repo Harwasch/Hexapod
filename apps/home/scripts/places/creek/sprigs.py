@@ -4,11 +4,13 @@ An 8 px square in the light map per shoot, so scanning one never paints another.
 Its column selects one of sixteen high-resolution silhouettes in the atlas corner.
 """
 
+from math import cos, sin
 from random import Random
-from math import sin, cos
+
 import numpy as np
 from PIL import Image, ImageDraw
-from geometry import UP, xy, unit
+
+from geometry import UP, unit, xy
 
 
 def silhouettes():
@@ -24,10 +26,10 @@ def silhouettes():
         def px(p):
             return tuple((p * 512).astype(int))
 
-        def vein(a, b, rgb, w=2):
+        def vein(a, b, rgb, w=2, draw=draw):
             draw.line((px(a), px(b)), fill=rgb, width=w)
 
-        def leaf(p, theta):
+        def leaf(p, theta, draw=draw, cotton=cotton):
             # Twig spans about 46 cm, leaves 5-10 cm by 1-2.6 cm on willow.
             l = r(0.094, 0.146) if cotton else r(0.11, 0.209)
             w = l * (r(0.34, 0.46) if cotton else r(0.078, 0.15))

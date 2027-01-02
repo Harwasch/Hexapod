@@ -104,7 +104,7 @@
       vec2 q=t*256.;
       float i=mod(floor(q.x),16.);
       vec2 st=(fract(q)*8.-1.)/6.;
-      vec2 uv=.75+(vec2(mod(i,4.),floor(i*.25))+st)/16.;
+      vec2 uv=(vec2(mod(i,4.),floor(i*.25))+st)/4.;
       float mask=texture2D(sprigs,uv).r;
       if(mask<.285) discard;
       return .61+.64*mask;
@@ -264,6 +264,48 @@
       }
       return t;
     }
+    // At distance a box filter alone would turn many tiny leaf holes solid.
+    // Match the fraction above the cut threshold for each species and scale.
+    leafTexture(mask) {
+      const gl = this.gl,
+        texture = this.tex(mask, 512);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      let finer = mask;
+      for (let n = 256, level = 1; n >= 1; n /= 2, level++) {
+        const out = new Uint8Array(n * n * 4);
+        const size = Math.max(1, n / 4);
+        for (let y = 0; y < n; y += size)
+          for (let x = 0; x < n; x += size) {
+            let cover = 0;
+            const hist = new Uint32Array(256);
+            for (let j = y; j < y + size; j++)
+              for (let i = x; i < x + size; i++) {
+                const p = (2 * j * 2 * n + 2 * i) * 4;
+                let sum = 0;
+                for (const d of [0, 4, 8 * n, 8 * n + 4]) {
+                  const a = finer[p + d];
+                  sum += a;
+                  if (a >= 73) cover++;
+                }
+                const value = Math.round(sum / 4);
+                hist[value]++;
+                out[(j * n + i) * 4] = value;
+              }
+            let cut = 255,
+              left = Math.round(cover / 4);
+            while (cut > 1 && hist[cut] < left) left -= hist[cut--];
+            const scale = 73 / cut;
+            for (let j = y; j < y + size; j++)
+              for (let i = x; i < x + size; i++) {
+                const p = (j * n + i) * 4;
+                out[p] = Math.min(255, Math.floor(out[p] * scale + 1e-5));
+              }
+          }
+        gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        finer = out;
+      }
+      return texture;
+    }
     addState(name, meta, buf, image, size) {
       const gl = this.gl,
         s = { meta, parts: meta.parts.map((p) => Object.assign({ off: [0, 0, 0], lift: 0 }, p)) };
@@ -290,6 +332,7 @@
         const ctx = c.getContext("2d");
         ctx.drawImage(image, 1536, 1536, 512, 512, 0, 0, 512, 512);
         s.mask = ctx.getImageData(0, 0, 512, 512).data;
+        s.leaves = this.leafTexture(s.mask);
       }
       s.tex = this.tex(image, size, true);
       s.lo = meta.lo;
@@ -318,7 +361,7 @@
       gl.uniform3fv(pr.u.sz, s.sz);
       if (pr.u.sprigs) {
         gl.activeTexture(gl.TEXTURE5);
-        gl.bindTexture(gl.TEXTURE_2D, s.tex);
+        gl.bindTexture(gl.TEXTURE_2D, s.leaves);
         gl.uniform1i(pr.u.sprigs, 5);
         gl.activeTexture(gl.TEXTURE0);
       }
@@ -462,7 +505,7 @@
       };
       const tall = Math.min(1.2, 1.7 * (W.k || 1)),
         glass = (p) =>
-          p.hidden || !any || isWall(p) || p.max[2] + p.off[2] < tall
+          p.hidden || !any || W.solid?.includes(p.name) || isWall(p) || p.max[2] + p.off[2] < tall
             ? 0
             : Math.max(p.min[0] + p.off[0] < 0.8 ? K[0] : 0, p.max[1] + p.off[1] > 3.85 ? K[1] : 0);
       if (o.glass) {
@@ -546,6 +589,10 @@
             gl.deleteBuffer(q[k]);
           }
         });
+        if (q.leaves && !seen.has(q.leaves)) {
+          gl.deleteTexture(q.leaves);
+          seen.add(q.leaves);
+        }
         if (!seen.has(q.tex)) {
           seen.add(q.tex);
           gl.deleteTexture(q.tex);
@@ -689,6 +736,7 @@
         const back = s.parts
             .filter(
               (p) =>
+                !window.Place.W?.solid?.includes(p.name) &&
                 p.max[2] > Math.min(1.2, 1.7 * ((window.Place.W || {}).k || 1)) &&
                 ((b0 && p.min[0] + p.off[0] < 0.8) || (b1 && p.max[1] + p.off[1] > 3.85)) &&
                 p.name !== "shell",

@@ -1,9 +1,10 @@
 """Bank stabilisation, volunteer equipment and individually addressable work."""
 
-from math import sin, cos, tau
+from math import cos, sin, tau
+
 import numpy as np
 
-from geometry import UP, xy, color
+from geometry import UP, color, xy
 from valley import foot, stream
 
 # Near-bank maintenance route. Real metres. Also the origin of each native replacement.
@@ -28,7 +29,7 @@ SITES = [
     (11.54, 4.57),
     (12.2, 5.42),
     (12.16, 3.45),
-    (12.18, 2.66),
+    (12.28, 2.86),
     (3.56, 1.45),
     (7.35, 0.76),
     (2.23, 1.56),
@@ -39,13 +40,16 @@ def vessel(m, p, rad, h, c):
     """Open top with rolled lip, lined inner wall and two closed bottom faces."""
     rim = [0.82, 1, 1.03, 1.03, 0.94, 0.92, 0.74]
     z = [0, 0.92, 0.935, 1, 1, 0.95, 0.06]
-    m.tube(
-        [p + UP * h * t for t in z],
-        np.array(rim) * rad,
+    m.chart(
+        [
+            [p + xy(a, scale * rad, t * h) for a in np.arange(24) * tau / 24]
+            for t, scale in zip(z, rim)
+        ],
         np.array([color(c) * t for t in [0.74, 1, 0.77, 1.23, 0.94, 0.65, 0.39]]),
-        12,
-        mat="paint",
-        axis=[1, 0, 0],
+        "basket" if m.name == "basket" else "paint",
+        True,
+        True,
+        (52, 46),
     )
 
 
@@ -142,8 +146,22 @@ def kit(m):
     m.part("basket")
     p = foot(3.09, 0.79)
     vessel(m, p, 0.268, 0.41, "9d7241")
-    for h in (0.076, 0.35):
-        m.rod(p + UP * h, p + UP * (h + 0.019), 0.231 + h * 0.118, "604634", 12)
+    for j in range(14):
+        a = j * tau / 14
+        m.rod(p + xy(a, 0.222, 0.012), p + xy(a, 0.269, 0.391), 0.008, "725737", 4)
+    for s in (-1, 1):
+        m.tube(
+            [
+                p + xy(a, 0.265, 0.37 + b)
+                for a, b in zip(
+                    np.linspace(s * 1.57 - 0.25, s * 1.57 + 0.25, 5),
+                    (0, 0.081, 0.094, 0.081, 0),
+                )
+            ],
+            0.011,
+            "67472c",
+            5,
+        )
     m.part("pail")
     p = foot(8.04, 0.77)
     vessel(m, p, 0.173, 0.32, "c28548")
@@ -157,24 +175,59 @@ def kit(m):
         4,
         mat="paint",
     )
-    m.part("log")
-    p = foot(3.77, 2.03)
-    m.rod(
-        p + xy(0.14, -0.44, 0.13),
-        p + xy(0.14, 0.44, 0.13),
-        0.13,
-        "806448",
-        12,
-        axis=UP,
-        size=(29, 41),
-    )
     for s in (-1, 1):
         m.rod(
-            p + xy(0.14, s * 0.44, 0.13),
-            p + xy(0.14, s * 0.446, 0.13),
-            0.117,
-            "c4955d",
-            12,
+            p + xy(0.19, s * 0.161, 0.27),
+            p + xy(0.19, s * 0.186, 0.27),
+            0.021,
+            "646965",
+            8,
+            mat="paint",
+        )
+    m.part("log")
+    p = foot(3.77, 2.03)
+    axis = xy(0.14)
+    across = xy(0.14 + tau / 4)
+    # Tapered bark with a branch scar and growth rings at the sawn ends.
+    radii = [0.132, 0.127, 0.118, 0.122, 0.12, 0.104, 0.107]
+    m.chart(
+        [
+            [
+                p + axis * t + h * (UP * (1 + cos(a)) - across * sin(a))
+                for a in tau * np.arange(16) / 16
+            ]
+            for t, h in zip(np.linspace(-0.44, 0.44, len(radii)), radii)
+        ],
+        [color("614934") * v for v in (0.83, 1.14, 0.79, 0.94, 1.12, 0.87, 1.18)],
+        "wood",
+        True,
+        True,
+        (52, 46),
+    )
+    for s, rad in [(-1, 0.132), (1, 0.107)]:
+        base = p + axis * 0.44 * s + UP * rad
+        for j in range(4):
+            m.rod(
+                base + axis * (0.0012 * j * s),
+                base + axis * (0.0012 * (j + 1) * s),
+                rad * (0.86 - 0.18 * j),
+                ["b28c60", "95704c", "af8253", "825a39"][j],
+                16,
+            )
+    m.rod(p + UP * 0.167, p + UP * 0.262 + across * 0.153, [0.046, 0.03], "745540", 8)
+    for j in range(20):
+        a = tau * j / 20
+        n = UP * cos(a) + across * sin(a)
+        if n[2] < -0.8:
+            continue
+        m.tube(
+            [
+                p + axis * t + UP * h + n * (h - 0.002)
+                for t, h in zip(np.linspace(-0.42, 0.428, len(radii)), radii)
+            ],
+            0.006,
+            ["76553f", "584331", "a8855d", "473b2e"][j % 4],
+            4,
         )
     m.part("flat")
     p = foot(11.24, 3.53)
@@ -183,13 +236,14 @@ def kit(m):
         for j in range(4):
             q = p + np.array([0.1 * i - 0.25, 0.1 * j - 0.15, 0.048])
             m.rod(q, q + 0.153 * UP, [0.036, 0.05], "4c493c", 6)
-            m.ball(
-                q + 0.19 * UP,
-                [0.063, 0.057, 0.117],
-                m.r.choice(["889636", "677737", "796b33"]),
-                5,
-                4,
-            )
+            c = m.r.choice(["899838", "728441", "879843"])
+            base = q + 0.151 * UP
+            h = 0.146 + 0.062 * sin(i * 8 + j)
+            m.rod(base, base + UP * h, 0.004, "6b7137", 4, mat="leaf")
+            for t in range(6):
+                a = t * 2.4 + j * 1.49 + i
+                b = base + UP * (0.27 + 0.139 * t) * h
+                m.rod(b, b + xy(a, 0.043, 0.052), [0.014, 0.002], c, 4, mat="leaf")
 
 
 def work(m):
@@ -198,7 +252,12 @@ def work(m):
         key = f"{i + 1:02}"
         if i % 2:
             m.part("litter_" + key)
+            start = len(m.verts)
             rubbish(m, p, i)
+            # A faceted bottle rests on its lowest edge.
+            low = min(v[2] for v in m.verts[start:])
+            for v in m.verts[start:]:
+                v[2] += p[2] - low
             m.site(p, "litter")
         else:
             m.part("weed_" + key)
@@ -275,7 +334,8 @@ def stabilize(m, clumps):
     for sign in (1, -1):
         for lo, hi in ((0.5, 3.33), (3.39, 6.5), (6.56, 9.34), (9.39, 12.12)):
             pts = [
-                foot(x, stream(x) + sign * 1.77) + UP * 0.074
+                foot(x, stream(x) + sign * (1.77 + 0.042 * sin(x * 4)))
+                + UP * (0.015 + 0.014 * cos(7 * x))
                 for x in np.linspace(lo, hi, 24)
             ]
             if any(p[1] > 11.78 for p in pts):

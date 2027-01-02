@@ -3,10 +3,11 @@
 from math import sin, tau
 
 import numpy as np
-from geometry import X, Y, UP, xy, color
-from valley import foot, stream, section
+
+from fieldwork import kit, rubbish, stabilize, tube, work
+from geometry import UP, X, Y, color, xy
 from sprigs import sprig
-from fieldwork import stabilize, rubbish, tube, work, kit
+from valley import foot, section, stream
 
 
 def tuft(m, p, h, kind="sedge", count=24):
@@ -27,7 +28,7 @@ def tuft(m, p, h, kind="sedge", count=24):
             m.leaf(
                 b,
                 xy(a, g * d, g * (1 - 1.46 * d * d)),
-                r.uniform(0.008, 0.019),
+                r.uniform(0.006, 0.016),
                 c,
                 xy(a, -0.105 * g, 0.44 * d * g),
                 xy(a + 1.57, 1, r.uniform(-1, 1)),
@@ -37,6 +38,7 @@ def tuft(m, p, h, kind="sedge", count=24):
 
 def reed(m, p, cut):
     r = m.r
+    anchors = []
     for i in range(r.randint(12, 22)):
         a = i * 2.4 + r.uniform(-0.3, 0.3)
         b = p + xy(a, r.uniform(0.05, 0.34))
@@ -51,7 +53,7 @@ def reed(m, p, cut):
             h = 1.58
             u = xy(-1.49 if p[1] > stream(p[0]) else 1.52, 4.21)
 
-        def stalk(t):
+        def stalk(t, base=base, h=h, u=u):
             return base + t * h * UP + u * t**1.62
 
         if cut:
@@ -69,6 +71,7 @@ def reed(m, p, cut):
             4,
             caps=False,
         )
+        anchors.append(stalk(0.14 / h))
         lean = r.random() * tau
         for j in range(21):
             t = 0.092 + j * 0.043
@@ -97,37 +100,41 @@ def reed(m, p, cut):
                     xy(j * 2.4 + 1.57),
                 )
 
+    return anchors
+
 
 def tree(m, p, h, kind):
     r = m.r
     willow = kind == "willow"
     shrub = kind == "mulefat"
-    c = color({"willow": "91ad55", "cotton": "96b44a", "mulefat": "80994c"}[kind])
-    bark = "735643" if willow else "837464"
-    for f in range(5 if willow else 5 if shrub else 1):
+    c = color({"willow": "779568", "cotton": "819c46", "mulefat": "698552"}[kind])
+    bark = "6b5544" if willow else "715843"
+    for f in range(6 if willow else 5 if shrub else 1):
         a = r.uniform(0, tau)
         height = h * r.uniform(0.68, 1.12) if f else h
-        lean = xy(a, height * (0.32 if willow or shrub else 0.1))
+        lean = xy(a, height * (0.5 if willow else 0.29 if shrub else 0.081))
+        if willow:
+            lean += np.array([-0.14, -0.29, 0]) * height
 
-        def point(s):
+        def point(s, a=a, lean=lean, height=height):
             return (
                 p
                 + lean * s
                 + UP * (height * s - 0.06)
-                + xy(a + 1.57, 0.047 * sin(s * 11))
+                + xy(a + 1.57, (0.085 if willow else 0.057) * sin(s * 11))
             )
 
-        rad = height * (0.024 if not willow else 0.019)
+        rad = height * (0.016 if willow or shrub else 0.017)
         m.tube(
             [point(t) for t in (0, 0.2, 0.44, 0.63, 0.87, 1)],
             [rad * z for z in (1, 0.72, 0.62, 0.42, 0.22, 0.07)],
-            bark,
+            [color(bark) * v for v in (0.49, 0.73, 0.97, 1.09, 1.13, 1.18)],
             7,
             size=(22, 94) if not shrub else (8, 30),
         )
-        branches = 9 if willow else 4 if shrub else 22
+        branches = 8 if willow else 4 if shrub else 22
         for j in range(branches):
-            s = 0.19 + 0.79 * j / branches
+            s = (0.079 + 0.87 * j / branches) if willow else 0.19 + 0.79 * j / branches
             alpha = j * 2.4 + a + r.uniform(-0.43, 0.43)
             b = point(s)
             out = xy(
@@ -138,30 +145,41 @@ def tree(m, p, h, kind):
             q = b + out
             mid = b + out * 0.54 + xy(alpha + 1, 0.12, 0.04)
             m.tube([b, mid, q], [rad * 0.38, rad * 0.18, 0.008], bark, 4, caps=False)
-            count = 7 if not shrub else 3
-            tint = c * r.uniform(0.83, 1.34)
+            count = 7 if willow else 3 if shrub else 9
+            tint = c * r.uniform(0.74, 1.21) * (0.82 + 0.31 * s)
             for l in range(count):
                 theta = alpha + 2.4 * l
                 root = mid + (q - mid) * (l / (count - 1))
-                vec = xy(theta, r.uniform(0.22, 0.48), r.uniform(-0.13, 0.39)) * (
+                vec = xy(theta, r.uniform(0.19, 0.46), r.uniform(-0.23, 0.34)) * (
                     0.56 if shrub else 1
                 )
                 end = root + vec
                 m.rod(root, end, [0.01, 0.004], "7b5732", 3, caps=False, size=(5, 7))
-                for v in range(3 if not shrub else 2):
+                for v in range(3 if willow else 2 if shrub else 4):
                     tip = theta + 2.4 * v
                     delta = xy(
                         tip,
-                        r.uniform(0.26, 0.44),
-                        r.uniform(-0.31, 0.34) if willow else r.uniform(0.16, 0.39),
+                        r.uniform(0.21, 0.361),
+                        r.uniform(-0.27, 0.28) if willow else r.uniform(0.12, 0.33),
                     )
                     sprig(
                         m,
-                        root + vec * (1 - 0.3 * v),
+                        root + vec * (1 - 0.245 * v),
                         delta,
                         kind,
-                        tint * r.uniform(0.84, 1.25),
+                        tint * r.uniform(0.82, 1.23),
                     )
+
+                if not shrub and l == count - 1:
+                    for j2 in range(2):
+                        # A second flush, with small terminal leaves breaking the outline.
+                        sprig(
+                            m,
+                            end,
+                            xy(theta + 1.31 * j2, 0.164, r.uniform(0.075, 0.20)),
+                            kind,
+                            tint * 1.08,
+                        )
 
 
 def bunch(m, p, h):
@@ -173,7 +191,7 @@ def bunch(m, p, h):
         g = h * r.uniform(0.54, 1.33)
         bases.append(p + xy(a, 0.06 * g, -0.022))
         tips.append(xy(a, r.uniform(0.17, 0.79) * g, g))
-        widths.append(xy(a + 1.57, 0.018))
+        widths.append(xy(a + 1.57, 0.007 + 0.006 * (1 + sin(3.1 * j + g * 45)) * 0.5))
         hues.append(tint * r.uniform(0.74, 1.35))
     m.spray(bases, tips, widths, hues)
 
@@ -182,14 +200,109 @@ def plant(m, date):
     r = m.r
     r.seed(259)
     m.part("fringe")
-    for i in range(1660):
+    for i in range(1980):
         x, y = r.uniform(0.18, X - 0.18), r.uniform(0.16, Y - 0.16)
         d, b = section(x, y)
-        if b < 0.1 or (d < 0 and 0.65 < x < 12.22 and y > 0.52 and b > 1.22):
+        patch = (
+            0.48 * sin(x * 4.9 + y * 2.83)
+            + 0.38 * sin(x * 1.97 - y * 6.3)
+            + 0.31 * sin(y * 9 - x * 4.2)
+        )
+        if b < 0.08 or patch < -0.54:
             continue
+        if d < 0 and b > 0.93:
+            if 0.83 < x < 12.35 and 0.55 < y < 2.46:
+                continue
+            if abs(y - 1.55 - 0.28 * sin(1.4 * x)) < 0.81 - 0.27 * patch:
+                continue
+            if patch < -0.13:
+                continue
+            if 10.71 < x < 11.78 and 3.18 < y < 3.93:
+                continue
         p = foot(x, y)
         m.site(p, "tuft")
-        bunch(m, p, r.uniform(0.16, 0.56))
+        bunch(m, p, r.uniform(0.18, 0.58) * (0.88 + 0.21 * patch))
+    # The flush of oat flowers forms irregular pools on the open slope.
+    # Leave a walked lane and the volunteer's working area free.
+    r.seed(4348)
+    patches = [
+        (0.87, 0.51, 0.66),
+        (2.31, 0.25, 0.43),
+        (4.37, 0.41, 0.61),
+        (5.52, 0.38, 0.73),
+        (8.71, 0.24, 0.58),
+        (10.63, 0.35, 0.51),
+        (12.59, 2.74, 0.31),
+        (12.11, 4.62, 0.63),
+        (2.85, 3.34, 0.54),
+        (4.24, 10.01, 0.96),
+        (5.22, 9.73, 0.76),
+        (6.74, 9.17, 0.63),
+        (1.43, 10.62, 0.96),
+        (7.12, 10.24, 0.73),
+        (8.61, 9.93, 0.42),
+    ]
+    for k, (u, w, scale) in enumerate(patches):
+        for j in range(22):
+            x, y = u + r.gauss(0, 0.46) * scale, w + r.gauss(0, 0.31) * scale
+            if min(x, y, X - x, Y - y) < 0.115:
+                continue
+            if x < 12.47 and 0.48 < y < 2.88 and x > 1:
+                continue
+            if x > 11 and 3.17 < y < 3.97:
+                continue
+            p = foot(x, y)
+            if p[2] < -0.03:
+                continue
+            m.site(p, "tuft")
+            g = r.uniform(0.27, 0.59) * (0.54 + 0.6 * scale)
+            bunch(m, p, g)
+            s = xy(2.4 * j, 0.134, g * 1.08)
+            tint = r.choice(["b59255", "e4c885", "b4a158", "d6b06c"])
+            m.rod(
+                p - 0.018 * UP, p + s, [0.004, 0.002], tint, 3, caps=False, mat="leaf"
+            )
+            for a in range(4):
+                m.leaf(
+                    p + s * (0.82 + 0.05 * a),
+                    xy(a * 2.4, 0.035, 0.064),
+                    0.009,
+                    tint,
+                    0.009 * UP,
+                    xy(a * 2.4 + 1.57),
+                )
+    r.seed(734)
+    # Fallen leaves in the verges, and gravel tracked up from the water.
+    for j in range(245):
+        x, y = r.uniform(0.32, 12.72), r.uniform(0.14, 3.89)
+        if abs(y - 1.55 - 0.28 * sin(1.4 * x)) < 0.41 and j % 4:
+            continue
+        if (5 < x < 11.3 and abs(y - 1.86) < 0.35) or (11.19 < x < 12.06 and y < 2.58):
+            continue
+        p = foot(x, y)
+        if p[2] < -0.01:
+            continue
+        if j % 3 == 0:
+            m.ball(
+                p,
+                [0.041, 0.032, 0.023],
+                r.choice(["847965", "9b8569", "796958"]),
+                5,
+                3,
+                j,
+                "stone",
+                0.23,
+            )
+        else:
+            m.leaf(
+                p,
+                xy(j, 0.106, 0.004),
+                0.028,
+                r.choice(["b38853", "af8544", "70543a"]),
+                0.017 * UP,
+                xy(j + 1.57),
+            )
+    r.seed(3173)
     clumps = []
     for side in (1, -1):
         for x in np.linspace(0.42, 12.53, 15):
@@ -200,19 +313,20 @@ def plant(m, date):
         for j, p in enumerate(clumps):
             m.part("cane" + str(j // 5) if date == "mar" else "stubble")
             m.site(p, "reed")
-            reed(m, p, date == "jul")
+            anchors = reed(m, p, date == "jul")
             if date == "mar" and j % 2:
                 m.part("wrack")
+                t = min(anchors, key=lambda b: np.linalg.norm(b - p))
                 for l in range(7):
                     v = xy(l * 0.32, 0.45, 0.028)
                     m.rod(
-                        p - v + UP * 0.147,
-                        p + v + 0.207 * UP,
+                        t - v + UP * 0.019,
+                        t + v + 0.042 * UP,
                         [0.024, 0.008],
                         "9a825d",
                         4,
                     )
-                rubbish(m, p + 0.2 * UP, j)
+                rubbish(m, t + 0.048 * UP, j)
     if date != "mar":
         kit(m)
     if date == "jul":
@@ -220,9 +334,9 @@ def plant(m, date):
     if date in ("dec", "sim"):
         for j, (x, y, h, kind) in enumerate(
             [
-                (1.92, 6.88, 4.15, "willow"),
+                (1.92, 6.88, 3.43, "willow"),
                 (6.22, 10.05, 5.92, "cotton"),
-                (9.65, 7.86, 3.52, "willow"),
+                (9.65, 7.86, 2.86, "willow"),
                 (1, 8.67, 1.85, "mulefat"),
                 (6.4, 8.24, 2.1, "mulefat"),
                 (11.68, 10.85, 1.74, "mulefat"),
@@ -238,12 +352,18 @@ def plant(m, date):
         tube(m, 4.12, 3.16, 1)
         tube(m, 10.5, 4.74, 2)
         m.part("sedges")
-        for i in range(212):
+        for i in range(298):
             x = r.uniform(0.19, X - 0.19)
-            y = stream(x) + r.choice([-1, 1]) * r.uniform(1.22, 2.16)
+            y = stream(x) + r.choice([-1, 1]) * r.uniform(1.17, 2.14)
             if not 0.3 < y < Y - 0.3:
                 continue
             p = foot(x, y)
+            if 3.05 < x < 5.4 and y > stream(x) and p[2] < -0.15:
+                continue
+            if 4.55 < x < 6.38 and y < 2.94:
+                continue
+            if 6.4 < x < 7.86 and y < 3.4:
+                continue
             m.site(p, "sedge")
             tuft(
                 m,
@@ -257,20 +377,22 @@ def plant(m, date):
         for x, y in (
             (0.74, 0.46),
             (2.88, 2.91),
-            (4.54, 3.21),
+            (3.53, 9.61),
             (5.66, 0.33),
             (8.59, 0.42),
-            (10.44, 4.64),
-            (11.99, 1.02),
+            (5.04, 10.91),
+            (8.21, 9.16),
             (12.53, 3.84),
             (4.1, 9.52),
             (7.56, 9.11),
             (9.65, 10.42),
             (1.18, 10.62),
-            (7.55, 3.2),
-            (2.45, 7.71),
+            (6.95, 9.65),
+            (2.45, 8.95),
+            (4.54, 9.03),
+            (11.95, 3.05),
         ):
-            for j in range(r.randint(7, 19)):
+            for j in range(r.randint(9, 24) if y > 7 else r.randint(6, 12)):
                 u, v = x + r.uniform(-0.37, 0.37), y + r.uniform(-0.24, 0.24)
                 p = foot(u, v)
                 m.site(p, "poppy")
@@ -281,13 +403,23 @@ def plant(m, date):
                 size = r.uniform(0.032, 0.052)
                 for i in range(4):
                     a = i * 1.57 + j
-                    m.leaf(
-                        q,
-                        xy(a, size, size),
-                        size * 0.6,
-                        golden,
-                        xy(a, -0.006, 0.003),
-                        xy(a + 1.57),
+                    spread = r.uniform(0.6, 0.94)
+                    m.chart(
+                        [
+                            [
+                                q
+                                + size
+                                * xy(a + u * angle, t * spread, h - u * u * curve)
+                                for u in (-1, 0, 1)
+                            ]
+                            for t, h, angle, curve in (
+                                (0.05, 0.0, 0.24, 0),
+                                (0.69, 0.55, 0.92, 0.04),
+                                (1, 1.19, 0.79, 0.21),
+                            )
+                        ],
+                        [golden * 0.61, golden, golden * 1.12],
+                        "leaf",
                     )
         # The old snag on the point, with broken ends and a fan of roots.
         m.part("snag")

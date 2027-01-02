@@ -167,7 +167,7 @@ import { studioDraw, studioShadow } from "./studio.js";
       });
       [P.a.p, P.a.n, P.a.c].forEach((a) => gl.disableVertexAttribArray(a));
     }
-    shade(cam, list, k, sun, room) {
+    shade(cam, list, k, sun, room, plane) {
       const gl = this.E.gl,
         P = this.S;
       if (!P || k <= 0) return;
@@ -188,11 +188,15 @@ import { studioDraw, studioShadow } from "./studio.js";
       gl.enable(gl.STENCIL_TEST);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
       const n = this.soft || 3;
+      const z = plane == null ? 0.0212 : plane + 0.001;
+      const meshes = plane
+        ? casters.map(([name, m]) => [name, chain(T(0, 0, -plane), m)])
+        : casters;
       Array.from({ length: n }, (_, i) => (i * 2) / (n - 1) - 1).forEach((j, i) => {
         gl.stencilMask(1 << i);
         gl.stencilFunc(gl.NOTEQUAL, 1 << i, 1 << i); // each layer darkens a spot once
-        gl.uniform4f(P.u.s, x * (1 + j * 0.1), y + j * 0.05, 0.0212 + i * 0.0003, k / n);
-        casters.forEach(([name, m]) => {
+        gl.uniform4f(P.u.s, x * (1 + j * 0.1), y + j * 0.05, z + i * 0.0003, k / n);
+        meshes.forEach(([name, m]) => {
           const q = model.meta.parts[name];
           gl.uniformMatrix4fv(P.u.m, false, m);
           gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
@@ -267,7 +271,11 @@ import { studioDraw, studioShadow } from "./studio.js";
         room = W.room;
       const [A, B] = this.split(C.L.concat(C.gear || []));
       this.shade(cam, A, q, sun, room);
-      if (g) g.shade(cam, B, q, sun, room);
+      if (g && C.waterline != null) {
+        // Project the bird and insects onto the surface they stand on or fly over.
+        g.shade(cam, B.slice(0, C.shore), q, sun, room, 0);
+        g.shade(cam, B.slice(C.shore), q, sun, room, C.waterline);
+      } else if (g) g.shade(cam, B, q, sun, room);
       this.draw(cam, A, { eve: e, k });
       if (g) g.draw(cam, B, { eve: e, k });
     }

@@ -1,0 +1,45 @@
+# Rebuilding the creek
+
+Run in `apps/home`. The bake uses Blender 4.2.3 in background mode on the CPU, Node with this workspace installed and a Python command called `hwpy` with NumPy, SciPy and Pillow. Set `BLENDER` to the executable if it is installed elsewhere. The builder uses four threads. Keep one build running at a time because the lighting passes share scratch space.
+
+```sh
+export CREEK_CACHE="$HOME/.cache/home-places"
+export TMPDIR="$CREEK_CACHE/tmp"
+mkdir -p "$TMPDIR"
+heavy bash scripts/places/creek/rebuild.sh
+heavy hwpy scripts/places/creek/check.py models/creek
+```
+
+The first run downloads the seven CC0 diffuse images into `$CREEK_CACHE/maps`. Each run checks their SHA-256 hashes. See [sources](../../../concepts/new-places/SOURCES.md). Geometry, scatter, seasonal changes, masks, texture variation and Cycles all have fixed seeds. For a preview, specify one or more of `mar jul dec eve sim` and `--mode quick`. Rebuild `eve` along with `dec` if their common geometry changes.
+
+For a second independent bake, write to a different destination. Run these commands with the same versions of Blender, the image codecs and Python dependencies.
+
+```sh
+export CREEK_OUT="$CREEK_CACHE/match"
+export CREEK_GRID="$CREEK_CACHE/match-survey.json"
+heavy bash scripts/places/creek/rebuild.sh
+diff -qr models/creek "$CREEK_OUT"
+cmp src/places/creek/survey.json "$CREEK_GRID"
+```
+
+## Coordinates and rendering
+
+- Geometry uses metres, Z up, with a 13 m by 11.96 m footprint. The exporter scales world positions by 5/13. The gear rig works in local metres with the same scale applied by the cast.
+- The bed and banks are one continuous triangle grid. The collision survey samples the same diagonal of each quad. The opaque water uses the shaded gravel below it, sky reflections and two moving ripple scales. Stones break the surface. The section extends down to 1.24 m below the path.
+- Cycles traces a diffuse grey terrain and the rest of the geometry under a warm sun and sky. OpenImageDenoise filters the ground pass. A second diffuse bake filters direct and indirect illumination along connected edges. The Simulate bake moves all the loose pieces clear of the terrain before computing light so moving them leaves an unmarked floor.
+- The atlas holds terrain at the top left, four strips of exposed soil below it and small surface charts down the right. A bent shoot uses an 8 px square of its own for colour and scan coverage. Its column selects one of sixteen 128 px leaf masks in the lower right. The shader, depth passes and picking share the mapping. The colour fills the square past the silhouette. Each mask gets its own coverage adjustment per mip level.
+- The encoder uses the page's existing mesh streams. The bounds in each part header are computed after quantisation. `check.py` unpacks the delivered streams, compares the vertices to the source, checks contact, indexed edge closure and overlapping boxes for the loose parts, and enforces the size limits.
+
+## Simulate
+
+`Place.W.sim` has `ground`, `work`, `keep`, `obstacles`, `pickup` and `collection`. All public positions and heights are in page units. Row zero starts at the front edge. The 130 by 120 survey is sampled at 10 cm cell centres. The last row reaches just beyond the back of the slab and stays closed. Codes are 0 for open, 1 for water, 2 for steep slope, 3 for outside the level route and 4 for plant guards.
+
+Each work entry has `at`, `before` and `after`. For example, `sim.restore(parts, new Set([1, 2]))` replaces the first reed and piece of litter with the corresponding two native plants. The set is the whole completion state for that try and can be reset to empty. Each try should use its own parts array and objects. The page retains its current four jobs. No machines are baked into the scene.
+
+## Comparing the other places
+
+```sh
+heavy node scripts/places/creek/pixels.mjs "$CREEK_CACHE/comparison"
+```
+
+This builds the original and working pages in scratch and uses intercepted local requests in one Playwright Chromium instance. It drives the normal draw functions at a fixed clock in reduced motion at 1440 × 900, DPR 1. It compares dimensions, painted pixel counts and SHA-256 of all RGBA bytes of the page canvases. The navigation row changes by design. The script writes both sets of measurements and `pixels.tsv`. It fails on a blank canvas or any changed capture.
