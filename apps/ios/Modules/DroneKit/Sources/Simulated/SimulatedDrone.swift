@@ -404,6 +404,13 @@ public actor SimulatedDrone: Drone {
       minimum = min(minimum, box.distance(from: position, halfExtents: h))
       if box.intersects(from: old, to: position, halfExtents: h) { contact = true }
     }
+    if let room = world.scanned {
+      minimum = min(
+        minimum, room.clearance(at: position, halfExtents: h, above: SimulatedWorld.skirting))
+      if room.touches(from: old, to: position, halfExtents: h, above: SimulatedWorld.skirting) {
+        contact = true
+      }
+    }
     if position.y <= ground && flight == .landing {
       position.y = ground
       velocity = .zero

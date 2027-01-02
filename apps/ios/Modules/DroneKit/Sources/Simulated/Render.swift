@@ -152,6 +152,7 @@ extension SimulatedWorld {
     let h = valid ? height : 0
     var z = [Float](repeating: 0, count: w * h)
     var faces = [Int](repeating: -1, count: w * h)
+    var tints: [UInt32] = []
     var luma = [UInt8](repeating: 0, count: w * h)
     var pixels = [UInt8](repeating: 0, count: rgb ? 3 * w * h : 0)
     let fx = lens.fx * Double(w)
@@ -238,11 +239,27 @@ extension SimulatedWorld {
           }
         }
       }
+      if let scanned {
+        // The side of the block that was hit goes with the number, and its colour waits apart.
+        tints = .init(repeating: 0, count: w * h)
+        for y in 0..<h {
+          for x in 0..<w {
+            let j = y * w + x
+            let ray = start + dx * Double(x) + dy * Double(y)
+            guard let hit = scanned.hit(from: cam.origin, along: ray),
+              z[j] == 0 || Float(hit.t) < z[j], hit.t > 0
+            else { continue }
+            z[j] = Float(hit.t)
+            faces[j] = boxes.count * 3 + hit.axis
+            tints[j] = hit.colour
+          }
+        }
+      }
       // Distant, textured tree line outside the survey. A finite
       // background can support parallax. Rays above it stay unknown.
       let extent = space.outline[2]
       for y in 0..<h {
-        for x in 0..<w where z[y * w + x] == 0 {
+        for x in 0..<w where z[y * w + x] == 0 && scanned == nil {
           let ray = start + dx * Double(x) + dy * Double(y)
           let tx =
             ray.x == 0
@@ -269,7 +286,11 @@ extension SimulatedWorld {
             let f = faces[j]
             let p = cam.origin + (base + dx * Double(x)) * Double(z[j])
             var c = V(163, 209, 236)
-            if f >= 0 {
+            if scanned != nil, f < 0 { c = V(20, 20, 22) }
+            if f >= boxes.count * 3 {
+              let t = tints[j]
+              c = V(Double(t >> 16 & 255), Double(t >> 8 & 255), Double(t & 255))
+            } else if f >= 0 {
               let box = boxes[f / 3]
               c = box.colour(p, axis: f % 3, seed: seed, calm: calm)
               if let soft { c = soft.light(c, at: p, axis: f % 3, on: box) }

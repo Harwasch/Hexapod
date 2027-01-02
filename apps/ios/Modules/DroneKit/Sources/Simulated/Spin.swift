@@ -23,11 +23,8 @@ extension SimulatedWorld {
             + V(radius * sin(yaw), (tilt < 0 ? (extended ? 2.05 : 1.78) : 1.38), -radius * cos(yaw)),
           yaw: yaw, pitch: tilt)
         if radius < 0,
-          boxes.dropFirst().contains(where: {
-            $0.intersects(
-              from: launch.position + V(0, 1, 0), to: pose.position, halfExtents: V(repeating: 0.14)
-            )
-          })
+          bumps(
+            from: launch.position + V(0, 1, 0), to: pose.position, halfExtents: V(repeating: 0.14))
         {
           continue
         }
@@ -46,8 +43,7 @@ extension SimulatedWorld {
               ranges[j] = Float(min(5.4, d * 0.85))
             }
             guard d > 0, faces[k] >= 0, rng.sample() > -0.90 else { continue }
-            let material = boxes[faces[k] / 3].finish
-            if material == .glass && rng.sample() < 0.65 { continue }
+            if faces[k] / 3 < boxes.count, boxes[faces[k] / 3].finish == .glass, rng.sample() < 0.65 { continue }
             let u = ((Double(x) + 0.5) / Double(w) - lens.cx) / lens.fx
             let v = ((Double(y) + 0.5) / Double(h) - lens.cy) / lens.fy
             let ray = cam.look + cam.right * u + cam.down * v

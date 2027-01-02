@@ -88,6 +88,8 @@ public struct SimulatedWorld: Sendable {
   public let space: ScanSpace
   public let doorway: SIMD3<Double>?
   public internal(set) var boxes: [SimBox]
+  /// A real room instead of made-up boxes.
+  public internal(set) var scanned: ScannedRoom?
   private var door: SimBox?
   var vehicle: SimBox?
   private var person: SimBox?
@@ -291,7 +293,8 @@ public struct SimulatedWorld: Sendable {
   public func clearance(at p: SIMD3<Double>, halfExtents h: SIMD3<Double>) -> Double {
     guard (p * p).sum().isFinite, (h * h).sum().isFinite, h.min() >= 0 else { return 0 }
     let gap = max(0, p.y - h.y - groundHeight(x: p.x) - abs(slope) * h.x)
-    return boxes.dropFirst().reduce(gap) { min($0, $1.distance(from: p, halfExtents: h)) }
+    let boxed = boxes.dropFirst().reduce(gap) { min($0, $1.distance(from: p, halfExtents: h)) }
+    return min(boxed, scanned?.clearance(at: p, halfExtents: h, above: Self.skirting) ?? .infinity)
   }
 
   /// Positive yaw turns clockwise. Positive pitch looks up.
