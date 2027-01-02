@@ -49,6 +49,8 @@ onto the scan and the photo outlines. Smooth out the scan's bumps.
 - Fill areas no photo shows with the object's own neighbouring surface, never flat grey.
 - Judge the paint only on photos you did not paint with. Photos used as paint always seem to improve.
 - Paint straight from the photos onto clean shapes. Do not paste torn pieces of the scan's surface on objects.
+- No clearly visible face may be one flat colour where the photos show texture, print, wear or shading. Check close-ups
+  beside the real photos; average photo scores hide this.
 - If the paint looks worse than the plain material, go back to the material.
 
 ## 6. Every round
