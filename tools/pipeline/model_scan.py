@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,14 @@ import numpy as np
 
 import arkit_ingest
 import capture_bundle as bundle
+import even_paint
 import fill_depth
 import focus_region
+import guess_fill
 import lidar_surface
 import live
 import live_payload
+import more_partners
 import surface_areas
 from contracts import StageContext, StageOutcome
 
@@ -139,6 +143,17 @@ def openmvs(
     - `areas`: a power of two; ReconstructMesh that many times side by side, each on its own
       part of the scan (`surface_areas.py`). Not with a focus or RefineMesh.
 
+    Three more, off by default and each on its own, so that one can be undone alone:
+
+    - `more_partners`: depth again, from looser partners, for photos with little of it
+      (`more_partners.py`);
+    - `fill_guess`: places still without depth take a photo-only model's guess where other
+      photos agree with it and none sees past it (`guess_fill.py`). Works without LiDAR;
+    - `even_paint`: the patches' colours evened by our own step, which holds each to its
+      photos, in place of OpenMVS's (`even_paint.py`).
+
+    None may cost the scan its model: a step that fails leaves the build as it was.
+
     `surface: lidar` is the quick build: no photo depth and no GPU, the surface comes from
     the phone's LiDAR (`lidar_surface.py`) and only the texture is made here.
     """
@@ -181,6 +196,10 @@ def openmvs(
     if quick and not ctx.has_input(fill_depth.LIDAR):
         raise ValueError("a LiDAR surface needs the phone's LiDAR")
     fill = fill and not quick
+    more = bool(ctx.param("more_partners", False)) and not quick
+    guess = bool(ctx.param("fill_guess", False)) and not quick and focus is None
+    # Anything that works on the depth maps needs them before they are fused.
+    split = fill or more or guess
     if near and not quick:
         # Importing a region only saves the scene again, so it is a run of its own.
         mesh.append(
@@ -188,8 +207,8 @@ def openmvs(
         )
     estimated = len(mesh)
     if not quick:
-        mesh.append([*densify, "--fusion-mode", "1"] if fill else densify)
-    if fill:
+        mesh.append([*densify, "--fusion-mode", "1"] if split else densify)
+    if split:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
@@ -213,6 +232,7 @@ def openmvs(
                 *(["--max-face-area", "0"] if ceiling else []),
             ]
         )
+    guesser = guess_fill.Guesser(ctx) if guess else None
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
         if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
@@ -220,12 +240,24 @@ def openmvs(
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
         if index == 0:
             _say_no_points(dense / "sparse")
+            if guesser is not None:
+                # Beside the photo depth, which it does not need: nobody waits for it twice.
+                guesser.start()
+        if more and index == estimated:
+            began = time.monotonic()
+            # The fusing run picks partners anew, so it needs the same rule.
+            mesh[index + 1] += more_partners.again(ctx, [*command, "--max-threads", threads])
+            ctx.log(f"more partners took {time.monotonic() - began:.0f} s")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(
                     dense, ctx.input("poses"), lidar, measured, threads=int(threads)
                 )
             ctx.log(f"lidar fill: {json.dumps(report)}")
+        if guesser is not None and index == estimated:
+            began = time.monotonic()
+            guesser.fill(measured, threads=int(threads))
+            ctx.log(f"guess fill took {time.monotonic() - began:.0f} s")
     if quick:
         built = lidar_surface.build(
             ctx.input("poses"),
@@ -239,27 +271,28 @@ def openmvs(
     elif not refine:
         (dense / "surface.ply").replace(dense / "high.ply")
     _progress(ctx, "texture")
-    texture(
-        ctx,
-        [
-            "TextureMesh",
-            "dense.mvs",
-            "-m",
-            "high.ply",
-            "-o",
-            "atlas.obj",
-            "--export-type",
-            "obj",
-            "--resolution-level",
-            str(int(ctx.param("texture_resolution_level", 0))),
-            "--max-texture-size",
-            str(int(ctx.param("max_texture_size", 8192))),
-            "--empty-color",
-            EMPTY_COLOR,
-            "--max-threads",
-            threads,
-        ],
-    )
+    paint = [
+        "TextureMesh",
+        "dense.mvs",
+        "-m",
+        "high.ply",
+        "-o",
+        "atlas.obj",
+        "--export-type",
+        "obj",
+        "--resolution-level",
+        str(int(ctx.param("texture_resolution_level", 0))),
+        "--max-texture-size",
+        str(int(ctx.param("max_texture_size", 8192))),
+        "--empty-color",
+        EMPTY_COLOR,
+        "--max-threads",
+        threads,
+    ]
+    if not (
+        bool(ctx.param("even_paint", False)) and even_paint.paint(ctx, paint, texture, measured)
+    ):
+        texture(ctx, paint)
     return ctx.work_dir / "atlas.obj"
 
 

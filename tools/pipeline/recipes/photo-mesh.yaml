@@ -44,6 +44,9 @@ stages:
       arkit_refine: true
       arkit_shared_lens: true
       colmap: "4.2"
+      # Cameras solved from the photos alone with one lens for the scan, used when they hold
+      # up beside the ones above. Off until its release is decided.
+      photo_cameras: false
       # `cpu4` is four cores with two threads each. `pairs: tracked` would halve the solve
       # again, but one finished model made with it fitted the LiDAR less well: not yet.
       threads: 8
@@ -84,6 +87,11 @@ stages:
     params:
       backend: openmvs
       fill_lidar: true
+      # Three steps for a finer model, each undone alone (`model_scan.openmvs`). Off until
+      # their release is decided.
+      more_partners: false
+      fill_guess: false
+      even_paint: false
       # Size the finished mesh by the phone's LiDAR when two comparisons agree on it.
       true_scale: true
       # Share of LiDAR readings two frames must agree on within 2 cm, else no finished model.
