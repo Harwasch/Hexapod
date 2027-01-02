@@ -8,7 +8,7 @@ import json
 
 import numpy as np
 from build import scene
-from grade import WELL, ground
+from grade import NURSERY, WELL, ground
 from grid import survey
 from shared.check import state
 from shared.geometry import K, X, Y
@@ -56,12 +56,18 @@ def clearance(date, box, parts, v, group, m):
         assert np.all(lo[:2] > [0.68, 1.78]) and np.all(hi[:2] < [6.94, 9.09])
     else:
         resting = ["brickwork"]
+        for index, (x, y, *_) in enumerate(NURSERY, 1):
+            top = box[f"crown{index:02}"][1][2]
+            assert 2 <= top - ground(x, y) <= 3, (index, top - ground(x, y))
+        assert box["grape"][1][2] < box["brickwork"][1][2]
+        assert sum(t == "stake" for _, t, _ in m.sites) == 6
         for name in scene.movable:
             if name in box:
                 separate("well", name)
         x, y = WELL
         assert np.all(box["well"][0] < [x, y, 0]) and np.all(box["well"][1] > [x, y, 1])
         assert not any(key in p for key in ("vessel", "enclosure", "gantry"))
+    assert all(0 <= x <= X and 0 <= y <= Y for _, _, (x, y, _) in m.sites)
     for name in resting:
         assert abs(box[name][0][2]) <= quantum[2], (name, box[name][0][2])
 

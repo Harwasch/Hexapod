@@ -7,8 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from field import movable, supplies
 from gear import create
 from grade import terrain
-from materials import dirt, finish, pavement
-from mill import bridge, bund, tank, wall
+from materials import dirt, finish
+from mill import bridge, bund, disuse, tank, wall
 from planting import grow, silhouettes
 from salvage import cover, fence, monitor, sort
 from shared.build import Scene, main
@@ -22,6 +22,7 @@ def populate(m, date):
         tank(m)
         bund(m)
         bridge(m)
+        disuse(m)
     elif date == "jul":
         cover(m)
         fence(m)
@@ -33,6 +34,7 @@ def populate(m, date):
     m.distant = distant(
         m,
         (
+            "margin",
             "flowers",
             "drifts",
             "meadow",
@@ -45,8 +47,6 @@ def populate(m, date):
     )
 
 
-scene = Scene(
-    populate, create, dirt, silhouettes, movable, pavement=pavement, finish=finish
-)
+scene = Scene(populate, create, dirt, silhouettes, movable, finish=finish)
 if __name__ == "__main__":
     main(scene)

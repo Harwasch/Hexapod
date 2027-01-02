@@ -4,6 +4,11 @@ import numpy as np
 from shared.geometry import X, Y
 from shared.ground import sample, slab, smooth
 
+NURSERY = [
+    (2.06, 7.46, 2.21, 0.701),
+    (9.33, 9.88, 2.16, 0.47),
+    (1.76, 2.45, 1.56, 0.505),
+]
 WELL = (8.42, 5.86)
 PIER = 0.906
 BAY = 2.842
@@ -18,15 +23,19 @@ def path(u, v):
     return np.minimum(abs(v - mid), abs(u - branch) + np.maximum(0, v - 4.63))
 
 
-edge = smooth((abs(y - 5.35) - 1.83) * 0.77) * smooth((path(x, y) - 1.12) * 0.82)
+edge = (
+    smooth((y - 0.83) * 1.32)
+    * smooth((abs(y - 5.35) - 1.83) * 0.77)
+    * smooth((path(x, y) - 1.12) * 0.82)
+)
 hummock = (
-    0.075
-    + 0.043 * np.sin(2.73 * x + y)
-    + 0.058 * np.sin(1.32 * y - 1.37 * x)
-    + 0.027 * np.sin(6 * x + 3 * y)
+    0.051
+    + 0.028 * np.sin(2.73 * x + y)
+    + 0.033 * np.sin(1.32 * y - 1.37 * x)
+    + 0.015 * np.sin(6 * x + 3 * y)
 )
 bed = edge * (
-    hummock + 0.43 * smooth((y - 6.75) * 0.48) * (0.76 + 0.35 * np.sin(x * 1.28))
+    hummock + 0.33 * smooth((y - 6.75) * 0.48) * (0.76 + 0.35 * np.sin(x * 1.28))
 )
 bed *= 1 - smooth((2.55 - abs(x - 5.18)) * 1.82) * smooth((y - 8.3) * 0.81)
 

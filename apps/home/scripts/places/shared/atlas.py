@@ -100,6 +100,7 @@ def atlas(
     verts = np.asarray(m.verts)
     colors = np.asarray(m.colors) * shade
     materials = finish(folder, date) if finish else {}
+    pavement = materials.get("section", pavement)
     ground = dirt(folder, date, lighting)
     if "contacts" in materials:
         materials["contacts"](ground, m, date)
