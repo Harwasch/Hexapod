@@ -22,6 +22,8 @@ dev = [
   "ruff>=0.13",
   "mypy>=1.18",
   "types-pyyaml>=6.0",
+  "scipy>=1.18,<1.19",
+  "opencv-python-headless==4.10.0.84",
 ]
 
 [tool.uv]
@@ -171,3 +173,10 @@ ignore_missing_imports = true
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[[tool.mypy.overrides]]
+# Tests install them, a stage imports them only on the machine that has them. Treated as
+# untyped either way, so the check says the same with and without them.
+module = ["cv2.*", "scipy.*", "open3d.*", "pycolmap.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
