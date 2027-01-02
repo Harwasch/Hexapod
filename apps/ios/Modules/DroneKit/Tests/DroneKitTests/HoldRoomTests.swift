@@ -8,6 +8,8 @@ private struct Hall: FreeSpace {
   var clear = false, seen = 0.0, tight = false, roof = 4.0
   /// Something low: solid, or only never seen. The map may know the floor.
   var table: (from: Double, top: Double)?, floor: Double?, solid = false, spot: SIMD3<Double>?
+  /// Where along x the solid things stand. Empty means everywhere.
+  var things = [Double]()
   /// The ground is proved up to here along x.
   var edge: Double?
   var ceiling: Double? { roof }
@@ -18,7 +20,7 @@ private struct Hall: FreeSpace {
   func landingShaft(at p: SIMD3<Double>, halfExtents h: SIMD3<Double>) -> LandingShaft {
     if let edge { return p.x + h.x < edge ? .clear(surfaceHeight: -1, seenAt: seen) : .unknown }
     if let spot, hypot(p.x - spot.x, p.z - spot.z) < 0.1 { return .clear(surfaceHeight: -1, seenAt: seen) }
-    return clear ? .clear(surfaceHeight: -1, seenAt: seen) : solid ? .blocked : .unknown
+    return clear ? .clear(surfaceHeight: -1, seenAt: seen) : solid && (things.isEmpty || things.contains { abs(p.x - $0) < 0.1 + h.x }) ? .blocked : .unknown
   }
   func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>,
     limit: Double) -> Double {
@@ -464,14 +466,35 @@ private struct Pause {
   var a = Flight(), land: Double?
   a.space.wall = 1.5
   a.space.solid = true
+  a.space.things = [0]
   while a.t < 60, land == nil {
     if a.t > 3 { a.wind = 0.06 }
     a.space.upwind = -20
     a.space.tight = a.t < 8
-    if a.t > 8 { a.space.spot = [-0.6, 0, 0] }
+    if a.t > 8 { a.space.spot = [-1.8, 0, 0] }
     if a.tick().action == .land { land = a.x }
   }
-  #expect(land.map { abs($0 + 0.6) < 0.12 } == true, "\(land ?? 9) at \(a.x)")
+  #expect(land.map { abs($0 + 1.8) < 0.12 } == true, "\(land ?? 9) at \(a.x)")
+}
+
+/// It leaves before the steering is spent, far from any wall. Never towards
+/// what it saw, close beside it or over something else, and not in calm air.
+@Test func holdBelowLeavesWhileTheSteeringLasts() {
+  for what in ["early", "calm", "towards", "beside", "over", "nowhere"] {
+    var a = Flight(), land: Double?, at = 0.0, least = 0.0
+    a.space.solid = true
+    a.space.things = what == "over" ? [0, -1.9] : what == "towards" ? [-0.5] : [0]
+    let spot = what == "beside" ? -0.7 : what == "over" ? -3.5 : -1.9
+    while a.t < 30, land == nil {
+      if a.t > 3, what != "calm" { a.wind = 0.03 }
+      a.space.spot = what == "nowhere" ? nil : [spot, 0, 0]
+      let t = a.t
+      if a.tick().action == .land { land = a.x; at = t }
+      least = min(least, a.x)
+    }
+    if what == "early" { #expect(land.map { abs($0 - spot) < 0.12 } == true, "\(land ?? 9) at \(at)") }
+    else { #expect(land == nil && least > -0.1, "\(what): LAND \(land ?? 9) least \(least)") }
+  }
 }
 
 /// The wind dies while the aircraft ignores LAND. The emergency goes with it,

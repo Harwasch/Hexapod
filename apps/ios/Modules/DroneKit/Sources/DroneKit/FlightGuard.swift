@@ -152,6 +152,8 @@ public struct FlightGuardCore: Sendable {
   private var provedFor = 3.0
   /// The battery or the aircraft asked. That alone overrides what is below.
   private var mustLand = false
+  /// Something is below and the steering will not last: on the way to a spot.
+  private var leaving = false
   /// Where something was last seen below. Seeing nothing there later is no proof.
   private var below: SIMD3<Double>?
   /// Drift the controller itself reported lately, in the camera's frame.
@@ -775,7 +777,7 @@ public struct FlightGuardCore: Sendable {
         below = nil
       }
       if blocked { below = p }
-      else if clear || (!noRoom && below.map { hypot($0.x - p.x, $0.z - p.z) > 1 } == true) { below = nil }
+      else if clear || (!noRoom && !leaving && below.map { hypot($0.x - p.x, $0.z - p.z) > 1 } == true) { below = nil }
       if personClear?.follow(p, error: error, height: h, at: time) == false { personClear = nil }
       vouched = personClear != nil && !blocked
     } else if personClear?.waits(at: time) == false { personClear = nil }
@@ -905,6 +907,11 @@ public struct FlightGuardCore: Sendable {
         (firstLand, accepted) = (nil, nil)
       }
     } else { provedSince = nil }
+    let arrived = leaving && clear && landing == nil
+    // Half the steering is spent against a wind that goes on. Leave while the
+    // place and the rest of it are still good. Proofs of the place renew it.
+    if below == nil || landing != nil || places.confirms(at: time) { leaving = false }
+    else if watched, tracked, blind.most > Self.blindLimit / 2, wander.drift != .zero { leaving = true }
     if let forced {
       emergency = true
       roomEmergency = false
@@ -999,9 +1006,32 @@ public struct FlightGuardCore: Sendable {
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
       radius + extents.y * tilt) + SIMD3(repeating: margin) + SIMD3(unseen, 0, unseen)
     let launching = down && command == .takeOff
-    // No room, and something below: go to the nearest proved spot like a
-    // landing on request, or keep the place.
-    let wanted = seeking ?? (noRoom && below != nil && flying ? .blocked : nil)
+    // Something below, and no room or not for long: go to the nearest proved
+    // spot like a landing on request. Without one, no room means keep the place.
+    // Never towards what was seen, beside it, or over anything else seen.
+    var refuge: SIMD3<Double>?
+    if let seen = below, noRoom || leaving, tracked, !coarse,
+      let spot = space.nearestLandingSpot(from: position, halfExtents: footprint), spot.valid {
+      func free() -> Bool {
+        let way = SIMD3(spot.x - position.x, 0, spot.z - position.z), away = SIMD3(position.x - seen.x, 0, position.z - seen.z)
+        guard way.length > 0.01 else { return true }
+        let unit = way / way.length
+        guard (away * unit).sum() >= 0, (seen - spot).length > 2 * footprint.x else { return false }
+        // It may start over the thing, and must not come over one again.
+        // Once clear of it, the whole error of the place counts too.
+        for box in [footprint - SIMD3(unseen, 0, unseen), footprint] {
+          var over = true
+          for s in stride(from: 0, to: way.length, by: 0.1) {
+            if case .blocked = space.landingShaft(at: position + unit * s, halfExtents: box) {
+              if !over { return false }
+            } else { over = false }
+          }
+        }
+        return true
+      }
+      refuge = free() ? spot : nil
+    }
+    let wanted = seeking ?? (flying && (arrived || below != nil && (noRoom || refuge != nil)) ? .blocked : nil)
     let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     let routeCost: Double?
     if case .seconds(let cost) = route, cost.isFinite, cost >= 0 { routeCost = cost }
@@ -1055,12 +1085,13 @@ public struct FlightGuardCore: Sendable {
     var diversion: Double?
     if wanted != nil {
       velocity = .zero
-      if !clear, let spot = space.nearestLandingSpot(from: position, halfExtents: footprint),
+      if !clear, let spot = seeking == nil ? refuge : space.nearestLandingSpot(from: position, halfExtents: footprint),
         spot.valid, abs(spot.y - position.y) <= 0.01, safeShaft(spot) {
         let delta = SIMD3(spot.x - position.x, 0, spot.z - position.z)
         if delta.length > 0.01 {
           diversion = delta.length
-          velocity = delta * min(1, cruise / delta.length)
+          // Twice as firm against the wind it flees.
+          velocity = delta * min(seeking == nil ? 2 : 1, cruise / delta.length)
         }
       }
     }
