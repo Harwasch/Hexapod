@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run inside compile. Arguments are scratch dir and original benchmark helpers.
+set -euo pipefail
+bench=$(dirname "$0")/..
+root=$1/trace
+sed '/^MODULES=/d' "$bench/compose" > "$1/stage"
+bash "$1/stage" "$root" 34caf0c40
+python3 -B "$bench/proof/trace.py" "$root"
+MODULES="$root/apps/ios/Modules" "$bench/replay" "$root/program"
+export PLACE_EVERY=1 PLACE_CAP=1 PYTHONPATH=$2
+"$HOME/.cache/drone-scan/real-env/bin/python" -B - "$root" <<'PY'
+import cv2,subprocess,sys,io,numpy as np,tum
+cv2.setNumThreads(1)
+rec=tum.Recording("1_rpy",controls=True)
+data=io.BytesIO()
+rec.send(data,True,False,"helpers")
+root=sys.argv[1]
+with open(root+"/events","wb") as err,open(root+"/poses","wb") as out:
+    subprocess.run([root+"/program/.build/release/Replay"],input=data.getvalue(),stderr=err,stdout=out,check=True)
+PY
