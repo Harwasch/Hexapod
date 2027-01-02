@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testReviewBoards', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testReviewBoards', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle', 'testSimulatedFlight']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -309,7 +309,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 6)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 7)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -872,7 +872,7 @@ esac
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
             ((ios / 'App/PlaceScreen.swift').read_text(),
              r'Button \{\s*if route.scanID != capture.id \{\s*presentViewer = PlaceViewer\(\)\s*refreshed = nil\s*\}\s*clock.live\([^\n]+\s*route.open\(place, scan: capture.id\)\s*\}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
-            (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
+            (camera, r'Button \{\s*wantsDrone = false\s*record\(\)\s*\} label:[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
             # Train on phone lives in scan options; the post-scan screen has no sparkle button.
             (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
             (build, r'ProgressLine[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),

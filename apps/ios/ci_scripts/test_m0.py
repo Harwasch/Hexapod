@@ -270,7 +270,7 @@ class WorkflowTests(unittest.TestCase):
         info = app["info"]["properties"]
         self.assertEqual(info["CFBundleDisplayName"], "Teloverse")
         reasons = {k: v for k, v in info.items() if k.endswith("UsageDescription")}
-        self.assertEqual(len(reasons), 5)
+        self.assertEqual(len(reasons), 7)
         for key, text in reasons.items():
             self.assertNotIn("Hex", text, key)
 

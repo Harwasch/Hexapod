@@ -45,7 +45,7 @@ class StyleTests(unittest.TestCase):
         self.assertIn('Button(action: open) { TextPill(title: "Drone", solid: false) }', camera)
         for name in ("DroneScreen", "MissionPreview"):
             screen = (apple / f"{name}.swift").read_text()
-            for component in ("SimulatedTag()", "FlightReadout(", "FlightStopLabel()"):
+            for component in ("SimulatedTag()", "FlightHeading(", "FlightControls("):
                 self.assertIn(component, screen)
         for name in ("MissionLive", "MissionQuestion"):
             self.assertIn("FlightQuestionCard(", (apple / f"{name}.swift").read_text())

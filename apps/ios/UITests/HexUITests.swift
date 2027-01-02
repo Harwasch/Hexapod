@@ -832,6 +832,30 @@ import XCTest
     screenshot("Live splat restored")
   }
 
+  /// Opening it must work. How far the flight gets here says nothing: an unoptimised app on a shared
+  /// Mac can't draw the drone's pictures in time, so what follows only leaves pictures to look at.
+  func testSimulatedFlight() {
+    launchFixture()
+    tap("home.settings", shot: "Settings before the flight")
+    scrollTo("settings.fly")
+    tap("settings.fly", shot: "Simulated flight opening")
+    visible("drone.takeoff", timeout: 90)
+    XCTAssertTrue(app.staticTexts["Simulated"].exists)
+    screenshot("Simulated flight ready")
+    let slider = app.buttons["drone.takeoff"].firstMatch
+    slider.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
+      thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 1.1, dy: 0.5)))
+    let stop = app.buttons["drone.stop"].firstMatch
+    guard stop.waitForExistence(timeout: 30) else { return screenshot("Simulated flight did not start") }
+    screenshot("Simulated flight started")
+    _ = app.buttons["drone.again"].firstMatch.waitForExistence(timeout: 25)
+    screenshot("Simulated flight under way")
+    guard stop.exists else { return }
+    stop.tap()
+    _ = app.buttons["drone.again"].firstMatch.waitForExistence(timeout: 20)
+    screenshot("Simulated flight stopped")
+  }
+
   // Full suite only. On Simulator the sign-in label has intermittently stayed
   // at "Sign in". The in-process fixture API needs no credential for other flows.
   func testSettingsAndKeychainSignIn() {

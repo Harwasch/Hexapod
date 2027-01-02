@@ -805,7 +805,7 @@
             .allowsHitTesting(false))
       }.frame(height: 68)
         .accessibilityElement(children: .ignore).accessibilityLabel("Take off")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("drone.takeoff").accessibilityAddTraits(.isButton)
         .accessibilityAction { activate() }
     }
   }

@@ -919,16 +919,21 @@ private struct ReconstructionStatus: View {
     }
   }
 
+  /// Shown in every TestFlight build without turning anything on, never in the App Store.
+  private var drone: some View {
+    group {
+      Button { flying = true } label: {
+        row("Fly the drone", "paperplane", HexStyle.ink, value: "Simulated")
+      }.accessibilityIdentifier("settings.fly")
+        .fullScreenCover(isPresented: $flying) { RehearsalScreen() }
+    }
+  }
+
   private var location: some View {
     group {
       NavigationLink { GlobeScreen(registry: registry) } label: {
         row("Globe", "globe", HexStyle.ink)
       }.accessibilityIdentifier("settings.globe")
-      divider
-      Button { flying = true } label: {
-        row("Fly the drone", "paperplane", HexStyle.ink, value: "Simulated")
-      }.accessibilityIdentifier("settings.fly")
-        .fullScreenCover(isPresented: $flying) { RehearsalScreen() }
       divider
       toggle("Auto-join places", "mappin", HexStyle.mute, $join)
         .accessibilityIdentifier("settings.join")
@@ -1068,6 +1073,7 @@ private struct ReconstructionStatus: View {
         VStack(spacing: 18) {
           if diagnostics && testingAvailable { debugControls }
           personal
+          if testingAvailable { drone }
           legal
           if testingAvailable && testing {
             preferences
