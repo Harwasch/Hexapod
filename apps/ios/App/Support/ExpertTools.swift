@@ -174,6 +174,7 @@ extension PlaceViewer.Layer {
     case .phone: "Model · Phone"
     case .splat: "Real · Phone"
     case .cloud: model ? "Model" : "Real"
+    case .place: "Textured"
     }
   }
 }

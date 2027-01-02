@@ -44,6 +44,35 @@ enum GalleryCamera {
   }
 }
 
+extension GalleryCamera {
+  /// The same view of a room as `orbit`, as close as every given point allows.
+  static func fit(_ points: [SIMD3<Float>], yaw: Float? = nil) -> SplatOrbit {
+    var camera = orbit(points)
+    if let yaw { camera.yaw = yaw }
+    guard !points.isEmpty else { return camera }
+    let p = camera.pose
+    let right = SIMD3(p[0], p[4], p[8]), up = SIMD3(p[1], p[5], p[9]), back = SIMD3(p[2], p[6], p[10])
+    func dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { (a * b).sum() }
+    // Centre what is seen, not the box: a room looks lower than it is from above.
+    func middle(_ axis: SIMD3<Float>) -> Float {
+      let along = points.map { dot($0, axis) }
+      return ((along.min() ?? 0) + (along.max() ?? 0)) / 2
+    }
+    let depth = dot(camera.center, back)
+    camera.center = right * middle(right)
+    camera.center += up * middle(up)
+    camera.center += back * depth
+    var distance: Float = 0.15
+    for point in points {
+      let offset = point - camera.center
+      let reach = max(abs(dot(offset, right)), abs(dot(offset, up)))
+      distance = max(distance, dot(offset, back) + 1.04 * focal * reach)
+    }
+    camera.distance = distance
+    return camera
+  }
+}
+
 /// No suspension between lookup, drawing and publication. Even two galleries
 /// or a cancelled scroll followed by a new request share one render at a time.
 actor GalleryPreviews {

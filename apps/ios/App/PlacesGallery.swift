@@ -17,6 +17,13 @@ import UIKit
   @Environment(\.scenePhase) private var phase
   @State private var visibleIDs = Set<ScanPlace.ID>()
   @State private var pictures = [GalleryRequest: UIImage]()
+  /// Finished textured models. They win over the phone's own grey scan.
+  @State private var models = [ScanPlace.ID: UIImage]()
+
+  private struct ModelLoad: Equatable {
+    let places: [ScanPlace.ID]
+    let canDraw, offline: Bool
+  }
 
   private struct PreviewLoad: Equatable {
     let rooms: [GalleryRequest]
@@ -77,6 +84,15 @@ import UIKit
         }
       }.frame(maxWidth: .infinity).buttonStyle(.plain)
     }
+    .task(id: modelLoad, priority: .utility) { await loadModels(modelLoad) }
+    .task(id: loaded && !offline && !unavailable && !needsSignIn ? places.map(\.id) : nil) {
+      guard loaded, !offline, !unavailable, !needsSignIn, !LaunchMode.current.isUITest else { return }
+      let scenes = Set(places.compactMap { place -> UUID? in
+        guard case .scene(let id) = place.id else { return nil }
+        return id
+      })
+      await PlaceModelStore.shared.keep(scenes)
+    }
     .task(id: requests, priority: .utility) {
       guard phase == .active, !Task.isCancelled else { return }
       let needed = Set(requests.rooms)
@@ -88,6 +104,52 @@ import UIKit
         guard !Task.isCancelled else { return }
         if let data { pictures[request] = UIImage(data: data) }
       }
+    }
+  }
+
+  private var modelLoad: ModelLoad {
+    #if DEBUG
+      let allowed = !LaunchMode.current.isUITest || PlaceBoards.enabled
+    #else
+      let allowed = true
+    #endif
+    let wanted = phase == .active && allowed
+      ? places.map(\.id).filter { $0 == places.first?.id || visibleIDs.contains($0) } : []
+    return ModelLoad(places: wanted, canDraw: ModelQueue.shared.active == nil, offline: offline)
+  }
+
+  /// A saved picture shows at once. Then look for a newer model, the first place first,
+  /// again every minute while Places is open.
+  private func loadModels(_ load: ModelLoad) async {
+    let store = PlaceModelStore.shared
+    #if DEBUG
+      if PlaceBoards.enabled {
+        for id in load.places where models[id] == nil {
+          guard load.canDraw, let board = PlaceBoards.models(id),
+            let files = try? await store.files(board.feed, board.parts),
+            let picture = await PlaceModelScene.picture(files) else { continue }
+          models[id] = UIImage(data: picture)
+        }
+        return
+      }
+    #endif
+    let feeds = load.places.compactMap { id in
+      PlaceFeed(place: id, configuration: registry.configuration).map { (id, $0) }
+    }
+    for (id, feed) in feeds where models[id] == nil {
+      if let data = await store.picture(feed.scene) { models[id] = UIImage(data: data) }
+    }
+    guard load.canDraw, !load.offline else { return }
+    while !Task.isCancelled && !feeds.isEmpty {
+      for (id, feed) in feeds {
+        guard !Task.isCancelled else { return }
+        switch await store.card(feed, draw: PlaceModelScene.picture) {
+        case .picture(let data): models[id] = UIImage(data: data)
+        case .none: models[id] = nil
+        case .unchanged: break
+        }
+      }
+      do { try await Task.sleep(for: .seconds(60)) } catch { return }
     }
   }
 
@@ -148,7 +210,7 @@ import UIKit
 
   private func tile(_ place: ScanPlace, height: CGFloat, hero: Bool) -> some View {
     PlaceTile(registry: registry, place: place, zoom: zoom, height: height,
-      hero: hero, picture: pictures[GalleryRequest(place)],
+      hero: hero, picture: models[place.id] ?? pictures[GalleryRequest(place)],
       visibility: { visible in
         if visible { visibleIDs.insert(place.id) }
         else { visibleIDs.remove(place.id) }
@@ -178,12 +240,12 @@ import UIKit
     Button(action: open) {
       VStack(spacing: 6) {
         HexStyle.bg.overlay {
-          if let latest {
-            let interrupted = latest.local.interrupted && !latest.saving
-            if let picture {
-              Image(uiImage: picture).resizable().scaledToFit().accessibilityHidden(true)
-                .overlay(alignment: .topTrailing) { if interrupted { interruptedIcon } }
-            } else if interrupted && visible {
+          let interrupted = latest.map { $0.local.interrupted && !$0.saving } ?? false
+          if let picture {
+            Image(uiImage: picture).resizable().scaledToFit().accessibilityHidden(true)
+              .overlay(alignment: .topTrailing) { if interrupted { interruptedIcon } }
+          } else if let latest {
+            if interrupted && visible {
               IncompletePicture(directory: latest.local.directory)
             } else if visible {
               CaptureThumbnail(video: latest.video, cache: !latest.saving)

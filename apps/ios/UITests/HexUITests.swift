@@ -599,14 +599,51 @@ import XCTest
     app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
   }
 
+  /// How many clearly different colours an element shows. The grey rooms show none, the
+  /// finished model of Library one for each surface.
+  private func colours(_ element: XCUIElement) -> Int {
+    guard let image = element.screenshot().image.cgImage else { return 0 }
+    let side = 64
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    pixels.withUnsafeMutableBytes { bytes in
+      CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+        .draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+    }
+    var hues = [Int: Int]()
+    for i in stride(from: 0, to: pixels.count, by: 4) {
+      let (r, g, b) = (Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2]))
+      let high = max(r, g, b), low = min(r, g, b)
+      guard high > 90, high - low > high * 0.5 else { continue }
+      let hue = high == r ? (g - b) / (high - low) : high == g ? 2 + (b - r) / (high - low) : 4 + (r - g) / (high - low)
+      hues[Int((hue + 6).truncatingRemainder(dividingBy: 6)), default: 0] += 1
+    }
+    return hues.values.filter { $0 >= 40 }.count
+  }
+
+  /// Downloading and drawing are over when the colours are there.
+  private func waitForColours(_ element: XCUIElement, _ shot: String,
+    file: StaticString = #filePath, line: UInt = #line) {
+    let limit = Date().addingTimeInterval(30)
+    while colours(element) < 2 && Date() < limit { RunLoop.current.run(until: Date().addingTimeInterval(1)) }
+    screenshot(shot)
+    XCTAssertGreaterThanOrEqual(colours(element), 2, "No textured model in \(shot)", file: file, line: line)
+  }
+
   private func checkPlaceBoards(_ boards: [(String, String)]) {
     for (name, state) in boards {
       let button = galleryButton(name)
       scrollUntilHittable(button, gallery: true)
       waitUntilReady(button)
+      if state == "Cloud" { waitForColours(button, "Textured place picture") }
       button.tap()
       visible("place.record")
       visible("place.activity")
+      if state == "Cloud" {
+        visible("viewer.canvas")
+        waitForColours(app.descendants(matching: .any)["viewer.canvas"].firstMatch, "Textured place")
+      }
       if state == "Incomplete" { visible("capture.interrupted") }
       else if state != "Cloud" { visible("viewer.canvas") }
       if state == "Offline" { visible("place.retry") }

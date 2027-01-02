@@ -27,6 +27,9 @@ extension PlaceSnapshot {
     var captureId, sensorId: UUID?
     let startedAt: Date
     var stoppedAt: Date?
+    /// How it was lined up with the place: "locked", "approximate" (GPS only)...
+    var placement, result: String?
+    var sceneGroup: UUID?
   }
   struct Event: Decodable, Sendable {
     struct Payload: Decodable, Sendable {

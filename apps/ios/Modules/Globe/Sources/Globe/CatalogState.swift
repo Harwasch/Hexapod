@@ -95,6 +95,16 @@ public struct CatalogCaptureState: Decodable, Sendable {
 }
 
 extension CatalogCaptureState {
+  /// Whether a finished run left a splat to open. Photo models are complete without one.
+  /// Nil: the answer doesn't list its runs.
+  public var hasSplat: Bool? {
+    jobs.map { jobs in
+      jobs.contains { job in
+        job.status == "complete" && job.steps.contains { $0.artifacts?.contains { $0.kind == "splat" } == true }
+      }
+    }
+  }
+
   /// The newest Model run owns both the progress display and the published mesh.
   public var modelProgress: ModelProgress? {
     jobs?.filter { $0.recipe == "model-reconstruct" }

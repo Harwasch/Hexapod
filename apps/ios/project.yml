@@ -126,7 +126,7 @@ targets:
     info:
       path: build/Info.plist
       properties:
-        CFBundleDisplayName: Hex
+        CFBundleDisplayName: Teloverse
         UIAppFonts:
           - InstrumentSans-Medium.ttf
           - InstrumentSans-SemiBold.ttf

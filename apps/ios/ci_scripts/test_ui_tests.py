@@ -801,7 +801,7 @@ esac
         for source in (saved, camera):
             self.assertIn('AfterStopPreview(capture: capture, state: preview, viewer: viewer', source)
         self.assertIn('ScanMeshRenderer(device: device, viewer: true)', preview)
-        self.assertIn('NativeMesh.download(feed: feed, version: next)', preview)
+        self.assertIn('NativeMesh.download(feed: feed, version: version)', preview)
         self.assertIn('state.publication', preview)
         self.assertIn('AfterStop.cover(surface: local?.surface', preview)
         self.assertIn('accessibilityIdentifier("build.poster")', preview)

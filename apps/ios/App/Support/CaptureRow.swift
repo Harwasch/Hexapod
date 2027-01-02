@@ -116,7 +116,7 @@ struct CaptureRow: Identifiable, Sendable {
         ModelDiagnostics.recordJob(fetched.modelProgress, previous: remote?.modelProgress, for: local)
       }
       remote = fetched
-      if !isModel, let route, let scanID = route.scanID {
+      if !isModel, fetched.hasSplat != false, let route, let scanID = route.scanID {
         _ = try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: local)
       }
       serverUnavailable = false
