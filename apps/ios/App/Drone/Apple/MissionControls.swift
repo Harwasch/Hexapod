@@ -81,7 +81,7 @@
             relativeTo: .largeTitle)).tracking(-1)
             .accessibilityAddTraits(.isHeader).accessibilityIdentifier("drone.stage")
         }.font(.instrument(.title)).foregroundStyle(layout.lost ? HexStyle.caution : HexStyle.ink)
-        if !layout.lost, let time = flightTime(ahead?.secondsLeft) {
+        if !layout.lost, layout.stage != .home, let time = flightTime(ahead?.secondsLeft) {
           Label(time, systemImage: "clock").font(.counter(.label))
         }
       }.lineLimit(1).minimumScaleFactor(0.62).shadow(color: .black, radius: 4)
