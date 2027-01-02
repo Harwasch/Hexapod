@@ -63,7 +63,7 @@ if modal.is_local():
             .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
         )
 
-    tools = base.pip_install("numpy==2.5.3", *PINS)
+    tools = base.pip_install("numpy==2.5.3", "scipy==1.18.1", *PINS)
     build_image, build_cpu_image = _code(tools), _code(without_gpu(tools))
     score_image = _code(
         modal.Image.debian_slim("3.12")
@@ -113,6 +113,8 @@ VARIANTS = {
     },
     # The surface in four parts side by side (surface_areas.py): today's recipe.
     "areas": {**CURRENT, "areas": 4},
+    # The same, and the finished model cut into detail blocks.
+    "blocks": {**CURRENT, "areas": 4, "detail_blocks": True},
     "areas6": {**CURRENT, "areas": 4, "point_spacing": 6},
     # As it was: every area reads the whole cloud, so a long scan got two.
     "uncut": {**CURRENT, "areas": 4, "uncut": True},

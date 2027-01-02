@@ -454,7 +454,9 @@ def _blocks(ctx: StageContext, out: Path, level: dict[str, Any]) -> dict[str, An
     target = out / "model.blocks"
     try:
         with tempfile.TemporaryDirectory(dir=ctx.work_dir) as folder:
-            tileset = detail_blocks.cut((out / level["file"]).read_bytes(), Path(folder))
+            # The recipe's threads: a container counts its whole host's cores, not its own.
+            settings = detail_blocks.Settings(workers=int(ctx.param("threads", 4)))
+            tileset = detail_blocks.cut((out / level["file"]).read_bytes(), Path(folder), settings)
             count = block_pack.pack(Path(folder), target)
     except Exception as error:
         target.unlink(missing_ok=True)
