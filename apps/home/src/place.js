@@ -175,7 +175,9 @@
     precision highp float; ${cutout ? sprig() : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
-      float n=n3(w*7.)*.7+n3(w*19.)*.3;
+      // Ordinary cutaway views have neither a wipe nor a coverage boundary.
+      float n=0.;
+      if(rag>0. || dir!=0. || useCov>0.) n=n3(w*7.)*.7+n3(w*19.)*.3;
       if(rag>0.){ float d=min(min(2.65-w.z,5.-w.x),w.y); float e=(n*.34+.02*step(.5,fract(w.z*9.)))*rag; if(d<e-.03 && (w.y>4.5||w.x<.04||w.z<.02)) discard; }
       if(dir!=0.){ float s=(w.x+w.y*.35+(n-.5)*.5-cut)*dir; if(s>0.) discard; }
       vec3 c=texture2D(tex,uv).rgb,old=c; float a=1.; if(eve>0.) c=mix(c,texture2D(tex2,uv).rgb,eve);
@@ -476,7 +478,9 @@
       const gl = this.gl,
         water = window.Place.W?.water,
         P = s.mask
-          ? (this.trees ??= this.prog(VS, FS(this.derivatives, true, true)))
+          ? water
+            ? (this.trees ??= this.prog(VS, FS(this.derivatives, true, true)))
+            : (this.dryTrees ??= this.prog(VS, FS(this.derivatives, false, true)))
           : water
             ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true)))
             : this.main;
@@ -504,7 +508,7 @@
       gl.uniform1f(P.u.useCov, o.cov ? (o.covMix == null ? 1 : o.covMix) : 0);
       gl.uniform1f(P.u.cut, o.cut || 0);
       gl.uniform1f(P.u.dir, o.dir || 0);
-      gl.uniform1f(P.u.rag, water ? 0 : o.rag == null ? 1 : o.rag);
+      gl.uniform1f(P.u.rag, water || window.Place.W?.section ? 0 : o.rag == null ? 1 : o.rag);
       gl.uniform1f(P.u.ghost, 1);
       gl.uniform1f(P.u.soft, o.soft || 0);
       gl.uniform1f(P.u.pov, o.pov || 0);

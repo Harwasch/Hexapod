@@ -4,15 +4,10 @@ import itertools
 from math import sin, tau
 
 import numpy as np
-
-from geometry import UP, WATER, X, Y, color, xy
+from shared.geometry import UP, WATER, X, Y, color, xy
+from shared.ground import sample, slab, smooth
 
 NX, NY = 104, 96
-
-
-def smooth(t):
-    a = np.clip(t, 0.0, 1.0)
-    return a * a * (3 - 2 * a)
 
 
 def stream(x):
@@ -59,17 +54,7 @@ bed = elevation(gx, gy)
 
 
 def ground(x, y):
-    """Sample the actual two triangles, including on the steepest banks."""
-    i, j = np.clip(x * NX / X, 0, NX - 0.00001), np.clip(y * NY / Y, 0, NY - 0.00001)
-    a, b = np.floor(i).astype(int), np.floor(j).astype(int)
-    u, v = i - a, j - b
-    z00, z10, z01, z11 = bed[b, a], bed[b, a + 1], bed[b + 1, a], bed[b + 1, a + 1]
-    return (
-        z00
-        + (z10 - z00) * u
-        + (z01 - z00) * v
-        + np.maximum(u + v - 1, 0) * (z00 + z11 - z01 - z10)
-    )
+    return sample(bed, x, y)
 
 
 def foot(x, y):
@@ -77,19 +62,7 @@ def foot(x, y):
 
 
 def terrain(m):
-    m.part("rug")
-    m.chart(np.stack([gx, gy, bed], axis=-1), "bb9569", "land")
-    # The four raw edges of the soil section.
-    m.part("section")
-    for p in (
-        np.c_[gx[0], gy[0], bed[0]],
-        np.c_[gx[:, -1], gy[:, -1], bed[:, -1]],
-        np.c_[gx[-1], gy[-1], bed[-1]][::-1],
-        np.c_[gx[:, 0], gy[:, 0], bed[:, 0]][::-1],
-    ):
-        bottom = p.copy()
-        bottom[:, 2] = -1.24
-        m.chart([bottom, p], "62442e", "cut")
+    for p in slab(m, gx, gy, bed):
         # At both open ends of the reach, clip each interval to the waterline.
         for a, b in itertools.pairwise(p):
             if min(a[2], b[2]) >= WATER:

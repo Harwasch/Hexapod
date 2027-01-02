@@ -39,7 +39,7 @@ Each work entry has `at`, `before` and `after`. For example, `sim.restore(parts,
 ## Comparing the other places
 
 ```sh
-heavy node scripts/places/creek/pixels.mjs "$CREEK_CACHE/comparison"
+heavy node scripts/places/shared/pixels.mjs "$CREEK_CACHE/comparison"
 ```
 
-This builds the original and working pages in scratch and uses intercepted local requests in one Playwright Chromium instance. It drives the normal draw functions at a fixed clock in reduced motion at 1440 × 900, DPR 1. It compares dimensions, painted pixel counts and SHA-256 of all RGBA bytes of the page canvases. The navigation row changes by design. The script writes both sets of measurements and `pixels.tsv`. It fails on a blank canvas or any changed capture. The reference commit `8cb30ff6b` and the start of the creek work at `c1b8e6b4f` differ only in the brief.
+This builds the original and working pages in scratch and uses intercepted local requests in one Playwright Chromium instance. It drives the normal draw functions at a fixed clock in reduced motion at 1440 × 900, DPR 1. It compares dimensions, painted pixel counts and SHA-256 of all RGBA bytes of the page canvases. The navigation row changes by design. The script writes both sets of measurements and `pixels.tsv`. It fails on a blank canvas or any changed capture. The default reference is `82945b0fd`, the start of the roadside work. It includes the creek.

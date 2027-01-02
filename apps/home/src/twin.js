@@ -170,7 +170,11 @@ import { studioDraw, studioShadow } from "./studio.js";
       wear(LOOK);
       list.forEach(([name, m, red, look]) => {
         wear(look || LOOK);
-        const q = this.meta.parts[name];
+        const far = this.meta.parts["far_" + name];
+        const q =
+          far && Math.hypot(cam.eye[0] - m[12], cam.eye[1] - m[13], cam.eye[2] - m[14]) > 4.3
+            ? far
+            : this.meta.parts[name];
         gl.uniform1f(P.u.red, red || 0);
         gl.uniformMatrix4fv(P.u.m, false, m);
         gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
@@ -207,7 +211,8 @@ import { studioDraw, studioShadow } from "./studio.js";
         gl.stencilFunc(gl.NOTEQUAL, 1 << i, 1 << i); // each layer darkens a spot once
         gl.uniform4f(P.u.s, x * (1 + j * 0.1), y + j * 0.05, z + i * 0.0003, k / n);
         meshes.forEach(([name, m]) => {
-          const q = model.meta.parts[name];
+          // An articulated proxy can reuse the same joint transform for all three penumbra samples.
+          const q = model.meta.parts["shadow_" + name] || model.meta.parts[name];
           gl.uniformMatrix4fv(P.u.m, false, m);
           gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
         });
@@ -287,7 +292,7 @@ import { studioDraw, studioShadow } from "./studio.js";
         // Project the bird and insects onto the surface they stand on or fly over.
         g.shade(cam, B.slice(0, C.shore), q, sun, room, 0);
         g.shade(cam, B.slice(C.shore), q, sun, room, C.waterline);
-      } else if (g) g.shade(cam, B, q, sun, room);
+      } else if (g) g.shade(cam, B, q, sun, room, C.floor);
       this.draw(cam, A, { eve: e, k });
       // Outdoors at dusk the sky still fills the shaded side of a figure.
       if (g) g.draw(cam, B, { eve: e * (C.dusk ?? 1), k });
@@ -406,7 +411,11 @@ import { studioDraw, studioShadow } from "./studio.js";
           [a, -1],
           [b, -1],
         ];
-        q.forEach(([p, s]) => e.push(p[0] + n[0] * s, p[1] + n[1] * s, z, 1));
+        q.forEach(([p, s]) => {
+          const x = p[0] + n[0] * s,
+            y = p[1] + n[1] * s;
+          e.push(x, y, z + (W.sim.heightAt?.(x, y) || 0), 1);
+        });
       }
       if (e.length) this.E.lines(cam, e, [...col, k], this.E.gl.TRIANGLES, 1, true);
     }
@@ -1995,6 +2004,9 @@ import { studioDraw, studioShadow } from "./studio.js";
         own = this.job === "clean" && W.sim.sweeper && K.gear,
         L = own ? [] : fitAll(r.L, m.p, kk).slice(),
         B = [r.blob.map((x, i) => (i === 2 || i === 3 ? x * kk : x))];
+      // A surveyed verge can rise above the datum of the equipment bench.
+      const floor = W.sim.heightAt?.(m.p[0], m.p[1]);
+      if (floor) for (const q of L) q[1] = chain(T(0, 0, floor), q[1]);
       if (this.job === "tidy") {
         if (this.hold) this.hold.p = this.near(r.tip);
         this.toys.forEach((q) => {
@@ -2026,8 +2038,8 @@ import { studioDraw, studioShadow } from "./studio.js";
         );
       if (W.sim.idle) L.push(...W.sim.idle(this.t));
       const [A, O] = K.split(L);
-      K.blobs(cam, B);
-      K.shade(cam, A, 0.28 * k, W.sun, W.room);
+      K.blobs(cam, B, floor);
+      K.shade(cam, A, 0.28 * k, W.sun, W.room, floor);
       K.draw(cam, A, { k });
       if (O.length) {
         K.gear.shade(cam, O, 0.28 * k, W.sun, W.room);

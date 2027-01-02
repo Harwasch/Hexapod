@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from geometry import K
+from .geometry import K
 
 
 def export(m, path, uv=None, normals=None):

@@ -6,7 +6,7 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, symlinkSync, existsSync
 import { join, resolve } from "node:path";
 
 const root = resolve(process.argv[2]);
-const before = "8cb30ff6b";
+const before = process.argv[3] || "82945b0fd";
 const cases = [
   "factory",
   "warehouse",
@@ -19,6 +19,7 @@ const cases = [
   "store",
   "garden",
   "living",
+  "creek",
 ];
 const stages = ["scan", "live", "evening", "sim", "mar", "jul", "dec"];
 

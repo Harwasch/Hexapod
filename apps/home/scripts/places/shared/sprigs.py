@@ -11,7 +11,7 @@ from random import Random
 import numpy as np
 from PIL import Image, ImageDraw
 
-from geometry import UP, unit, xy
+from .geometry import UP, unit, xy
 
 
 def silhouettes():

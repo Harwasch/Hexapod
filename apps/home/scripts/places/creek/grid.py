@@ -1,18 +1,18 @@
-"""Sample exact bed triangles at 10 cm, retaining the whole closed opposite bank."""
-
-import json
 import sys
-from base64 import b64encode
 from pathlib import Path
 
-import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import json
+
+import numpy as np
 from fieldwork import SITES
+from shared.grid import cells, encode
 from valley import WATER, ground
 
 
 def survey():
-    y, x = np.mgrid[0:120, 0:130] * 0.1 + 0.05
+    y, x = cells()
     z = ground(x, y)
     dz, dx = np.gradient(z, 0.1)
     steep = np.hypot(dz, dx) > 0.32
@@ -27,11 +27,7 @@ def survey():
     )
     for a, b in ((4.12, 3.16), (10.5, 4.74)):
         closed[np.hypot(x - a, y - b) < 0.18] = 4
-    return {
-        "sites": [list(q) for q in SITES],
-        "height": b64encode(np.rint(z * 1000).astype("<i2").tobytes()).decode(),
-        "closed": b64encode(closed.astype("u1").tobytes()).decode(),
-    }
+    return encode(z, closed, SITES)
 
 
 if __name__ == "__main__":

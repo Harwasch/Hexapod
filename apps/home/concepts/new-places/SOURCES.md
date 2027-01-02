@@ -4,7 +4,7 @@ The reach, banks, gravel, silhouettes, twig and leaf patterns, equipment, cast, 
 
 ## Materials in the files
 
-All seven photographs used as material inputs are [Poly Haven CC0 assets](https://polyhaven.com/license). The builder uses the 2K diffuse JPEG for each, checks the file against [scans.sha256](../../scripts/places/creek/scans.sha256) and bakes it into the creek atlases. Downloads stay outside the repo.
+All seven photographs used as material inputs are [Poly Haven CC0 assets](https://polyhaven.com/license). The builder uses the 2K diffuse JPEG for each, checks the file against [scans.sha256](../../scripts/places/shared/scans.sha256) and bakes it into the creek atlases. Downloads stay outside the repo.
 
 | Asset                                                        | Use                                     |
 | ------------------------------------------------------------ | --------------------------------------- |
@@ -25,3 +25,12 @@ These informed dimensions, growing habits, colour and construction. None of the 
 - The bank study compared a metre of shingle, sedge and willow in the page with photos from [Mill Creek](https://www.pciecological.com/all-projects/mill-creek-dam-fish-passage), [Upper Green Valley Creek](https://fishhabitat.org/waters-to-watch/detail/upper-green-valley-creek-california) and [Bull Creek](https://www.hanfordarc.com/all-projects/bull-creek-hamilton-floodplain-restoration-project).
 - Arroyo willow form and leaves were checked against [Theodore Payne](https://theodorepayne.org/nativeplantdatabase/index.php?title=Salix_lasiolepis), [Calflora](https://www.calflora.org/app/taxon?crn=7277) and [Cal Poly SelecTree](https://selectree.calpoly.edu/tree-detail/salix-lasiolepis). The model uses a second set of broader, triangular silhouettes for cottonwood.
 - [Cornell Lab’s great blue heron guide](https://www.allaboutbirds.org/guide/Great_Blue_Heron/id) informed the posture, neck, bill and plumage.
+
+## Roadside
+
+This fictional highway shoulder uses the creek’s soil, vegetation, sand, forest floor, bark and stone scans plus [Asphalt 02](https://polyhaven.com/a/asphalt_02) from Poly Haven under [CC0](https://polyhaven.com/license). The [roadside checksum](../../scripts/places/roadside/scans.sha256) identifies the additional 2K diffuse image. The truck, tools, litter, plant masks and geometry, clothing, poses and scene are original. Only baked textures and packed geometry ship on the page.
+
+- The [Caltrans construction manual](https://dot.ca.gov/programs/construction/construction-manual/section-4-83-railings-and-barriers) and [MGS details in the standard plans](https://dot.ca.gov/-/media/dot-media/programs/design/documents/2025-standard-plans-locked.pdf#page=107) informed the 0.79 m W-beam height, timber posts and 1.905 m spacing.
+- The [FHWA rumble strip survey](https://www.fhwa.dot.gov/publications/research/safety/17026/004.cfm) informed the milled shoulder pattern. The truck-mounted board shows the four outside lamps for shoulder work, following the [MUTCD illustration and discussion of caution mode](https://mutcd.fhwa.dot.gov/htm/2009r1r2r3/part6/part6f.htm).
+- The [Caltrans drainage plans](https://dot.ca.gov/programs/design/april-2025-ccs-standard-plans-and-standard-specifications/individual-april-2025-standard-plans-in-dgn-format) and [Highway Design Manual](https://dot.ca.gov/-/media/dot-media/programs/design/documents/mct-hdm-032020-signed-iir.pdf#page=311) informed the grate, collar and splayed walls. This cutaway illustrates the work, with no claim of construction or traffic-control suitability.
+- [Oregon State University’s coast live oak description](https://landscapeplants.oregonstate.edu/plants/quercus-agrifolia) and [UC Santa Barbara’s oak woodland](https://www.ncos.ccber.ucsb.edu/native-plant-habitats/coast-live-oak-woodland) informed the dark, low forks, spreading habit, convex blades and duff below the crown.

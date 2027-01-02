@@ -59,6 +59,7 @@ const LIST = [
     ["store", "Store"],
     ["garden", "Garden"],
     ["creek", "Creek"],
+    ["roadside", "Roadside"],
     ["living", "Living room"],
   ],
   NAMES = Object.fromEntries(LIST);
