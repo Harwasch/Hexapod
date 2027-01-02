@@ -95,3 +95,35 @@ and clean scratch output run the local script in this folder with arguments
 as separate queue jobs. The final batch scores B. The diagnostics use
 print taps in a disposable git archive. No tap is compiled into the app.
 The frozen input helpers are read via git show from 74e7bade8. No downloads.
+
+## Reading the evaluation files
+
+The `depth` column label means the RGB-D scan proxy. The `rgb` label means
+phone images with the metric motion proxy and triangulation. Rule `full`
+uses all pixels. Rule `split` uses the reserved-pixel proposal without
+any proof. The `motion` controls start from full proposals, while `image`
+and combined rules start from split proposals. Natural and forced tests
+use the same 546 seeds. The period groups include all scene types sharing
+that texture period.
+
+- `overM` counts positions outside the stated limit. `over` counts the union
+  of position and turn violations. Wrong rows also include fixed 20 cm and
+  5° failures and the tile and forced criteria. `nearStep` is a conservative
+  magnitude flag. It includes large shifts to another room.
+- `retained` counts correct outputs at the same exposure as a correct full
+  control. It applies only to recordings. `trials`, `issuing` and `failed`
+  count sequences or flights represented, issuing a scorable answer or
+  issuing at least one wrong answer.
+- `gap` is the longest continuous interval without a right answer.
+  `silentGap` counts silence only. Time ends one nominal period after the
+  last exposure. Coverage gaps break covered intervals. `maxCold` includes
+  the leading simulated blackout. `first50` takes the median delay among
+  sequences that issued an answer. `span` is time between earliest and
+  current witnesses in the shortest passing set. Times are seconds.
+- `err` and `limit` are metres. `deg` and `turn` are degrees. The suffixes
+  50 and Max indicate median and maximum over issued scorable answers,
+  including incorrect ones. Empty fields mean no sample or no finite
+  angular limit. In the wrong-frame files the raw angles are radians.
+- Run `audit.py` with the scratch output folder as argument to reconcile
+  aggregate wrong counts, affected trials, position overruns and sample
+  sizes with the frame logs, then write the compact result tables.
