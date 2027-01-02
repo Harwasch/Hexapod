@@ -30,7 +30,7 @@ def reference(fps):
     return np.array(sorted(rows))
 
 
-def metric(images, k, p, q):
+def metric(images, k, p, q, partners=None):
     # Derive sparse optical z only from prefix motion and prefix optical flow.
     # Reject points behind either lens and inconsistent reprojections.
     a = images[-1]
@@ -74,6 +74,8 @@ def metric(images, k, p, q):
             ):
                 if 3 <= col < 637 and 3 <= row < 477:
                     grid[row - 2 : row + 3, col - 2 : col + 3] = depth
+                    if partners is not None and grid is last:
+                        partners[row - 2 : row + 3, col - 2 : col + 3] = j
         keys.append((j, p[j], q[j], d))
     keys.append((-1, p[-1], q[-1], last))
     return keys

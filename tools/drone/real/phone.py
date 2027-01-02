@@ -45,7 +45,7 @@ def drift(t, p, q):
     return p[-1] + (p - p[-1]) * 1.02 + offset, angle * q
 
 
-def metric_keys(images, k, t, p, q, measured=False):
+def metric_keys(images, k, t, p, q, measured=False, provenance=None):
     import aerial
 
     if not measured:
@@ -53,14 +53,21 @@ def metric_keys(images, k, t, p, q, measured=False):
     # Overlapping nearby pairs across the scan. Triangulate each track using
     # the observed poses, then merge the sparse returns per reference picture.
     depths = [np.zeros_like(a, dtype=np.float32) for a in images]
+    if provenance is not None:
+        provenance.extend(np.full(a.shape, -1, np.int16) for a in images)
     for j in range(1, len(images)):
         first = max(0, j - 7)
         ids = np.arange(first, j + 1)
         ids = ids[t[j] - t[ids] < 2.1]
-        keys = aerial.metric([images[i] for i in ids], k, p[ids], q[ids])
+        partners = (
+            np.full(images[j].shape, -1, np.int16) if provenance is not None else None
+        )
+        keys = aerial.metric([images[i] for i in ids], k, p[ids], q[ids], partners)
         for i, _, _, d in keys:
             mask = d > 0
             depths[ids[i]][mask] = d[mask]
+            if provenance is not None:
+                provenance[ids[i]][mask] = j if i != -1 else ids[partners[mask]]
     return [(j, p[j], q[j], d) for j, d in enumerate(depths)]
 
 

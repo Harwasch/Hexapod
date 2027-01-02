@@ -57,11 +57,14 @@ def instrument(src):
         "var free = Set<Key>()",
         """var free = Set<Key>()
     let traceKeys = spin && ProcessInfo.processInfo.environment["REPLAY_CARVE"] != nil
+    let reportVotes = spin && ProcessInfo.processInfo.environment["REPLAY_CELLS"] != nil
+    var rays = [Key:[Int]]()
     var witnesses = [Key:(Int,Int,Double,Double)]()""",
     )
     s = s.replace(
         "            free.insert(key)",
-        """            if traceKeys && witnesses[key] == nil { witnesses[key] = (x,y,z,clear) }
+        """            if reportVotes && rays[key]?.last != y*w+x { rays[key,default:[]].append(y*w+x) }
+            if traceKeys && witnesses[key] == nil { witnesses[key] = (x,y,z,clear) }
             free.insert(key)""",
     )
     marker = "for key in free where !blocked.contains(key) && !withheld.contains(key) {"
@@ -73,6 +76,32 @@ def instrument(src):
         print("w", key.x, key.y, key.z, view.time, v.0, v.1, v.2, v.3)
       }""",
         1,
+    )
+    # Emit actual accepted votes after the blocked/withheld veto. Whether
+    # this specific vote opens the tile depends on its previous solid state.
+    end = "    }\n    for key in candidates where !blocked.contains(key) && !withheld.contains(key) {"
+    blocked = "      volume.mark(key, solid: true)"
+    if s.count(end) != 1 or s.count(blocked) != 1:
+        raise ValueError("review carve state transitions")
+    s = (
+        s.replace(
+            marker,
+            marker + "\n      let wasFree = reportVotes && volume.state(key) == .free",
+        )
+        .replace(
+            end,
+            """
+      if reportVotes, let hits = rays[key] {
+        let opens = !wasFree && volume.state(key) == .free
+        print("c", key.x, key.y, key.z, view.time, opens ? 1 : 0,
+              hits.map { String($0) }.joined(separator:" "))
+      }\n"""
+            + end,
+        )
+        .replace(
+            blocked,
+            blocked + '\n      if reportVotes { print("b", key.x, key.y, key.z) }',
+        )
     )
     if 'print("w"' not in s:
         raise ValueError("no carve probe")

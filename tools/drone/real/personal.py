@@ -185,22 +185,34 @@ class Run(tum.Recording):
         images = [scan_view(source.frames[i]) for i in scan]
         fx, fy, cx, cy = self.scan_k
         k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
-        sparse = phone.metric_keys(images, k, t[scan], p[scan], q[scan], measured=True)
+        self.partners = []
+        sparse = phone.metric_keys(
+            images,
+            k,
+            t[scan],
+            p[scan],
+            q[scan],
+            measured=True,
+            provenance=self.partners,
+        )
         self.keys = {
             True: [
                 key(t[scan[j]], pos, rot, images[j], d) for j, pos, rot, d in sparse
             ],
             False: [],
         }
+        self.sensor = []
         for j, i in enumerate(scan):
-            z = scan_view(
-                capture.screened(source.range_image(i)), cv2.INTER_NEAREST_EXACT
-            )
+            self.sensor.append(source.range_image(i))
+            z = scan_view(capture.screened(self.sensor[-1]), cv2.INTER_NEAREST_EXACT)
             self.keys[False].append(key(t[i], p[i], q[i], images[j], z))
         self.feed, self.bps = tum.codec(np.stack([source.frames[i] for i in ids]))
         self.helpers, self.speed = packet(
             t, p, q, ok, self.times + tum.LAG, p[scan[-1], 1]
         )
+        self.phone_pose = tuple(a[ids] for a in source.ar)
+        self.phone_arrival = capture.trajectory(t, *source.ar, self.times + tum.LAG)
+        self.refined = source.ar is not source.ref
         self.pose = tuple(a[ids] for a in source.ref)
         self.arrival = capture.trajectory(t, *source.ref, self.times + tum.LAG)
         self.labels = np.zeros((len(ids), 2304), "u1")
@@ -222,7 +234,7 @@ class Run(tum.Recording):
                 z, self.flight, self.pose[1][j], self.pose[0][j, 1] - floor
             )
             grid[j] = np.rint(flatten(depth) * 5000)
-            self.labels[j] = flatten(category) if self.pose[2][j] else 0
+            self.labels[j] = flatten(category)
         self.truth = np.broadcast_to(grid, (2, *grid.shape))
         self.witnesses = np.flatnonzero(grid.any(axis=1) & self.pose[2])
 
@@ -337,7 +349,7 @@ def measure(rec, flags, out, trace, ref, thin, overlap, offline):
     raw, depth, free, _ = out
     i, j = depth[:, :2].astype(int).T
     selected = rec.truth[1, i, j] > 0
-    labels = rec.labels[i[selected], j[selected]]
+    labels = np.where(rec.pose[2][i[selected]], rec.labels[i[selected], j[selected]], 0)
     locked = np.isfinite(raw[:, 0])
     covered = overlap[:, 0] >= 0.20
     losses = list(diagnosis.frames(rec, overlap, out, trace))

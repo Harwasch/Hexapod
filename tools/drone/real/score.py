@@ -83,7 +83,9 @@ def run(exe, rec, feed, mono, speed, audit=None):
         }
     if audit is not None:
         env["REPLAY_TRACE"] = "1"
-        if rec.seq == "1_desk" and not mono:
+        if "targets" in audit:
+            env["REPLAY_CELLS"] = "1"
+        elif rec.seq == "1_desk" and not mono:
             env["REPLAY_CARVE"] = "1"
 
     with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as trace:
@@ -103,6 +105,23 @@ def run(exe, rec, feed, mono, speed, audit=None):
         return parse(log, trace, len(rec.indices(feed)), audit)
 
 
+def cell_vote(row, audit):
+    # Filter on the scorer side only. No suspected coordinates sent to Swift.
+    tag, x, y, z, *tail = row.split(maxsplit=4)
+    cell = (int(x), int(y), int(z))
+    code = (cell[0] * 2**20 + cell[1]) * 2**20 + cell[2]
+    if tag == b"b":
+        audit["blocked"].add(cell)
+        audit["votes"].pop(code, None)
+        return
+    stamp, opens, pixels = tail[0].split(maxsplit=2)
+    if int(opens):
+        audit["blocked"].discard(cell)
+    if code in audit["targets"]:
+        ids = np.fromstring(pixels, dtype=np.int32, sep=" ")
+        audit["votes"].setdefault(code, []).append((float(stamp), int(opens), ids))
+
+
 def parse(log, trace, n, audit=None):
     meta = {}
     for row in trace:
@@ -117,7 +136,13 @@ def parse(log, trace, n, audit=None):
     pose = np.full((n, 8), np.nan)
     depth, free = [], []
     refused = ended = False
+    track_cells = audit is not None and "targets" in audit
+    if track_cells:
+        audit.update(blocked=set(), votes={})
     for row in log:
+        if track_cells and row[:2] in (b"c ", b"b "):
+            cell_vote(row, audit)
+            continue
         kind, *fields = row.split()
         if kind == b"w" and audit is not None:
             audit.setdefault("w", []).append(list(map(float, fields)))

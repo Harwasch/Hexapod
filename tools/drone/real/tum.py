@@ -225,7 +225,7 @@ def grid_xy(feed):
 
 
 class Recording:
-    def __init__(self, seq, whole=False, controls=False):
+    def __init__(self, seq, whole=False, controls=False, evidence=False):
         import phone
 
         self.seq = seq
@@ -271,9 +271,10 @@ class Recording:
             raise ValueError("no scan poses")
         images = [image(i) for i in scan]
         self.keys = {}
+        self.partners = [] if evidence else None
         for mono in [False] if controls else [False, True]:
             keys = (
-                phone.metric_keys(images, k, t[scan], p, q)
+                phone.metric_keys(images, k, t[scan], p, q, provenance=self.partners)
                 if mono
                 else [
                     (j, p[j], q[j], depth(i).astype(np.float32) / 5000)
