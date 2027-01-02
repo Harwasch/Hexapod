@@ -66,12 +66,21 @@ EDITS = {
     velocity += step
     if climbing, Trial.value("climb_draught") > 0 { velocity.x = Trial.value("climb_draught") }'''),
         ('  private var contact = false', '''  public private(set) var residual = Trial.Air()
+  private var doorWind: (time: Double, speed: Double, rise: Double)?
+  public func beginDoorWind(speed: Double, rise: Double) {
+    if doorWind == nil { doorWind = (now, speed, rise) }
+  }
   private var contact = false'''),
         ('    flight = .takingOff', '''    residual = Trial.Air()
     flight = .takingOff'''),
         ('    var step = (target - velocity)', '''    let landing = flight == .landing
     residual.apply(seed: world.seed, climbing: climbing, landing: landing, dt: dt, now: now,
       target: &target, yaw: &yaw, noise: &rng)
+    if let wind = doorWind {
+      let elapsed = max(0, now - wind.time)
+      let fraction = wind.rise == 0 ? 1 : min(1, elapsed / wind.rise)
+      target.x += wind.speed * fraction
+    }
     var step = (target - velocity)'''),
         ('    let old = position\n    position += velocity * dt', '''    if landing && Trial.value("landing_residual") == 0 {
       velocity.x = 0

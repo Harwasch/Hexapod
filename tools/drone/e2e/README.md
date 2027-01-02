@@ -1669,3 +1669,20 @@ for paired 30 s homes 1 and 4 at all factors, a repeat at factor 2 and a
 single planted 100, 500, 2000 or 10000 ms request per flight. It checks for
 old movements, stale landings, missing resumptions and changed replay ticks.
 The historical camera setting is pinned for comparison with the archived flights.
+
+### A door opens during flight
+
+`python3 tools/drone/e2e/door_wind.py OUT` runs just four smoke cases with
+guard 533e4627a. The separate set has 144 entries, homes and seeds 1 and 4,
+air moving toward +X at 6, 9 or 12 cm/s. Linear rises over 0, 0.5 and 2 s
+are guesses. For a later full run use `--guard REV --offset N` for
+N = 0, 8, …, 136, one slice per compile job. Never pool with the steady set.
+
+The script replaces only the requested manoeuvre. The live guard can refuse.
+Climb onset requires upward motion 0.5 s after take-off, hover requires
+speed under 5 cm/s at 1.5 s and landing starts on the first landing tick.
+The 2 s requests start 2 s after climb. At their midpoint check actual
+motion for the 10, 20 and 30 cm/s steps (within 20% on the requested axis),
+turn (over 0.1 rad/s) or descent (over 10 cm/s). Missed triggers are
+unexercised. The pilot requests stop 5 s after climb. The onset time,
+velocity and turn rate are in the outcome.

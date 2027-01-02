@@ -205,6 +205,7 @@ def fly(
     inputs=None,
     timeout_seconds=None,
     planner=None,
+    door_wind=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -222,6 +223,10 @@ def fly(
     if inputs and treatment(out, "refs", {}).get("S") != wall_mode.SIMULATOR:
         raise ValueError("Truth overrides require the pinned wall simulator")
     folder = out / f"{site}-{seed}"
+    if folder.exists() and treatment(folder, "door-wind", None) != door_wind:
+        raise ValueError("Use a separate door wind folder")
+    if door_wind and any((survey, ceiling, planner, story, draught, tour_route, owner, inputs)):
+        raise ValueError("Door wind has its own family")
     if folder.exists() and treatment(folder, "planner-input", None) != planner:
         raise ValueError("Use a fresh directory for a different timing treatment")
     if planner and (survey or story or ceiling in ("all", "tour") or tour_route):
@@ -349,6 +354,7 @@ def fly(
         OPENBLAS_NUM_THREADS="1",
     )
     for field in (
+        "DOOR_WIND",
         "PLANNER_FACTOR", "PLANNER_REPLAY", "PLANNER_PLANT",
         "CEILING",
         "TOUR_PREFIX",
@@ -364,6 +370,9 @@ def fly(
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if door_wind:
+        env["SORTIE_DOOR_WIND"] = json.dumps(door_wind, allow_nan=False)
+        (folder / "door-wind.json").write_text(env["SORTIE_DOOR_WIND"])
     if planner:
         (folder / "planner-input.json").write_text(json.dumps(planner))
         env["SORTIE_PLANNER_FACTOR"] = str(planner["factor"])

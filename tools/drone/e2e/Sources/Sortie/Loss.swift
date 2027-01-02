@@ -228,6 +228,8 @@ private final class Pending {
 private struct Outcome: Encodable {
   let positionWarning = PositionNotice.warning
   let assumptions = Trial.record
+  var doorWind: DoorWind.Spec?
+  var triggered: DoorWind.Trigger?
   var air: Trial.Air?
   var ceiling: String?
   var reachable: ReachScore.Report?
@@ -297,6 +299,7 @@ final class LossFlight {
   private let mode: DeliveryMode
   private var order = PhoneOrder()
   private let planner: PlannerClock
+  private let doorWind: DoorWind?
   #if SORTIE_ROUTE || SORTIE_GROUND
     private let postWish = true
   #else
@@ -375,6 +378,9 @@ final class LossFlight {
     journey = try Journey(directory)
     self.mode = mode
     planner = try PlannerClock()
+    doorWind = try DoorWind.selected(seed: site.world.seed)
+    guard doorWind == nil || (arm == nil && !planner.charging && mode == .phone)
+    else { throw DroneFailure.refused("Separate door wind flight required") }
     guard !planner.charging || (mode == .phone && arm?.standIn != true && journey == nil)
     else { throw DroneFailure.refused("Planner timing requires a guarded phone flight") }
     main = tracker
@@ -659,13 +665,13 @@ final class LossFlight {
         if available <= lead { reserveReturn = true }
       }
     }
-    let wish = order.wish
+    let wish = doorWind?.request(i, state, launch: launch) ?? order.wish
     let map = rays == nil ? (order.space ?? explorer.freeSpace()) : explorer.freeSpace()
     if let mapped {
       direction?.history?.accepted(mapped, map: map)
     }
     let command: FlightGuardCore.OperatorCommand =
-      scanReady && launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
+      scanReady && launch == nil && i >= 20 && latest.usableLock ? .takeOff : doorWind?.stop == true ? .stop : .none
     var input = GuardInputs(
       prior: guardCore, map: map, now: state.now, appAt: order.appAt, pose: latest,
       telemetry: telemetry, command: command, budget: order.budget,
@@ -824,6 +830,11 @@ final class LossFlight {
 
   private func drive(on explorer: isolated DroneExplorer) async throws {
     let time = clock
+    #if SORTIE_DOOR_WIND
+      if let doorWind, doorWind.start {
+        await drone.beginDoorWind(speed: doorWind.spec.speed / 100, rise: doorWind.spec.rise)
+      }
+    #endif
     switch action {
     case .takeOff:
       try await drone.takeOff()
@@ -1022,6 +1033,8 @@ final class LossFlight {
       landingError: (state.truth.body.position - site.world.launch.position).norm,
       surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
       delivery: mode.rawValue)
+    outcome.doorWind = doorWind?.spec
+    outcome.triggered = doorWind?.triggered
     outcome.air = snapshot.air
     if let scoringMission {
       let folder = URL(fileURLWithPath: directory, isDirectory: true)

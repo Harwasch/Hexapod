@@ -49,6 +49,7 @@ HARNESS = (
     "Metre",
     "Direction",
     "Handoff",
+    "DoorWind",
     "Paths",
     "World",
     "Surface",
@@ -396,6 +397,8 @@ def build(
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if "func beginDoorWind(" in (root / "DroneSimulated/SimulatedDrone.swift").read_text():
+        flags.extend(["-Xswiftc", "-DSORTIE_DOOR_WIND"])
     if observe is not None:
         observe(root)
     if "var possibleObstacles:" in (root / "DroneKit/Seams.swift").read_text():
