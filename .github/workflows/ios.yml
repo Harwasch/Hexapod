@@ -149,6 +149,7 @@ jobs:
             -derivedDataPath build/DerivedData -showBuildTimingSummary \
             HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
             HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" SWIFT_OPTIMIZATION_LEVEL=-O \
+            SWIFT_COMPILATION_MODE=wholemodule \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
       - name: Check the resolved LiveKit pin
         working-directory: apps/ios
@@ -301,21 +302,8 @@ jobs:
         env:
           FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
         run: |
-          # What the app and the Mac are busy with while the tests wait for its pictures.
-          (
-            for _ in $(seq 24); do
-              sleep 20
-              echo "=== $(date -u +%T)"
-              top -l 1 -n 8 -o cpu -stats pid,command,cpu,time | tail -9
-              pgrep -x Hex >/dev/null && sample Hex 1 2>/dev/null | head -400
-            done
-          ) </dev/null >build/ui-threads.log 2>&1 &
           python3 ci_scripts/ui_tests.py --booted "$(cat build/ui-destination)" \
             --products build/DerivedData/Build/Products
-      - name: Show what the app was busy with
-        if: ${{ failure() }}
-        working-directory: apps/ios
-        run: cat build/ui-threads.log
       - name: Export UI screenshots
         if: ${{ always() }}
         run: |

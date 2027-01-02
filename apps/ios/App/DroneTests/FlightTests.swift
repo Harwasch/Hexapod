@@ -602,6 +602,36 @@ func flying(
   try await s.land()
 }
 
+@Test func aSlideWaitsOutAMomentWithoutAPicture() async throws {
+  let s = try await ready()
+  try await s.pump { await s.screen.last?.canLaunch == true }
+  for _ in 0..<20 { s.clock.advance() }
+  let slide = Task { await s.slide() }
+  try await Task.sleep(for: .milliseconds(150))
+  #expect(await s.aircraft.launches == 0)
+  let came = Mutex(false)
+  Task {
+    _ = await slide.value
+    came.withLock { $0 = true }
+  }
+  try await s.pump { came.withLock { $0 } }
+  #expect(await slide.value == true)
+  #expect(await s.aircraft.launches == 1)
+  s.mission.stop()
+  await s.aircraft.ground()
+  try await s.pump(for: 7)
+  try await s.land()
+}
+
+@Test func aSlideDoesNotWaitForADroneThatIsGone() async throws {
+  let s = try await ready()
+  try await s.pump { await s.screen.last?.canLaunch == true }
+  for _ in 0..<100 { s.clock.advance() }
+  #expect(await s.slide() == false)
+  #expect(await s.aircraft.launches == 0)
+  try await s.mission.close()
+}
+
 @Test func onlyAPersonLandsOnUnclearGround() async throws {
   let s = try await flying()
   #expect(await s.screen.last?.clear == nil)

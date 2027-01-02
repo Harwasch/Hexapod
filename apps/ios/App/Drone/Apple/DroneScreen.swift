@@ -153,7 +153,7 @@
                 } label: {
                   RoundIcon(symbol: "xmark")
                 }
-                .accessibilityLabel("Close").disabled(console.busy)
+                .accessibilityLabel("Close").disabled(console.busy && stage != .ready)
               }
               Spacer()
               if console.simulated {

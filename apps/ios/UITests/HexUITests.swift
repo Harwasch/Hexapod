@@ -852,8 +852,9 @@ import XCTest
     // Past the edge of the screen a touch is lost, and with it the slide.
     slider.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
       thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)))
+    screenshot("Simulated flight slid")
     let stop = app.buttons["drone.stop"].firstMatch
-    guard stop.waitForExistence(timeout: 30) else { return screenshot("Simulated flight did not start") }
+    guard stop.waitForExistence(timeout: 60) else { return screenshot("Simulated flight did not start") }
     screenshot("Simulated flight started")
     _ = app.buttons["drone.again"].firstMatch.waitForExistence(timeout: 25)
     screenshot("Simulated flight under way")

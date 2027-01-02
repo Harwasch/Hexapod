@@ -391,6 +391,8 @@ actor DroneMission {
   private var sending = false
   private var recordingRequested = false
   private var lastLock = -Double.infinity
+  /// The newest picture that had its place, also after the place was lost again.
+  private var lastSure = -Double.infinity
   private var lastPreview = -Double.infinity
   private var hasStarted = false
   private var explored = false
@@ -581,12 +583,25 @@ actor DroneMission {
       && t.landingReason == nil && (0...100).contains(t.batteryPercent ?? -1)
   }
 
+  /// One late picture doesn't undo what the person just did. A drone that is really gone gets no wait.
+  private func settles() async -> Bool {
+    for _ in 0..<40 {
+      let now = clock()
+      if launchable(at: now) { return true }
+      guard prepared, !hasStarted, !cancelled.withLock({ $0 }), display.flow.stage == .ready,
+        now - lastSure < 2, !Task.isCancelled else { return false }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    return launchable(at: clock())
+  }
+
   @discardableResult func slide(_ fraction: Double, shown: ShownMission?) async -> Bool {
-    guard launchable(at: clock()), (0.94...1).contains(fraction), await approve(shown),
+    guard await settles(), (0.94...1).contains(fraction), await approve(shown),
       await begin()
     else { return false }
     await refreshSpace()
     // Everything again: the approval took time, and Stop may have come in between.
+    guard await settles() else { return false }
     let now = clock()
     guard launchable(at: now), display.flow.slide(fraction, now: now) else { return false }
     hasStarted = true
@@ -599,7 +614,7 @@ actor DroneMission {
     }
     publish()
     do {
-      try await safety.launch()
+      try await launch()
       survey()
       return true
     } catch {
@@ -614,6 +629,21 @@ actor DroneMission {
       }
       return false
     }
+  }
+
+  /// The guard wants the drone to know its place for a fifth of a second on end, which "Ready" and
+  /// the slide may fall just short of. Such a no was never sent to the drone, so it is asked again.
+  private func launch() async throws {
+    for _ in 0..<40 {
+      do { return try await safety.launch() } catch DroneFailure.refused(let why)
+        where why == "\(FlightGuardCore.Reason.locked)" || why == "\(FlightGuardCore.Reason.stale)"
+      {
+        try? await Task.sleep(for: .milliseconds(50))
+        // Stop came in between.
+        guard !cancelled.withLock({ $0 }) else { throw DroneFailure.refused(why) }
+      }
+    }
+    try await safety.launch()
   }
 
   private func mark() -> Bool {
@@ -1082,6 +1112,7 @@ actor DroneMission {
     let pose = observation.pose
     let frame = observation.frame
     lastLock = pose.state == .locked ? frame.time : -.infinity
+    if pose.state == .locked { lastSure = frame.time }
     if hasStarted, observation.telemetry.flight == .flying,
       let camera = pose.camera, camera.sound, let body = pose.body, log.count < 250_000
     {

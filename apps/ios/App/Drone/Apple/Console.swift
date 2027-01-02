@@ -107,6 +107,8 @@
     var title: String {
       if error && !stage.needsStop { return "Try again" }
       if let desk { return desk.step.rawValue }
+      // The slide counts from the moment of letting go.
+      if stage == .ready, busy { return DroneStage.launch.rawValue }
       if stage == .ready, let mission {
         return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
       }
@@ -474,7 +476,8 @@
           } catch { self.error = true }
         }
       case .ready:
-        guard let mission, canSlide else { return }
+        // Not `canSlide`: the mission waits out a moment without a picture, and says no by itself.
+        guard let mission else { return }
         busy = true
         operation = Task {
           if !(await mission.slide(slide, shown: shown)) && !stage.needsStop { error = true }
@@ -532,11 +535,13 @@
             await settle(next, place)
             continue
           }
+          // The word of a turned-down take-off can arrive before the "Starting" it ended.
+          let turnedDown = display.flow.stage == .launch && value.flow.stage == .ready
           display = value
           if value.flow.stage.needsStop {
             busy = false
             error = false
-          }
+          } else if turnedDown { error = true }
           if let depth = value.depth, let frame = value.picture, frame.time == depth.time,
             depth.time > (lastDepth ?? -.infinity)
           {

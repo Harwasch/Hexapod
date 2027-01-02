@@ -5,6 +5,7 @@
   @preconcurrency import Metal
   @preconcurrency import SceneKit
   import SwiftUI
+  import Synchronization
   import UIKit
   import simd
 
@@ -45,6 +46,10 @@
       return result
     }
 
+    /// SceneKit splits its work over the threads Swift's tasks share and waits for it. From inside
+    /// such a task three pictures at once took every thread and waited forever (build 94).
+    private static let studio = DispatchQueue(label: "place-pictures", qos: .userInitiated)
+
     /// The picture for Places: a room seen into from a corner above, near walls left out.
     static func picture(_ files: [PlaceModelFile]) async -> Data? {
       guard let model = try? await load(files), !Task.isCancelled else { return nil }
@@ -59,8 +64,18 @@
         corners += part
       }
       let seen = corners
-      guard !Task.isCancelled else { return nil }
-      return autoreleasepool { model.draw(seen) }
+      // Scrolled on while it waited in line: nobody needs it any more.
+      let gone = Mutex(false)
+      return await withTaskCancellationHandler {
+        await withCheckedContinuation { done in
+          studio.async {
+            let skip = gone.withLock { $0 }
+            done.resume(returning: skip ? nil : autoreleasepool { model.draw(seen) })
+          }
+        }
+      } onCancel: {
+        gone.withLock { $0 = true }
+      }
     }
 
     private func draw(_ triangles: [SIMD3<Float>]) -> Data? {
