@@ -243,3 +243,39 @@ for arm in map distance; do
     --ground 829b2b1cb --land-person none --walls own --readings realistic --seconds 750 --jobs 1
 done
 ```
+
+## Start-room replay comparison
+
+Clean exports of `ca0e617c4` and `113eb37e6`, pinned simulated homes 1–8,
+empty caches, deterministic Swift hashing and two fixed pictures per room.
+Times are elapsed seconds for a cold replay including the mask, excluding
+the release build. Up to four replays ran at once. The last column counts
+the retained bytes, one status per exposed face and two per floor cell.
+
+| Home | Earlier s | Room only s | Equal in-room status bytes |
+|---|---:|---:|---:|
+| 1 | 0.978 | 0.712 | 4478 |
+| 2 | 22.737 | 0.586 | 4957 |
+| 3 | 48.763 | 0.589 | 3454 |
+| 4 | 0.424 | 0.406 | 4539 |
+| 5 | 1.370 | 0.284 | 3723 |
+| 6 | 68.141 | 0.284 | 4525 |
+| 7 | 24.729 | 16.397 | 4013 |
+| 8 | 0.438 | 0.491 | 4014 |
+
+All **33,703 in-room statuses** agreed byte for byte. The original index
+also finished all eight here. The room-only shortcut avoids its remaining
+far-room work, including grazing rays on homes 2 and 6 and attempts through
+the closed doorway on 3. Home 7 has no second room to skip. Keep the exact
+direction index for the targets that still require a search.
+
+Both replays agreed exactly on every denominator, unresolved weight,
+legacy result, coarse and close score. In rooms 1, 2, 5 and 6 the final
+3D seen area and fraction differ in the last floating-point digits.
+Removing other-room patches changes the order of summation of the remaining
+patches after observation. The largest difference was 7.30 × 10⁻¹³ percentage
+points or less. Raw score JSON across those revisions is therefore **not
+byte-identical**. No tolerance or scoring rule was changed. Within the new
+revision, uncached, cached, shared and repaired-cache JSON matched exactly
+for all eight rooms and whole homes 1 and 4. Repeat that check with
+`bash tools/drone/e2e/check_replay.sh --clipped` through the build queue.
