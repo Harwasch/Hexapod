@@ -1529,7 +1529,7 @@ and numeric overrides. Reusing a battery with different assumptions fails.
 Historical non-pinned simulators cannot use aircraft overrides.
 
 The 30 s proof covers homes 1 and 4, two arms and a shortlist including all three
-mismatch tests. Compare the default traces against a fresh export of 9e85b3b3e.
+mismatch tests. The legacy-picture arm keeps the old comparison against a fresh export of 9e85b3b3e.
 The full command runs complete batteries on homes 1–8, factory 1–2 and ranch 1–2.
 Use a new output path for each command. The build gate applies locally.
 
@@ -1578,6 +1578,7 @@ records overrides in `assumptions`. The first swept contact and time come
 from the integration loop. Outside means touchdown farther than 1.31 m
 horizontally from launch. An unfinished landing has no outside result.
 
+The wind matrix pins the historical picture path to isolate airborne drift.
 For the paired matrix run `air_trials.py DIR --guard new --start climb`
 through the compile queue, one job per combination of `old` or `new` and
 `climb` or `hover`. Each process gets 100 s. Only exit zero is scorable.
@@ -1596,3 +1597,36 @@ The face test uses centre Z plus 0.00001 times normal Z and the cell test
 uses centre Z. Equality with the near doorway plane stays inside. Legacy
 footprint checks still run. Recorded and projected room-only scores and blur
 contain no home fields. The corresponding Markdown columns say **room only**.
+
+### Indoor picture calibration
+
+See [the paired picture measurements](PICTURES.md). The pilot processes
+480×270 indoor frames after exposure and before HEVC, using one luminance
+transform for the RGB and raw tracking paths. The pre-processing meter still
+drives automatic exposure. Outdoor frames and the phone scan are unchanged.
+Set `{"legacy_picture":1}` with `--assumptions FILE` to bypass both the
+signal adjustment and the spatial filter. For the old wind and picture
+models together use `{"legacy_picture":1,"legacy_air":1}`.
+
+With an existing comparison pilot, a home seed 2 trace from the historical
+perfect-readings experiment and an unused output file, run the following
+through the project compile queue. The control preserves the original
+delivery mask and telemetry. Use the same trace for each treatment and
+set `SORTIE_INPUTS` from `assumptions.py --resolve [FILE]` for each.
+The audit expects NumPy, OpenCV, imageio-ffmpeg and the pilot's PyAV.
+
+```sh
+F=tools/drone/e2e
+export SORTIE_INPUTS="$(python3 "$F/assumptions.py" --resolve)"
+DRONE_READINGS=perfect-readings SORTIE_SEED=2 SORTIE_WALLS=same \
+  SORTIE_CONTROL_RAW="$OUT/home.gray" "$PILOT" control home "$TRACE" "" \
+  "$(command -v python3)" "$F/codec.py" >"$OUT/home.jsonl"
+python3 "$F/picture_audit.py" "$OUT/home.gray"
+python3 "$F/turn_audit.py" "$PILOT" "$TRACE"
+```
+
+For a pooled comparison supply all three raw files to `picture_audit.py`
+together. Keep the 10 Hz clips separate so descriptors never cross scenes.
+The motion control reuses the first 41 recorded pictures' poses and the
+delivery schedule. It then renders 99 new views with a fixed angular step
+and matching helper readings. These camera paths cannot command a vehicle.
