@@ -335,13 +335,8 @@ def record(lib, root, scene):
         )
 
 
-if __name__ == "__main__":
-    root = Path(sys.argv[1]).resolve()
-    if sys.argv[2] == "choose" or not (root / "door").exists():
-        build(root)
-    lib = ct.CDLL(str(root / "camera.so"))
-    lib.draw.restype = lib.expose.restype = None
-    for scene in scenes(sys.argv[2]):
+def capture_phase(root, lib, phase):
+    for scene in scenes(phase):
         if scene[-1] in ("glass", "behind"):
             # The injected background return has the identical observation stream.
             shutil.copy(
@@ -352,5 +347,21 @@ if __name__ == "__main__":
             record(lib, root, scene)
 
     subprocess.run(
-        [sys.executable, "-IB", HERE / "door_score.py", root, sys.argv[2]], check=True
+        [sys.executable, "-IB", HERE / "door_score.py", root, phase], check=True
     )
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1]).resolve()
+    if sys.argv[2] == "choose":
+        build(root)
+        phases = ("choose", "report")
+    elif sys.argv[2] == "report" and (root / "selection.json").exists():
+        phases = ("report",)
+    else:
+        raise SystemExit("choose first")
+    lib = ct.CDLL(str(root / "camera.so"))
+    lib.draw.restype = lib.expose.restype = None
+    for phase in phases:
+        print(phase, flush=True)
+        capture_phase(root, lib, phase)

@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from door_record import HAZARDS, path, scenes
-from door_score import EMPTY, Trial, Votes, check_script, proof
+from door_score import EMPTY, Trial, Votes, check_script, proof, select
 from door_space import REAL, half, plan, span
 
 
@@ -30,6 +30,23 @@ class TestDoors(unittest.TestCase):
             p, q, _ = path(angle)
             np.testing.assert_allclose(q[0].apply([0, 0, -1]), door.normal, atol=1e-12)
             self.assertFalse(door.allows(p[0] + 1.60 * door.normal, half(REAL)))
+
+    def test_selection_rejects_report_and_noop(self):
+        rules = Trial(plan(80, 0), "empty", 0).results()
+        row = {
+            "seed": 17,
+            "kind": "empty",
+            "honest": True,
+            "clean": False,
+            "still": rules,
+        }
+        self.assertIsNone(select([row] * 128, "still"))
+        rules["rules"]["pair"]["reported"] = 0.28
+        self.assertEqual(select([row] * 128, "still"), "pair")
+        rules["rules"]["pair"]["touch"] = 1
+        self.assertIsNone(select([row] * 128, "still"))
+        with self.assertRaises(ValueError):
+            select([dict(row, seed=53)] * 128, "still")
 
     def test_geometry_can_reopen(self):
         door = plan(80, 0)

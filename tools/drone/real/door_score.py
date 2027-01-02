@@ -327,9 +327,28 @@ def table(rows):
             print()
 
 
+def select(rows, profile):
+    """Freeze the decision on fitted, honest clear scenes before any plants."""
+    if len(rows) != 128 or any(r["seed"] != 17 or r["kind"] != "empty" for r in rows):
+        raise ValueError("wrong choosing set")
+    primary = [r[profile]["rules"] for r in rows if r["honest"] and not r["clean"]]
+    options = []
+    for name, (n, _) in RULES.items():
+        counts = [v[name] for v in primary]
+        success = sum(c["reported"] is not None for c in counts)
+        if success and not any(c["touch"] for c in counts):
+            options.append((-success, sum(c["other"] for c in counts), n, name))
+    return min(options)[-1] if options else None
+
+
 if __name__ == "__main__":
     root = Path(sys.argv[1])
     phase = sys.argv[2]
     rows = list(run(root, phase))
     (root / (phase + ".json")).write_text(json.dumps(rows, allow_nan=False))
     table(rows)
+
+    if phase == "choose":
+        decision = {profile: select(rows, profile) for profile in ("physical", "still")}
+        (root / "selection.json").write_text(json.dumps(decision))
+        print("selection", decision, flush=True)
