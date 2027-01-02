@@ -82,7 +82,7 @@ def check(folder, date):
         cart = next(p for p in parts if p["name"] == "barrow")
         q = v[np.unique(group(cart))] / K
         # Maximum turning reach from the carrier's last mark, in metres.
-        toe = 11.07 + 0.108 + 0.046 + 0.154
+        toe = 11.07 + np.hypot(0.202, 0.162 + 0.061 + 0.202 * np.sin(0.132))
         assert not np.any(
             (q[:, 0] < toe) & (q[:, 1] > 1.59) & (q[:, 1] < 2.13) & (q[:, 2] < 0.18)
         )

@@ -30,7 +30,7 @@ scene.cycles.device = "CPU"
 scene.render.threads_mode = "FIXED"
 scene.render.threads = 4
 scene.cycles.seed = 2024
-scene.cycles.samples = 4 if preview else 24
+scene.cycles.samples = 4 if preview else 16
 scene.cycles.max_bounces = 2
 scene.cycles.diffuse_bounces = 1
 scene.cycles.use_adaptive_sampling = False
@@ -106,7 +106,7 @@ props.data.color_attributes.active_color = attr
 props.select_set(True)
 bpy.context.view_layer.objects.active = props
 scene.render.bake.target = "VERTEX_COLORS"
-scene.cycles.samples = 6 if preview else 44
+scene.cycles.samples = 6 if preview else 24
 bpy.ops.object.bake(type="DIFFUSE", pass_filter={"DIRECT", "INDIRECT"})
 values = np.empty(len(attr.data) * 4, np.float32)
 attr.data.foreach_get("color", values)

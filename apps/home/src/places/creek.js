@@ -28,7 +28,8 @@ import survey from "./creek/survey.json";
   const stops = [
     [11.07, 0],
     [11.07, 0],
-    [11.07, pi / 2],
+    [11.07, pi / 3],
+    [11.07, (pi * 2) / 3],
     [11.07, pi],
     [10.74, pi],
     [10.26, pi],
@@ -40,11 +41,10 @@ import survey from "./creek/survey.json";
     [7.38, pi],
     [6.9, pi],
     [6.9, pi],
-    [6.9, pi],
-    [6.9, pi],
-    [6.9, pi],
-    [6.9, pi],
+    [6.9, pi * 1.25],
     [6.9, pi * 1.5],
+    [6.9, pi * 1.75],
+    [6.9, 2 * pi],
     [6.9, 2 * pi],
     [7.38, 2 * pi],
     [7.86, 2 * pi],
@@ -67,28 +67,39 @@ import survey from "./creek/survey.json";
       b = stay(i + 1),
       h = a[1] + (b[1] - a[1]) * smooth(u);
     const x = a[0] + (b[0] - a[0]) * u;
+    const speed = Math.min(1, Math.abs(b[0] - a[0]) * 4);
+    const passing = speed * Math.sin(u * pi);
+    const sway = (i % 2 ? -1 : 1) * passing;
+    // A stance spans two body positions. Land between them so the hips
+    // pass directly over the supporting boot halfway into the next step.
+    const landing = (j) => [(stay(j - 1)[0] + stay(j)[0]) / 2, (stay(j - 1)[1] + stay(j)[1]) / 2];
     const boot = (j) => {
       const index = (j === 1 ? 1 : 0) === i % 2 ? i : i - 1;
-      const start = stay(index),
-        end = stay(index + 2),
+      const start = landing(index),
+        end = landing(index + 2),
         swing = i === index ? smooth(u) : 1;
       const turn = start[1] + (end[1] - start[1]) * swing;
-      const foot = ([x, h]) => [x - 0.108 * j * Math.sin(h), 1.86 + 0.108 * j * Math.cos(h), 0];
-      const p = V.mix(foot(start), foot(end), swing);
-      p[2] = Math.sin(swing * pi) * Math.min(0.112, 0.15 * V.len(V.sub(foot(start), foot(end))));
-      return frame(p, turn);
+      const foot = ([x, h]) => {
+        const width = 0.106 + 0.056 * Math.abs(Math.sin(h));
+        return [x - width * j * Math.sin(h), 1.86 + width * j * Math.cos(h), 0];
+      };
+      // Swing round the planted ankle on a turn, keeping both feet apart.
+      const p = foot([start[0] + swing * (end[0] - start[0]), turn]);
+      p[2] = Math.sin(swing * pi) * Math.min(0.079, 0.15 * V.len(V.sub(foot(start), foot(end))));
+      return chain(frame(p, turn + j * 0.132), RY(p[2] * 1.56 * Math.cos(swing * pi)));
     };
     return {
-      root: frame([x, 1.86, 0], h),
+      root: frame([x, 1.86 + 0.022 * sway * Math.cos(h), 0], h),
+      sway,
       boot,
-      up: 0.864 + 0.022 * Math.sin(pi * u) ** 2 * Math.min(1, Math.abs(b[0] - a[0]) * 4),
+      up: 0.898 + 0.029 * passing ** 2,
     };
   }
   // Aim a Z-aligned piece between two sockets. Lengths are the garment patterns in gear.py.
-  function link(a, b, length) {
+  function link(a, b, length, side) {
     const d = V.sub(b, a),
       w = V.norm(d),
-      u = V.norm(V.cross(w, Math.abs(w[0]) > 0.88 ? [0, 1, 0] : [1, 0, 0]));
+      u = V.norm(V.cross(w, side));
     return new Float32Array([...u, 0, ...V.cross(w, u), 0, ...V.mul(d, 1 / length), 0, ...a, 1]);
   }
   function joint(a, b, pole, l, r) {
@@ -108,8 +119,10 @@ import survey from "./creek/survey.json";
       const dip = 0.5 - 0.5 * Math.cos(t * pi);
       const chest = chain(
         root,
-        T(0, 0, i ? walk.up : 0.46),
-        RY(i ? 0.31 - 0.25 * lift : 0.82 + 0.15 * dip),
+        T(0, 0, i ? walk.up : 0.512),
+        RY(i ? 0.369 - 0.185 * lift : 0.97 + 0.14 * dip),
+        RZ(i ? -0.064 * walk.sway : -0.067 * dip),
+        P.RX(i ? 0.03 * walk.sway : 0.03),
       );
       put(nm + "chest", chest);
       put(
@@ -117,45 +130,48 @@ import survey from "./creek/survey.json";
         chest,
         T(0.02, 0, 0.529),
         RZ(i ? 0.16 * Math.sin((t * pi) / 4) : -0.12),
-        RY(i ? 0.27 - 0.12 * lift : -0.24),
+        RY(i ? 0.05 - 0.082 * lift : -0.24),
       );
       const tray = chain(root, T(0.54 - 0.153 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
       if (i) put("seedflat", tray);
       else put("seedling", root, T(0.636, 0.097, 0));
       const dir = (p) => V.sub(at(root, p), at(root, [0, 0, 0]));
+      const side = dir([0, 1, 0]);
       for (const j of [-1, 1]) {
         const shoulder = at(chest, [0, j * 0.178, 0.409]);
         const palm = i
-          ? at(tray, [0, j * 0.267, 0.101])
+          ? at(tray, [0, j * 0.268, 0.101])
           : at(
               root,
               j < 0 ? [0.618, -0.185, 0.342 - 0.114 * dip] : [0.636, 0.097, 0.221 + 0.025 * dip],
             );
         const elbow = joint(shoulder, palm, dir([-0.6, j * 0.68, -0.7]), 0.318, 0.294);
-        put(nm + "sleeve", link(shoulder, elbow, 0.318));
-        put(nm + "fore", link(elbow, palm, 0.294));
+        put(nm + "sleeve", link(shoulder, elbow, 0.318, side));
+        put(nm + "fore", link(elbow, palm, 0.294, side));
         put("glove", T(...palm), RZ(i ? Math.atan2(root[1], root[0]) : 0));
         if (!i && j < 0) put("dibble", T(...palm), RY(-0.22 + 0.25 * dip));
-        const hip = at(root, [0, j * 0.09, i ? walk.up : 0.46]);
+        const hip = at(root, [0, j * 0.09, i ? walk.up : 0.512]);
         const boot = i
           ? walk.boot(j)
-          : chain(root, T(j < 0 ? -0.363 : 0.378, j * 0.171, 0), RZ(j < 0 ? pi : 0.34));
+          : chain(root, T(j < 0 ? -0.313 : 0.378, j * 0.171, 0), RZ(j < 0 ? pi : 0.34));
         const ankle = at(boot, [0, 0, 0.11]);
         const knee =
           !i && j < 0
-            ? at(root, [0.055, -0.16, 0.092])
+            ? at(root, [0.096, -0.16, 0.092])
             : joint(hip, ankle, dir([1, j * 0.16, 0.03]), 0.437, 0.408);
         put(nm + "boot", boot);
-        put(nm + "thigh", link(hip, knee, 0.448));
-        put(nm + "calf", link(knee, ankle, 0.426));
+        put(nm + "thigh", link(hip, knee, 0.448, side));
+        put(nm + "calf", link(knee, ankle, 0.426, side));
+        const sole = at(boot, [0.044, 0, 0]);
         blobs.push([
-          boot[12] * k,
-          boot[13] * k,
-          0.17 * k,
-          0.084 * k,
+          sole[0] * k,
+          sole[1] * k,
+          0.248 * k,
+          0.132 * k,
           Math.atan2(boot[1], boot[0]),
-          0.36,
+          0.69 - 3.84 * sole[2],
         ]);
+        if (!i && j < 0) blobs.push([knee[0] * k, knee[1] * k, 0.164 * k, 0.134 * k, 0, 0.55]);
       }
     }
   }
@@ -192,7 +208,7 @@ import survey from "./creek/survey.json";
     crew(t, put, blobs);
     const shore = L.length;
     if (date !== "jul") wildlife(t, put);
-    return { L, blobs, move: null, all: period, shore, waterline: -0.44 * k };
+    return { L, blobs, contactZ: 0.001, move: null, all: period, shore, waterline: -0.44 * k };
   }
   const bytes = (s) => Uint8Array.from(atob(s), (a) => a.charCodeAt(0));
   // Row zero faces the viewer. Closed cells are water (1), slope (2),
@@ -382,7 +398,7 @@ import survey from "./creek/survey.json";
     solid: [...scenery, "works", "stubble"],
     water: "water",
     orbitDatum: -0.682,
-    glassFade: 0.61,
+    glassFade: 0.52,
     orbitScale: 1.078,
     byDate: true,
     cast,

@@ -7,9 +7,10 @@ from PIL import Image
 from scipy.ndimage import zoom
 from scipy.spatial import cKDTree
 
+from fieldwork import SITES
 from geometry import WATER, X, Y
 from sprigs import silhouettes
-from valley import ground, section, smooth
+from valley import ground, section, smooth, stream
 
 S = 2048
 W, H = 1440, 1324
@@ -140,7 +141,7 @@ def dirt(folder, date, light):
     c[wet] = mix(gravel, water, smooth((WATER + 0.01 - z[wet]) * 48))
     # Ribbons of reflected sky are broken into individual riffles by the shader.
     flicker = noise(shape, 8, rng)
-    band = np.sin(58 * s + 3 * v + 1.5 * flicker)
+    band = np.sin(28 * s + 5 * v + 1.65 * flicker)
     reflected = smooth((0.5 + 0.35 * band + 0.25 * v) * 1.4)
     sky = [217, 128, 75] if date == "eve" else [151, 185, 196]
     pool = smooth((WATER + 0.01 - z) * 45)
@@ -149,6 +150,18 @@ def dirt(folder, date, light):
         np.array([68, 91, 47]),
         smooth(0.44 + 0.49 * s + v + 0.2 * flicker) * 0.72,
     )
+    if date == "sim":
+        # Both states use the same little patch of disturbed soil at the base.
+        # The five draggable items get only dynamic shadows.
+        for u, w in SITES:
+            region = np.s_[
+                int((w - 0.34) * 110) : int((w + 0.34) * 110),
+                int((u - 0.34) * 110) : int((u + 0.34) * 110),
+            ]
+            dist = np.hypot(x[region] - u, y[region] - w)
+            c[region] *= (1 - 0.39 * smooth(1.37 - 8 * dist + 0.22 * v[region]))[
+                ..., None
+            ]
     if date in ("dec", "jul", "eve"):
         # Additional small contact penumbrae, below the resolution of the sky bake.
         for u, w, rx, ry in (
@@ -164,7 +177,30 @@ def dirt(folder, date, light):
                 (x - u) / rx, (y - w - (0.14 * (x - u) if u == 3.77 else 0)) / ry
             )
             c *= (1 - 0.4 * smooth(2 - dist))[..., None]
-    return mix(c * light, sky, (0.09 + 0.18 * reflected) * pool)
+    return mix(c * light, sky, (0.06 + 0.105 * reflected) * pool)
+
+
+def wakes(m):
+    """Pack wake strength, canopy reflection and depth into the free atlas corner."""
+    y, x = np.mgrid[0:Y:240j, 0:X:320j]
+    path = y - stream(x)
+    w = np.zeros_like(x)
+    for name, kind, (a, b, z) in m.sites:
+        if kind != "stone" or z > WATER + 0.064:
+            continue
+        # Flow in channel coordinates. Bow wave, then two trailing arms.
+        i, j = int(319 * a / X), int(239 * b / Y)
+        region = np.s_[max(0, j - 30) : j + 38, max(0, i - 6) : i + 22]
+        d = x[region] - a
+        cross = np.abs(path[region] - b + stream(a))
+        strength = np.exp(
+            -(((cross - 0.124 - 0.37 * d) / 0.105) ** 2) - (d / 0.47) ** 2
+        )
+        w[region] = np.maximum(w[region], strength)
+    branches = noise(x.shape, 6, np.random.default_rng(81))
+    trees = smooth(0.48 + 0.34 * path + 0.14 * branches + 0.24 * np.sin(x * 1.07))
+    deep = smooth((WATER - ground(x, y)) * 2.5)
+    return np.stack([w, trees, deep], axis=-1) * 255
 
 
 def twig_uv(m):
@@ -309,6 +345,14 @@ def atlas(m, folder, date, lighting, shade):
                 (x[:, None, None] + np.arange(dx)[None, None, :]) % 350,
             ]
             c *= np.clip(val / t.mean(), 0.59, 1.44)[..., None]
+        if mat == "enamel":
+            # Dirt in the low parts of the basin and chips along the rolled rim.
+            v, u = np.indices((dy, dx))
+            wear = noise((dy, dx), 3, rng) + 0.58 * noise((dy, dx), 1.2, rng)
+            edge = np.exp(-(((v / dy - 0.43) / 0.095) ** 2))
+            rust = smooth(wear - 1.21 + edge * 0.88)
+            c = mix(c, np.array([131, 88, 52]), rust)
+            c *= (1 - 0.24 * smooth(v / dy * 0.9) + 0.076 * wear)[None, :, :, None]
         if mat == "basket":
             v, u = np.indices((dy, dx))
             weave = np.sin(2.9 * u + np.pi * (v % 2))
@@ -328,5 +372,6 @@ def atlas(m, folder, date, lighting, shade):
             -1, 2
         )
     print("atlas height", row, flush=True)
+    tex[1288:1528, 1464:1784] = wakes(m)
     tex[1280:1536, 1792:2048] = tile(folder, "mossy_rock", 256, (256, 256))
     return uv, Image.fromarray(np.clip(tex, 0, 249).astype("u1"))

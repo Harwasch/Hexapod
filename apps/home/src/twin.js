@@ -208,13 +208,14 @@ import { studioDraw, studioShadow } from "./studio.js";
       gl.disableVertexAttribArray(P.a.p);
     }
     // soft dark patches on the floor: [x, y, half length, half width, heading, strength]
-    blobs(cam, list) {
+    blobs(cam, list, plane) {
       const E = this.E,
         gl = E.gl,
         P = E.shadow;
       gl.useProgram(P.p);
       gl.bindBuffer(gl.ARRAY_BUFFER, E.dyn);
-      gl.uniformMatrix4fv(P.u.vp, false, cam.m);
+      const vp = plane == null ? cam.m : chain(cam.m, T(0, 0, plane - 0.021));
+      gl.uniformMatrix4fv(P.u.vp, false, vp);
       gl.enableVertexAttribArray(P.a.q);
       gl.depthMask(false);
       gl.enable(gl.BLEND);
@@ -265,6 +266,7 @@ import { studioDraw, studioShadow } from "./studio.js";
       this.blobs(
         cam,
         C.blobs.map((b) => b.slice(0, 5).concat(b[5] * k)),
+        C.contactZ,
       );
       const q = 0.3 * k * (1 - 0.7 * e),
         sun = W.sun,

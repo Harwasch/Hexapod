@@ -54,28 +54,27 @@ def bake(m, folder, time, mode):
         "BLENDER", "/home/harrison/hw-tools/blender-4.2.3-linux-x64/blender"
     )
     log = folder / (time + ".log")
-    if mode != "reuse":
-        with log.open("w") as out:
-            subprocess.run(
-                [
-                    blender,
-                    "-b",
-                    "-t",
-                    "4",
-                    "--factory-startup",
-                    "--python-exit-code",
-                    "1",
-                    "-P",
-                    Path(__file__).with_name("light.py"),
-                    "--",
-                    folder,
-                    time,
-                    mode,
-                ],
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                check=True,
-            )
+    with log.open("w") as out:
+        subprocess.run(
+            [
+                blender,
+                "-b",
+                "-t",
+                "4",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+                "-P",
+                Path(__file__).with_name("light.py"),
+                "--",
+                folder,
+                time,
+                mode,
+            ],
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
     light = np.load(folder / "light.npy")
     # Filter within each object along edges. Samples on the tip of a blade do
     # not cross to a neighbouring island or a surface hidden behind it.
@@ -126,7 +125,7 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("dates", nargs="*")
-    parser.add_argument("--mode", choices=["quick", "final", "reuse"], default="final")
+    parser.add_argument("--mode", choices=["quick", "final"], default="final")
     args = parser.parse_args()
     args.folder = args.folder.resolve()
     args.out.mkdir(exist_ok=True, parents=True)

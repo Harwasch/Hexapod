@@ -155,6 +155,8 @@ test("leaf mipmaps retain the area of a broken silhouette", () => {
   expect(first[(256 + 1) * 4]).toBeLessThan(73);
 });
 test("both handles stay in the gloves and the planted foot stays still", () => {
+  const { meta } = load("gear");
+  const bin = ((meta.hi - meta.lo) * W.k) / 65535;
   const poses = (t, name) =>
     W.cast(t)
       .L.filter((q) => q[0] === name)
@@ -165,7 +167,7 @@ test("both handles stay in the gloves and the planted foot stays still", () => {
     const hands = c.L.filter((q) => q[0] === "glove").slice(-2);
     hands.forEach(([, m], j) => {
       const handle = P.at(tray, [0, j ? 0.268 : -0.268, 0.101]);
-      if (P.V.len(P.V.sub(handle, P.at(m, [0, 0, 0]))) > 0.0011 * W.k) throw Error("tray " + i);
+      if (P.V.len(P.V.sub(handle, P.at(m, [0, 0, 0]))) > bin) throw Error("tray " + i);
     });
     const a = c.L.filter((q) => q[0] === "crew1boot");
     const b = poses((i + 1) / 30, "crew1boot");
@@ -236,4 +238,35 @@ test("separate water shadows retain the heron and insects in the colour pass", (
   expect(shaded[1][0]).toBe(c.waterline);
   expect(shaded[1][1]).toContain("wader");
   expect(drawn).toEqual(c.L.map(([n]) => n));
+});
+
+test("the carrier moves over the supporting foot", () => {
+  // Halfway through steady outbound and return strides the ankle should
+  // line up with the hip in the direction of travel.
+  for (const t of [3.25, 4.25, 5.25, 11.25, 12.25, 13.25]) {
+    const L = W.cast(t - 5).L;
+    const boots = L.filter(([name]) => name === "crew1boot");
+    const hip = L.find(([name]) => name === "crew1thigh")[1];
+    const ankle = boots.find(([, m]) => m[14] < 0.00001)[1];
+    expect(ankle[12]).toBeCloseTo(hip[12]);
+  }
+});
+
+test("the carrier clears both soles even in the two turns", () => {
+  // Sample the centre lines of two 122 mm wide soles and check from
+  // heel to toe. They never touch, even while crossing the step midpoint.
+  let closest = Infinity,
+    low = Infinity;
+  const sole = Array.from({ length: 11 }, (_, i) => [-0.05 + 0.02 * i, 0, 0.054]);
+  for (let i = 0; i < 960; i++) {
+    const c = W.cast(i / 60);
+    const boots = c.L.filter(([n]) => n === "crew1boot");
+    const [left, right] = boots.map(([, m]) => sole.map((p) => P.at(m, p)));
+    for (const a of left)
+      for (const b of right) closest = Math.min(closest, P.V.len(P.V.sub(a, b)));
+    for (const [, m] of boots)
+      for (const x of [-0.1, 0.186]) low = Math.min(low, P.at(m, [x, 0, 0])[2]);
+  }
+  expect(closest).toBeGreaterThan(0.122 * W.k);
+  expect(low).toBeGreaterThanOrEqual(0);
 });

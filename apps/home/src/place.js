@@ -149,14 +149,18 @@
       float across=y-.446*x-1.42*sin(.57*x-.22)-.12*sin(1.43*x);
       vec3 r=vec3(x-t*.48,across+.08*sin(x*3.4-t),t*.22);
       float a=n3(r*vec3(4.,13.,1.)), b=n3(r*vec3(9.,25.,2.)+a*.5);
-      float edge=smoothstep(.45,1.37,abs(across));
-      float riffle=max(edge,.62+.38*sin(x*3.+across));
-      float ripple=(.59*a+.41*b)*(.82+.18*riffle);
-      c=mix(c,vec3(.18,.23,.12),edge*(.1+.27*b));
+      // The bed carries local depth and wakes from individual emergent stones.
+      vec2 p=vec2(x/13.,y/11.96);
+      vec3 bed=texture2D(tex,(vec2(1464.5,1288.5)+vec2(319.,239.)*p)/2048.).rgb;
+      float riffle=bed.r;
+      float ripple=.57*a+.43*b;
+      float tree=clamp(bed.g+(b-.5)*.45,0.,1.);
+      c=mix(c,vec3(.115,.157,.067),tree*(.12+.19*b));
       float grazing=pow(1.-abs(normalize(eye-w).z),3.);
       vec3 sky=mix(vec3(.73,.86,.94),vec3(.96,.52,.27),eve);
-      c=mix(c,sky,grazing*.57+.18*smoothstep(.57,.83,ripple));
-      c+=sky*(.54*smoothstep(.761,.9,ripple)+.09*(ripple-.49));
+      c=mix(c,sky,(grazing*.57+.145*smoothstep(.54,.93,ripple))*(1.-.7*tree));
+      c+=sky*(.205*smoothstep(.78,.95,ripple)*bed.b+.046*(ripple-.49));
+      c+=vec3(.82,.85,.8)*riffle*(.065+.67*smoothstep(.55,.77,b));
       old=c;
     }`;
   const FS = (

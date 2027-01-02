@@ -12,7 +12,7 @@ from valley import foot, section, stream
 
 def tuft(m, p, h, kind="sedge", count=24):
     r = m.r
-    tint = color(r.choice(["97af43", "8c9b39", "818d39", "5f812a", "b3aa50"]))
+    tint = color(r.choice(["839848", "748944", "83965a", "487442", "aba24c"]))
     for i in range(count):
         a = r.random() * tau
         g = r.uniform(0.52, 1.13) * h
@@ -45,8 +45,10 @@ def reed(m, p, cut):
         if min(b[0], b[1], X - b[0], Y - b[1]) < 0.04:
             continue
         base = foot(*b[:2]) - 0.035 * UP
-        h = 5.71 + 0.58 * sin(1.65 * p[0]) + r.uniform(-0.12, 0.39)
-        u = xy(a, r.uniform(0.22, 1.95))
+        h = 5.91 + 0.68 * sin(1.91 * p[0] + p[1]) + r.uniform(-0.21, 0.34)
+        u = xy(a, r.uniform(0.19, 1.64))
+        if p[1] < stream(p[0]):
+            u += xy(0.61, 0.87 * np.sign(p[0] - 7.72))
         # A few older culms have lodged against their neighbours.
         lodged = i == 2 and int(p[0]) % 3 == 0
         if lodged:
@@ -65,8 +67,8 @@ def reed(m, p, cut):
             r.choice(["6d9048", "708955", "6f9162", "91a467", "95a054", "c7b273"])
         )
         m.tube(
-            [stalk(t) for t in (0, 0.36, 0.74, 1)],
-            [0.027, 0.021, 0.015, 0.007],
+            [stalk(t) for t in (0, 0.18, 0.39, 0.59, 0.77, 0.91, 1)],
+            [0.027, 0.025, 0.021, 0.019, 0.014, 0.011, 0.007],
             "c6ac64",
             4,
             caps=False,
@@ -184,7 +186,7 @@ def tree(m, p, h, kind):
 
 def bunch(m, p, h):
     r = m.r
-    tint = color(r.choice(["817331", "718333", "bd9b55", "829444", "969b53", "c9a963"]))
+    tint = color(r.choice(["776f39", "65794b", "b99760", "73944d", "8a9959", "c8a767"]))
     bases, tips, widths, hues = [], [], [], []
     for j in range(r.randint(8, 15)):
         a = j * 2.4
@@ -311,6 +313,9 @@ def plant(m, date):
                 clumps.append(foot(x, y))
     if date in ("mar", "jul"):
         for j, p in enumerate(clumps):
+            # Flood-scoured break between two large colonies on the near bank.
+            if p[1] < stream(p[0]) and abs(p[0] - 7.72) < 0.95:
+                continue
             m.part("cane" + str(j // 5) if date == "mar" else "stubble")
             m.site(p, "reed")
             anchors = reed(m, p, date == "jul")

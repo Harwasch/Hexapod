@@ -5,7 +5,7 @@ from math import cos, sin, tau
 import numpy as np
 
 from geometry import UP, color, xy
-from valley import foot, stream
+from valley import foot, ground, stream
 
 # Near-bank maintenance route. Real metres. Also the origin of each native replacement.
 SITES = [
@@ -132,10 +132,10 @@ def barrow(m):
             color("527978") * q
             for q in (0.6, 0.86, 0.98, 0.78, 1.2, 1.37, 0.9, 0.61, 0.4)
         ],
-        "paint",
+        "enamel",
         True,
         True,
-        (38, 32),
+        (69, 46),
     )
     for y in (-0.195, 0.195):
         m.box(v(0, y, 0.772), [0.34, 0.021, 0.013], "b78c58")
@@ -206,14 +206,19 @@ def kit(m):
     )
     for s, rad in [(-1, 0.132), (1, 0.107)]:
         base = p + axis * 0.44 * s + UP * rad
-        for j in range(4):
+        for j in range(10):
+            offset = across * 0.0017 * j + UP * 0.0012 * j
             m.rod(
-                base + axis * (0.0012 * j * s),
-                base + axis * (0.0012 * (j + 1) * s),
-                rad * (0.86 - 0.18 * j),
-                ["b28c60", "95704c", "af8253", "825a39"][j],
-                16,
+                base + offset + axis * (0.00076 * j * s),
+                base + offset + axis * (0.00076 * (j + 1) * s),
+                rad * (0.855 - 0.078 * j),
+                ["ae895c", "a47e54", "b28b58", "a78358"][j % 4],
+                20,
             )
+        for a in (1.52, 4.98, 5.62):
+            n = UP * cos(a) + across * sin(a)
+            v = base + axis * 0.011 * s
+            m.rod(v + n * 0.043, v + n * rad * 0.73, [0.001, 0.004], "5c422a", 4)
     m.rod(p + UP * 0.167, p + UP * 0.262 + across * 0.153, [0.046, 0.03], "745540", 8)
     for j in range(20):
         a = tau * j / 20
@@ -333,23 +338,45 @@ def stabilize(m, clumps):
         tube(m, x, min(11.67, max(0.67, y + np.sign(y - stream(x)) * 0.98)), i)
     for sign in (1, -1):
         for lo, hi in ((0.5, 3.33), (3.39, 6.5), (6.56, 9.34), (9.39, 12.12)):
-            pts = [
-                foot(x, stream(x) + sign * (1.77 + 0.042 * sin(x * 4)))
-                + UP * (0.015 + 0.014 * cos(7 * x))
-                for x in np.linspace(lo, hi, 24)
-            ]
+            # Follow a contour across each bank. Seat the bottom half in the
+            # soil instead of tracing the vertical noise at constant offset.
+            pts = []
+            for x in np.linspace(lo, hi, 36):
+                y = stream(x) + sign * np.linspace(1.1, 2.42, 180)
+                height = -0.186 + 0.054 * sin(x * 2.4) + 0.018 * cos(x * 6)
+                t = np.argmin(abs(ground(x, y) - height))
+                pts.append(foot(x, y[t]) + 0.004 * UP)
+            pts = np.array(pts)
+            for _ in range(3):
+                pts[1:-1] = 0.25 * (pts[2:] + 2 * pts[1:-1] + pts[:-2])
             if any(p[1] > 11.78 for p in pts):
                 continue
-            m.tube(pts, 0.118, "b59a69", 9, mat="fiber", size=(24, 88))
+            m.tube(pts, 0.118, "b8985c", 14, mat="fiber", size=(40, 128))
+            for k in range(12):
+                a = k * tau / 12
+                # Loose strands twist around the straw core beneath the lashings.
+                strand = [
+                    b
+                    + np.array([0, 0.12 * cos(a + j * 0.16), 0.12 * sin(a + j * 0.16)])
+                    for j, b in enumerate(pts)
+                ]
+                m.tube(
+                    strand,
+                    0.004,
+                    ["c4a268", "917147", "a38a61"][k % 3],
+                    3,
+                    caps=False,
+                    size=(5, 8),
+                )
             for j, b in enumerate(pts[1:-1]):
                 axis = pts[j + 2] - pts[j]
                 m.rod(
-                    b - 0.028 * axis, b + 0.028 * axis, 0.122, "806441", 9, caps=False
+                    b - 0.037 * axis, b + 0.037 * axis, 0.122, "6f5435", 12, caps=False
                 )
-                if j % 5 == 0:
+                if j % 7 == 0:
                     a = b + np.array([0, -sign * 0.118, 0])
                     m.rod(a - 0.23 * UP, a + 0.175 * UP, 0.031, "755431", 5)
-                if j % 7 == 1:
+                if j % 10 == 1:
                     q = foot(b[0], b[1] - 0.27 * sign)
                     v = q + xy(j, 0.07, m.r.uniform(0.32, 0.64))
                     m.rod(q - 0.14 * UP, v, [0.026, 0.019], "896347", 6)
