@@ -116,7 +116,7 @@ private func step(
   let pose = PoseEstimate(
     time: 1, state: .locked, body: body, camera: body, velocity: .zero, error: 0.015,
     confidence: 0.9)
-  let telemetry = Telemetry(receivedAt: 1, flight: .flying, motorsOn: true, batteryPercent: 90)
+  var telemetry = Telemetry(receivedAt: 1, flight: .flying, motorsOn: true, batteryPercent: 90)
   func speed() -> Double {
     DriftControl.speed(
       direction: east, request: 0.62, pose: pose, telemetry: telemetry,
@@ -130,6 +130,9 @@ private func step(
       }
     }
   }
+  #expect(speed() == 0)  // no controller reading
+  telemetry.height = p.y - world.launch.position.y
+  telemetry.velocity = .zero
   let clear = speed()
   #expect(clear > 0 && clear <= 0.62)
   map.mark(Key(p + east * 0.62), solid: true)
@@ -240,4 +243,65 @@ func measuredVelocitiesNeverProduceAnIllegalBend() throws {
   #expect(d.waited(at: 1.5) == 1.5)
   #expect(step(&d, time: 2.1).velocity == .zero)
   #expect(d.expired)
+}
+
+@Test func clearAlongWishCanStillFailTheVisualBrakeOrAltitudeCheck() {
+  let world = SimulatedWorld()
+  var map = Volume(space: world.space, launch: world.launch.position)
+  let p = Point(0, 1.28, 0)
+  for x: Int32 in -8...8 {
+    for y: Int32 in 4...11 {
+      for z: Int32 in -4...3 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  let body = SimulatedWorld.pose(at: p, yaw: 0)
+  func speed(rate: Point, discrepancy: Double) -> Double {
+    let fix = PoseEstimate(
+      time: 0, state: .locked, body: body, camera: body, velocity: rate,
+      error: 0.02, confidence: 0.9)
+    let telemetry = Telemetry(
+      receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90,
+      height: p.y - world.launch.position.y + discrepancy, velocity: .zero)
+    return DriftControl.speed(
+      direction: Point(1, 0, 0), request: 0.05, pose: fix, telemetry: telemetry,
+      profile: SimulatedWorld.profile, map: map, now: 0)
+  }
+  #expect(speed(rate: .zero, discrepancy: 0) > 0)
+  #expect(speed(rate: Point(0, 0, 0.24), discrepancy: 0) == 0)
+  #expect(speed(rate: .zero, discrepancy: 0.3) == 0)
+}
+
+@Test func bothMeasuredStopsMustFitTheConfirmedOutlineEvenWhenTheWishIsShort() throws {
+  let world = SimulatedWorld()
+  var map = Volume(space: world.space, launch: world.launch.position)
+  let p = Point(0, 1.28, 0)
+  for x: Int32 in -12...12 {
+    for y: Int32 in 1...15 {
+      for z: Int32 in -12...12 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  let lot = AreaProposal(
+    id: "lot", name: "room", source: .parcel,
+    outline: [[-2, -2], [1.05, -2], [1.05, 2], [-2, 2]], error: 0.1)
+  let area = try #require(lot.confirmedByPersonPress(shown: lot, at: 0))
+  let mission = Mission(scan: [area], mayFly: [area], heightLimit: 3)
+  map.mission = mission
+  let body = SimulatedWorld.pose(at: p, yaw: 0)
+  func allowed(_ visual: Double, _ fc: Double, requested: Double = 0.04) -> Double {
+    let fix = PoseEstimate(
+      time: 1, state: .locked, body: body, camera: body, velocity: east * visual,
+      error: 0.02, confidence: 0.9)
+    let t = Telemetry(
+      receivedAt: 1, flight: .flying, motorsOn: true, batteryPercent: 90,
+      height: p.y - map.launch.y, velocity: east * fc)
+    return DriftControl.speed(
+      direction: east, request: requested, pose: fix, telemetry: t,
+      profile: SimulatedWorld.profile, map: map, now: 1)
+  }
+  #expect(allowed(0, 0) > 0)
+  #expect(allowed(0.3, 0) == 0)
+  #expect(allowed(0, 0.3) == 0)
+  let slower = allowed(0, 0, requested: 0.6)
+  #expect(slower > 0 && slower < 0.3)
+  #expect(allowed(0, .nan) == 0)
 }

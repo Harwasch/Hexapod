@@ -165,38 +165,12 @@ struct DriftControl {
     direction v: Point, request: Double, pose: PoseEstimate, telemetry: Telemetry,
     profile: DroneProfile, map: Volume, now: Double
   ) -> Double {
-    guard let p = pose.body?.position, pose.source == .camera,
+    guard pose.source == .camera,
       pose.forRecovery(at: now) || map.allowsTransit(pose, at: now, profile: profile),
-      let brake = profile.fullStick?.braking, brake > 0, request.isFinite, request > 0
+      let sweep = BrakeSweep(
+        pose: pose, telemetry: telemetry, profile: profile, launch: map.launch, now: now)
     else { return 0 }
-    let age = now - min(pose.time, telemetry.receivedAt)
-    let cruise = profile.simulated ? profile.speedCap : min(1.5, profile.speedCap)
-    let cap = min(cruise, map.speedLimit(at: p, along: v))
-    var speed = min(request, cap * pose.confidence)
-    let extent = profile.halfExtents
-    let radius = hypot(extent.x, extent.z)
-    let box = Point(radius, extent.y, radius) + 0.08
-    while speed > 0.01 {
-      let radius = pose.sweepBound(age: age, speed: speed, braking: brake, wind: profile.wind)
-      let length = speed * (0.35 + age) + speed * speed / (2 * brake)
-      let position = pose.positionBound(age: age)
-      let extra = position > 0.20 && map.atlas != nil ? position : 0
-      let envelope =
-        box + radius + extra + length * hypot(v.x, v.z) * sin(0.15 + 0.1 * (0.35 + age))
-      guard envelope.sane else { return 0 }
-      if map.freeTravel(from: p, along: v, halfExtents: envelope, limit: length) == length,
-        map.freeTravel(from: p + v * length, along: -v, halfExtents: envelope, limit: length)
-          == length
-      {
-        return min(
-          speed,
-          pose.motionLimit(
-            age: age, clearance: radius, travel: length, braking: brake, cap: cap,
-            wind: profile.wind))
-      }
-      speed *= 0.75
-    }
-    return 0
+    return sweep.speed(along: v, request: request, in: map)
   }
 }
 

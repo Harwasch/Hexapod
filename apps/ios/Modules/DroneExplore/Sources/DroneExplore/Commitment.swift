@@ -68,6 +68,7 @@ struct Recovery {
 }
 
 enum CameraPass: Equatable {
+  case room(Int)
   case approach(Point)
   case station(Point)
   case strip(Point)

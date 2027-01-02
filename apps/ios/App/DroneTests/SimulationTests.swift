@@ -27,7 +27,7 @@ import Testing
       return made
     }
     let safety = try #require(watched.withLock { $0 })
-    var lastReason = "", tries = 0
+    var lastReason = "", tries = 0, lastNote = 0.0
     var said = [String]()
     func say(_ text: String) {
       said.append(text)
@@ -56,9 +56,15 @@ import Testing
         if let at { moved += sqrt(dot(p - at, p - at)) }
         at = p
       }
-      let reason = "\(String(describing: await safety.decision?.reason)) \(now.canLaunch) \(now.area != nil)"
-      if reason != lastReason { note("\(clock()) \(reason) \(now.progress.coverage) \(at ?? .zero)") }
-      lastReason = reason
+      let reason = "\(String(describing: await safety.decision?.reason))"
+      if Int(clock()) / 10 != Int(lastNote) / 10 {
+        lastNote = clock()
+        note("\(Int(clock())) \(reason) \(now.progress.coverage) \(cloud.points.count) \(moved) \(at ?? .zero)")
+      }
+      if now.flow.stage.rawValue == "Landing", lastReason != "Landing" {
+        say("\(clock()) \(reason)")
+      }
+      lastReason = now.flow.stage.rawValue
       if now.flow.stage == .place, !placed {
         placed = true
         try await mission.place(

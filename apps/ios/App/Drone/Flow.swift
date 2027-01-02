@@ -138,6 +138,8 @@ struct DroneFlow: Sendable {
   private var lastClock = -Double.infinity
   private var lastPose = -Double.infinity
   private var lastPhase = FlightWish.Phase.hover
+  /// When it last flew somewhere or turned.
+  private var moved: Double?
   private var tracking = PoseEstimate.State.searching
   private var connected = false
   /// This run of the app has heard from the drone.
@@ -362,12 +364,22 @@ struct DroneFlow: Sendable {
       stage = .lock
     } else {
       switch lastPhase {
-      case .turn: stage = .turn
-      case .explore: stage = .explore
-      case .goHome: stage = .home
-      case .land, .done, .hover: stage = .lock
+      case .turn: move(.turn, at: now)
+      case .explore: move(.explore, at: now)
+      case .goHome: move(.home, at: now)
+      // It stops for every picture and every look ahead. That is part of exploring, not news.
+      case .land, .done, .hover:
+        guard let moved, now - moved < 3, [.turn, .explore, .home].contains(stage) else {
+          stage = .lock
+          return
+        }
       }
     }
+  }
+
+  private mutating func move(_ next: DroneStage, at now: Double) {
+    stage = next
+    moved = now
   }
 
   mutating func swap(_ saved: Data) {

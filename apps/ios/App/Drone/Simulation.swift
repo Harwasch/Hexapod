@@ -24,7 +24,7 @@ actor SimulatedFlight: Drone, DroneDecoder, DroneTracking {
     var still = SimulatedWorld.profile
     still.wind = 0.12
     profile = still
-    drone = SimulatedDrone(world: world, clock: .realTime, profile: still)
+    drone = SimulatedDrone(world: world, clock: .realTime, readings: .perfect, profile: still)
   }
 
   // MARK: The drone
@@ -133,7 +133,7 @@ struct SimulatedPlace: Sendable {
     }
   ) -> DroneMission {
     let flight = SimulatedFlight(world)
-    let explorer = DroneExplorer()
+    let explorer = DroneExplorer(tour: true)
     return DroneMission(
       aircraft: flight, tracking: flight, explorer: explorer, decoder: flight, preview: preview,
       flow: flow, ceiling: room.flightCeiling, map: { await explorer.missionMap() },
