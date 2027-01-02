@@ -22,10 +22,8 @@ with open(root+"/events","wb") as err,open(root+"/poses","wb") as out:
     subprocess.run([root+"/program/.build/release/Replay"],input=data.getvalue(),stderr=err,stdout=out,check=True)
 PY
 # Complete the entire development set in the same bounded queue slot.
-if [[ ! -e "$A/dev.csv" ]]; then
+if [[ ! -e "$A/all-views/dev.csv" ]]; then
   clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$P/../Propose.cpp" -o "$A/proposal"
   (cd "$P"; "$PY" -B -m unittest test_proof.py)
   "$PY" -B "$P/collect.py" "$A" dev
-  "$PY" -B "$P/collect.py" "$A" 0 78
-  "$PY" -B "$P/report.py" "$A" dev
 fi

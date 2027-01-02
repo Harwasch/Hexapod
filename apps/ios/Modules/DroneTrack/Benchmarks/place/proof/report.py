@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+
 import rules
 from collect import CHECK, DEV
 
@@ -221,7 +222,19 @@ def main(root, phase):
     with (root / f"{phase}-wrong.csv").open("w") as f:
         events = csv.writer(f)
         events.writerow(
-            ["name", "scene", "i", "scan", "mode", "rule", "errorM", "limitM", "errorRad", "limitRad", "overM"]
+            [
+                "name",
+                "scene",
+                "i",
+                "scan",
+                "mode",
+                "rule",
+                "errorM",
+                "limitM",
+                "errorRad",
+                "limitRad",
+                "overM",
+            ]
         )
         rows = score(root, names, events)
     if phase == "dev":

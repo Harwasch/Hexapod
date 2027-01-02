@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation as R
 
 FLIP = np.array([1, -1, -1])
 EDGE = 112
+SCAN_EDGE = 160
 
 
 def partition(images, proof):
@@ -20,20 +21,19 @@ def partition(images, proof):
 
 
 def key_part(key, proof):
-    # Even keys reserve their outer strips for the verifier too, so it can
-    # look for rivals in EVERY reference. Odd keys are entirely withheld.
+    # Keep both optical channels in every view, including sparse scans.
     out = bytearray(key)
     a = 640 * 480
-    cols = (np.arange(640) < 96) | (np.arange(640) >= 544)
+    cols = (np.arange(640) < SCAN_EDGE) | (np.arange(640) >= 640 - SCAN_EDGE)
     np.frombuffer(out, np.uint8, a, 64).reshape(480, 640)[:, cols != proof] = 128
     np.frombuffer(out, "<f4", a, 64 + a).reshape(480, 640)[:, cols != proof] = 0
     return out
 
 
 def proposals(binary, keys, images, lenses, control=False, sigma=0.02):
-    # Keep even views for the global proposal. No packet information crosses.
+    # No packet information crosses.
     if not control:
-        keys = [key_part(key, False) for key in keys[::2]]
+        keys = [key_part(key, False) for key in keys]
         images = partition(images, False)
     data = io.BytesIO()
     data.write(
@@ -77,7 +77,10 @@ def reference(key, k):
     a = 640 * 480
     img = np.frombuffer(key, np.uint8, a, 64).reshape(480, 640)
     depth = np.frombuffer(key, "<f4", a, 64 + a).reshape(480, 640)
-    uv, d = features(img, 1200)
+    # Match the flight's sampling pitch. No interpolation crosses from the
+    # other half of the split because its pixels are already masked.
+    uv, d = features(cv2.resize(img, (480, 360), interpolation=cv2.INTER_AREA), 800)
+    uv = (uv + 0.5) * (4 / 3) - 0.5
     x, y = np.rint(uv).astype(int).T
     z = depth[y, x]
     lo = cv2.erode(depth, np.ones((3, 3), np.uint8))[y, x]
@@ -267,10 +270,7 @@ def witness(image, views, camera, sigma):
 
 def measure(keys, images, lenses, sigma=0.02):
     scan = lens(lenses[1], 640, 480)
-    views = [
-        reference(key if i % 2 else key_part(key, True), scan)
-        for i, key in enumerate(keys)
-    ]
+    views = [reference(key_part(key, True), scan) for key in keys]
     views = [v for v in views if len(v[0]) >= 6]
     camera = lens(lenses[0], 480, 270)
     out = np.full((len(images), 12), np.nan)

@@ -12,9 +12,10 @@ import cv2
 import numpy as np
 import phone
 import tum
+from scipy.spatial.transform import Rotation
+
 from collect import BASE, CHECK, DEV
 from report import outcomes
-from scipy.spatial.transform import Rotation
 
 
 def components(keys):
@@ -134,6 +135,20 @@ def trial(args, rec=None):
     for label, keys, sig in variants(rec):
         p, trace = replay(root, rec, keys, sig)
         out = outcomes(p, truth, ok, p[:, 7], p[:, 7], p[:, 8])
+        for i in np.flatnonzero(out[2]):
+            with (root / f"miss-{name}.csv").open("a") as f:
+                csv.writer(f).writerow(
+                    [
+                        name,
+                        label,
+                        i,
+                        out[5][i],
+                        p[i, 7],
+                        out[6][i],
+                        p[i, 8],
+                        int(out[5][i] > p[i, 7]),
+                    ]
+                )
         for scope, mask in (("all", np.ones(len(ok), bool)), ("covered", cover)):
             row = {
                 "seq": name,

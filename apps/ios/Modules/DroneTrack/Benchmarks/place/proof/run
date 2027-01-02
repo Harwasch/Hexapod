@@ -24,11 +24,15 @@ case "$1" in
     "$PY" -B "$P/diagnose.py" "$A" > "$A/why"
   ' ;;
   check) exec "$D/bin/compile" timeout 1100 bash -euc '
-    test -s "$A/dev.csv"
+    test -s "$A/all-views/dev.csv"
     "$PY" -B "$P/collect.py" "$A" check
     "$PY" -B "$P/report.py" "$A" check
   ' ;;
-  [0-9]*) exec "$D/bin/compile" timeout 1100 "$PY" -B "$P/collect.py" "$A" "$@" ;;
+  [0-9]*) exec "$D/bin/compile" timeout 1100 bash -euc '
+    test -s "$A/all-views/dev.csv"
+    "$PY" -B "$P/collect.py" "$A" "$1" "$2"
+    if [[ "$2" == 624 ]]; then "$PY" -B "$P/report.py" "$A" sim; fi
+  ' batch "$1" "$2" ;;
   score) shift; exec "$D/bin/compile" timeout 420 "$PY" -B "$P/report.py" "$A" "$@" ;;
   *) exit 2 ;;
 esac

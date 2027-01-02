@@ -5,10 +5,11 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import attacks
 import cv2
-import evidence
 import numpy as np
+
+import attacks
+import evidence
 
 DEV = ("1_xyz", "1_rpy", "1_desk")
 CHECK = (
@@ -60,21 +61,17 @@ def channels(keys, k):
 
     # Split the scan BEFORE optical flow, including the other endpoint
     # of each triangulation. Preserve timestamps for the same drift proxy.
-    def stripped(i, key, proof):
+    def stripped(key, proof):
         key = bytearray(key[: 64 + 640 * 480])
         img = np.frombuffer(key, np.uint8, 640 * 480, 64).reshape(480, 640)
-        if i % 2:
-            if not proof:
-                img[:] = 128
-        else:
-            col = np.arange(640)
-            img[:, ((col < 96) | (col >= 544)) != proof] = 128
+        col = np.arange(640)
+        edge = evidence.SCAN_EDGE
+        img[:, ((col < edge) | (col >= 640 - edge)) != proof] = 128
         return key
 
     yield "depth", keys, keys, 0.02
     a, b = [
-        rgb([stripped(i, key, proof) for i, key in enumerate(keys)], k[1])
-        for proof in [False, True]
+        rgb([stripped(key, proof) for key in keys], k[1]) for proof in [False, True]
     ]
     yield "rgb", a, b, 0.08
 
@@ -108,16 +105,31 @@ def collect(task):
     return name, len(images)
 
 
-if __name__ == "__main__":
-    root = Path(sys.argv[1])
-    group = sys.argv[2]
-    names = (
-        DEV
-        if group == "dev"
-        else CHECK
-        if group == "check"
-        else range(int(group), int(sys.argv[3]))
-    )
+def batch(root, names):
     with ProcessPoolExecutor(4) as pool:
         for result in pool.map(collect, ((name, root) for name in names)):
             print(*result, flush=True)
+
+
+def development(root):
+    import report
+
+    out = root / "all-views"
+    if not (out / "dev.csv").exists():
+        out.mkdir(exist_ok=True)
+        (out / "proposal").symlink_to((root / "proposal").resolve())
+        batch(out, [*DEV, *range(78)])
+        report.main(out, "dev")
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1])
+    group = sys.argv[2]
+    if group == "dev":
+        development(root)
+    elif group == "check":
+        development(root)
+        batch(root, CHECK)
+    else:
+        assert (root / "all-views/dev.csv").exists()
+        batch(root, range(int(group), int(sys.argv[3])))
