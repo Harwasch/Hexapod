@@ -264,7 +264,12 @@ def rotation_fields(root, tracker):
         rb"(?m)(?:^  /// [^\n]*\n)+  public var turnLimit(?:: Double\?| = Double\.infinity)\n",
         b"", extended,
     )
-    if count != 2 or stripped != old:
+    # Hold C fixed across the guard pair. The older data contract also
+    # predates PlaceProof and the optional PoseEstimate.place field.
+    if hashlib.sha256(old).hexdigest() == "12912edc823ea90f7fc369d2d2e5a873ca88d8e833a00fbad289498cfb5c491f":
+        if hashlib.sha256(stripped).hexdigest() != "a1f03ca1bfecf8326efa4917a2d605366ab0460b6411ddc3af5a64b77031f29c":
+            raise ValueError("Unreviewed place-proof interface")
+    elif count != 2 or stripped != old:
         raise ValueError("Unreviewed guard/tracker rotation interface")
     path.write_bytes(extended)
 
@@ -414,6 +419,8 @@ def build(
     world = (root / "DroneSimulated/World.swift").read_text()
     if (root / "DroneSimulated/HomePlans.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_PLANS"])
+    else:
+        flags.extend(["-Xswiftc", "-DSORTIE_LEGACY_PLANT"])
     if (root / "DroneSimulated/People.swift").exists():
         flags.extend(["-Xswiftc", "-DSORTIE_PEOPLE"])
     if "public enum ThinObjects:" in world:

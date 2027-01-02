@@ -39,7 +39,8 @@ def test_paired_run_has_exactly_the_requested_flights(tmp_path, monkeypatch):
 
     def battery(base, site, seconds, **options):
         wind = json.loads(options["inputs"].read_text())
-        assert set(wind) == {"wind"}
+        assert set(wind) == {"wind", "legacy_air"} and wind["legacy_air"] == 1
+        assert options["timeout_seconds"] == (100 if seconds == 30 else 200)
         return site, options["ceiling"], seconds, wind["wind"]
 
     calls = []

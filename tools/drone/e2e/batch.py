@@ -201,6 +201,7 @@ def fly(
     draught_start=None,
     draught_direction=None,
     inputs=None,
+    timeout_seconds=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -393,8 +394,14 @@ def fly(
         if ceiling:
             log.write((ceilings.label(ceiling) + "\n").encode())
             log.flush()
+        argv = [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"]
+        if timeout_seconds is not None:
+            # GNU timeout bounds the pilot and its codec child as one process group.
+            if type(timeout_seconds) is not int or timeout_seconds <= 0:
+                raise ValueError("Expected a positive pilot deadline")
+            argv = ["timeout", "-k", "3", str(timeout_seconds), *argv]
         code = subprocess.run(
-            [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
+            argv,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -414,7 +421,7 @@ def fly(
             # Legacy survey output has its own schema.
             outcome["assumptions"] = record
             path.write_text(json.dumps(outcome, sort_keys=True))
-    if ceiling:
+    if ceiling and code == 0:
         ceilings.seal(folder, ceiling)
     exits.record(folder, code, ceilings.label(ceiling) + "\n" if ceiling else "")
     print(

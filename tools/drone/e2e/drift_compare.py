@@ -38,10 +38,11 @@ def fly(root, guard, seconds):
                     elif not link.samefile(dest / filename):
                         raise ValueError(f"Mixed builds in {base}")
                 inputs = base / "inputs.json"
-                inputs.write_text(json.dumps({"wind": speed}))
+                inputs.write_text(json.dumps({"wind": speed, "legacy_air": 1}))
                 for site in ("homes:1", "homes:4"):
                     job = pool.submit(batch.fly, base, site, seconds, scan_person="follow",
-                                      land_person="none", ceiling=ceiling, inputs=inputs)
+                                      land_person="none", ceiling=ceiling, inputs=inputs,
+                                      timeout_seconds=100 if seconds == 30 else 200)
                     jobs.append((job, arm, site))
             for job, arm, site in jobs:
                 measure(job.result(), arm, site, guard, seconds, speed)
@@ -93,8 +94,13 @@ def measure(folder, arm, site, guard, seconds, speed):
     for k, prefix in (sensitivity.REFS | {"A": GUARDS[guard], "C": TRACKERS[guard]}).items():
         if not refs[k].startswith(prefix):
             raise ValueError(f"Wrong {k} at {folder}")
-    row = sensitivity.observe(folder, site, arm, "wind", {"wind": speed})
     outcome = json.loads((folder / "outcome.json").read_text())
+    treatment = {"wind": speed}
+    if "air" in outcome:
+        if outcome["air"]["model"] != "legacy-flying-only":
+            raise ValueError("Use air_trials.py for through-touchdown results")
+        treatment["legacy_air"] = 1
+    row = sensitivity.observe(folder, site, arm, "wind", treatment)
     if (outcome["requestedSeconds"] != seconds or outcome["seed"] != int(site.split(":")[1])
             or outcome["readings"] != "realistic"):
         raise ValueError(f"Wrong battery at {folder}")

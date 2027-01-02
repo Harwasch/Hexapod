@@ -188,3 +188,15 @@ def test_turn_limits_join_only_adds_two_tracker_fields(tmp_path):
     assert all(p.read_bytes() == content for p, content in before.items() if p != seams)
     compare.rotation_fields(tmp_path, tracker)
     assert seams.read_bytes().count(b"public var turnLimit") == 2
+
+
+def test_old_guard_with_same_tracker_changes_only_simulation_seams(tmp_path):
+    import compare
+
+    guard, tracker = map(compare.revision, ("1d917cd54", "ea9853aa5"))
+    sources(tmp_path, "DroneKit", guard)
+    before = {f: f.read_bytes() for f in tmp_path.rglob("*.swift")}
+    compare.rotation_fields(tmp_path, tracker)
+    seams = tmp_path / "DroneKit/Seams.swift"
+    assert seams.read_bytes() == compare.source(tracker, "DroneKit/Sources/DroneKit/Seams.swift")
+    assert all(p.read_bytes() == content for p, content in before.items() if p != seams)

@@ -1523,7 +1523,7 @@ the geometric score intact, marks blur unavailable and returns failure.
 
 [Assumptions and bench crosswalk](../../../docs/drone/ASSUMPTIONS.md) is generated from
 [`assumptions.json`](../sim/assumptions.json). Use a flat JSON override such as
-`{"climb_draught":0.08}` with `batch.py --assumptions FILE`. The pinned simulator
+`{"wind":0.12}` with `batch.py --assumptions FILE`. The pinned simulator
 receives the resolved values at startup. The pilot reports the inventory SHA-256
 and numeric overrides. Reusing a battery with different assumptions fails.
 Historical non-pinned simulators cannot use aircraft overrides.
@@ -1551,11 +1551,36 @@ The brake treatments cap deceleration at 0.9, 0.84 and 0.63 m/s², the latter tw
 112.5 ms. Separately, delay-ref and delay+50 impose 350 and 525 ms of
 command transport before the actuator responds. These test the full fixed
 guard reaction allowance and 1.5 times that allowance. The normal plant
-has zero transport delay and two response filters. The residual wind test applies 0.675 m/s after climb against a 0.45 m/s
+has zero transport delay and two response filters. The residual wind test applies 0.675 m/s from lift-off against a 0.45 m/s
 allowance. During climb the separate 0.45 m/s unopposed draught is our choice.
-The smaller 0.08 m/s enclosed-room case is also an assumption. The direction in
+The smaller 0.12 m/s closed-room residual is a guess for all three phases. The direction in
 both cases is world +X. Both commands also sample sustained drift from 0.05 to
 0.40 m/s in 0.05 m/s increments. The contact list records the first control tick
 with zero clearance when available. Swept contact can occur between samples.
 Coverage after contact is diagnostic only. Sampled endpoints cannot establish the exact
 physical failure threshold. Reports retain all failed launches and contacts.
+
+### Simulated wind through touchdown
+
+Use `{"wind":0.12}` for sustained +X residual velocity in m/s.
+The ordinary still-air control uses zero. The residual starts on lift-off.
+Set `wind_after_hover` to 1 to delay it until the first flying step.
+Set `gusts` to 1 for seeded 0.65 s pulses of (+0.34, 0, −0.12) m/s every
+two seconds. A pulse adds to the steady value and can exceed the guard
+allowance. The pulse clock starts at take-off even with delayed onset.
+Climb yaw and horizontal errors use the scene seed on a separate stream.
+A positive `climb_draught` overrides X speed on the automatic climb only.
+
+The landing assumption spans perfect horizontal hold (`landing_residual` 0)
+to full drift (1, the default). Use `{"wind":0.45,"legacy_air":1}` to
+replay the older model. The outcome names the model in `air.model` and
+records overrides in `assumptions`. The first swept contact and time come
+from the integration loop. Outside means touchdown farther than 1.31 m
+horizontally from launch. An unfinished landing has no outside result.
+
+For the paired matrix run `air_trials.py DIR --guard new --start climb`
+through the compile queue, one job per combination of `old` or `new` and
+`climb` or `hover`. Each process gets 100 s. Only exit zero is scorable.
+Render the tables with `air_trials.py DIR`. Use `air_check.py BASELINE`
+through the same queue for the open-floor check. Generate the still-air
+baseline once with the test-only revision 39ecddb53 and preserve it.

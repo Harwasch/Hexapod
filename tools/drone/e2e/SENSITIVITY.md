@@ -28,6 +28,8 @@ Do not interpret contact-free samples as a safe operating envelope.
 Each row uses only launched flights with a single sustained wind override.
 The time is the first 20 Hz tick with zero hull clearance at that speed.
 
+**In this first table the draught stopped at the touchdown command, before descent.**
+
 | Site (guard 1d917cd54) | Arm | Prior tested speed without contact | Lowest tested speed with contact | Time | Time at 0.675 m/s |
 |---|---|---:|---:|---:|---:|
 | homes:1 | Real parts | 0.15 m/s | 0.20 m/s | 14.25 s | 6.75 s |
