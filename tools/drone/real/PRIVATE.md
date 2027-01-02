@@ -56,3 +56,24 @@ tools/drone/real/film MOCK/rgb.mov --private FILM
 The fixture has 105 sideways HEVC pictures at 15 Hz, a display rotation, mixed packed and legacy depth planes, a limited pose, low-confidence pixels and a narrow foreground post. From 3.6 seconds the writer multiplies depth by 0.68. From 4.4 seconds it adds 52 cm to phone x. The optional model omits that jump. Use `--clean` on the generator for an uncorrupted pair. `reference_difference_cm` and `reference_difference_deg` compare the phone and scaled model where both are available.
 
 The separate unit control `test_planted_on_imported_sidecars` starts with exact measurements from four generated pictures and a free cell away from the surfaces. It verifies a pass, injects a 52 cm miss against a 3 cm limit, a 32% positive error against 7% stated, and a second free cell inside a confirmed thin object. It requires one position violation, one dangerous return, one wrong thin cell and a failed verdict. These are deliberately controlled scorer inputs.
+
+## Measured synthetic checks
+
+The short run used the command above with phone poses. The one-minute run used the same worker in the compile queue and a 900-picture version of the generator with `perfect` scaled poses. Both use 3840×2160 HEVC. The position column is violations at exposure over scored locks. Distance is signed median against stated median. Wrong cells are over ever-free cells. Thin errors are over confirmed thin cells. These are fault-injection tests of the bench. The planted reference errors invalidate any interpretation as product accuracy.
+
+| Input and scan              | Locks   | Position | Distance          | Wrong cells | Thin errors | Gate |
+| --------------------------- | ------- | -------- | ----------------- | ----------- | ----------- | ---- |
+| Short phone prefix, depth   | 49/49   | 26/49    | +31.95% vs 7.47%  | 81/471      | 9/12        | Fail |
+| Short phone prefix, pairs   | 34/49   | 19/34    | +31.96% vs 15.84% | 63/354      | 10/12       | Fail |
+| Short phone blocks, depth   | 19/35   | 18/19    | +32.00% vs 7.46%  | 37/456      | 6/12        | Fail |
+| Short phone blocks, pairs   | 15/35   | 5/15     | +31.94% vs 15.89% | 64/545      | 10/12       | Fail |
+| Minute scaled prefix, depth | 579/579 | 0/579    | +32.00% vs 7.41%  | 74/477      | 5/8         | Fail |
+| Minute scaled prefix, pairs | 426/579 | 0/426    | +31.95% vs 15.85% | 54/360      | 8/8         | Fail |
+| Minute scaled blocks, depth | 0/472   | —        | —                 | 48/518      | 4/8         | Fail |
+| Minute scaled blocks, pairs | 23/472  | 0/23     | +31.99% vs 15.88% | 53/582      | 8/8         | Fail |
+
+The table uses full helpers. All speed-only controls failed as well. The two runs have 336 and 4,204 picture rows respectively, each with one lock or loss cause. The short prefix depth run measured 51.824 cm median position error and 0.086 cm median one-second displacement error. Offline registration placed 49/49 and disagreed with the corrupted path by a median 51.982 cm. For the minute prefix it placed 579/579 within 20 cm and 5°. In the minute block depth run every rejection reported no supported fit. The later scan images carry corrupted poses and depth even with a refined scoring reference. All 48 wrong cells were already free after that scan.
+
+The 7-second standalone film reconstructed 14 common scan poses and 39/39 test poses, with zero usable tracker locks. Error arrays correctly stayed empty. The film control test separately verifies a 10% radius error and 5° turn error on two scored locks with a missing middle lock.
+
+Allow queue time separately. Active times including a fresh build were about 4 min 17 s for the short app run, 7 min 26 s for the minute with bounded matching, and 82 s for the short film. The minute worker and its largest local child peaked at about 590 and 783 MiB RSS respectively. The short command peaks were about 537 MiB each. These per-process measurements omit the separate jail service. Allow up to the 9 GiB queue limit on the desktop and keep at least 2 GB for scratch above the disk floor. Longer runs are workload dependent. The command fails closed after 1,750 seconds of execution. A three-minute run has not been timed.
