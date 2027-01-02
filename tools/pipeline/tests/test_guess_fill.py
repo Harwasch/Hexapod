@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -175,6 +176,51 @@ def test_failures_preserve_all_map_bytes(
     assert sum("skipped" in line for line in wall.lines) == 1 and "skipped" in wall.lines[-1]
     if failure == "hung":
         assert "timed out" in wall.lines[0]
+
+
+def test_depth_that_fails_beside_the_model_gets_the_card_to_itself(
+    wall: Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _model(wall, "import time; time.sleep(30)")
+    for path in more_partners.maps(wall.work_dir):
+        path.unlink()
+    children = []
+    start, ordinary = guess_fill.Guesser.start, wall.run
+
+    def launch(guesser: guess_fill.Guesser) -> None:
+        start(guesser)
+        assert guesser._child is not None
+        children.append(guesser._child)
+
+    def depth(argv: list[str]) -> None:
+        ordinary(argv)
+        if argv[0] == "DensifyPointCloud" and "--fusion-mode" in argv:
+            half = wall.work_dir / "depth0000.dmap"
+            assert not half.exists()
+            half.write_bytes(b"half")
+            if children[0].poll() is None:
+                raise subprocess.CalledProcessError(1, argv)
+
+    wall.params["refine"] = False
+    monkeypatch.setattr(guess_fill.Guesser, "start", launch)
+    monkeypatch.setattr(wall, "run", depth)
+    model_scan.openmvs(cast(StageContext, wall))
+    runs = [c for c in wall.commands if "--fusion-mode" in c]
+    assert len(runs) == 2 and runs[0] == runs[1]
+    assert wall.commands[-1][0] == "TextureMesh"
+    assert sum("estimating again without it" in line for line in wall.lines) == 1
+
+
+def test_depth_that_fails_alone_still_fails(wall: Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(argv: list[str]) -> None:
+        wall.commands.append(argv)
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(wall, "run", fail)
+    guesser = guess_fill.Guesser(cast(StageContext, wall))
+    with pytest.raises(subprocess.CalledProcessError):
+        guesser.beside(["DensifyPointCloud"])
+    assert len(wall.commands) == 1
 
 
 def test_raising_before_fill_reaps_the_process_group(

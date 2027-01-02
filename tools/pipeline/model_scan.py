@@ -238,7 +238,11 @@ def openmvs(
             _progress(ctx, "mesh", index, len(mesh))
             if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
                 continue
-            ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+            argv = command if index == 0 else [*command, "--max-threads", threads]
+            if guesser is not None and index == estimated:
+                guesser.beside(argv)
+            else:
+                ctx.run(argv)
             if index == 0:
                 _say_no_points(dense / "sparse")
                 if guesser is not None:
@@ -298,9 +302,9 @@ def openmvs(
         "--max-threads",
         threads,
     ]
-    if not (
-        bool(ctx.param("even_paint", False)) and even_paint.paint(ctx, paint, texture, measured)
-    ):
+    # The quick build's machine has none of the packages, and its model is soon replaced.
+    even = bool(ctx.param("even_paint", False)) and not quick
+    if not (even and even_paint.paint(ctx, paint, texture, measured)):
         texture(ctx, paint)
     return ctx.work_dir / "atlas.obj"
 

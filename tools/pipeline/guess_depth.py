@@ -14,9 +14,9 @@ from PIL import Image
 
 # Measured on three scans. Overlap gives photos at either end a more central turn.
 WIDTH, WINDOW, STEP = 1008, 24, 12
-# The photo depth shares this card and may not run out of memory: this program stops first,
-# which costs the fill, where the other way round it would cost the model.
-MEMORY_SHARE = 0.75
+# Of a 24 GB card: 3.3 GB measured at its most, whatever the scan, as it sees one window of
+# photos at a time. The photo depth beside it must always find room.
+MEMORY_SHARE = 0.25
 
 
 def predict(model: Any, directory: Path, threads: int) -> None:

@@ -127,8 +127,29 @@ class Guesser:
         self.ctx.log(f"guess depth: {last}")
         return time.monotonic() - start
 
+    def beside(self, command: list[str]) -> None:
+        """Estimate depth on the card the model shares. Should that fail while the model may
+        hold the memory, the model gives way and the depth gets the card to itself."""
+        shared = self._child is not None and self._child.poll() is None
+        before = set(more_partners.maps(self.ctx.work_dir))
+        try:
+            self.ctx.run(command)
+        except subprocess.CalledProcessError as error:
+            if not shared:
+                raise
+            self.close()
+            # A saved map would be loaded and not estimated again, whole or half-written.
+            for path in set(more_partners.maps(self.ctx.work_dir)) - before:
+                path.unlink(missing_ok=True)
+            self.ctx.log(
+                f"guess fill skipped: depth failed beside it ({error.returncode}), "
+                "estimating again without it"
+            )
+            self.ctx.run(command)
+
     def close(self) -> None:
         self._kill()
+        self._elapsed = None
         if self._watch is not None:
             self._watch.shutdown()
         if self._work is not None:

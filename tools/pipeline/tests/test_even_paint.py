@@ -11,6 +11,7 @@ from PIL import Image
 from test_mesh_lods import context, fake_openmvs, textured_obj
 
 import even_paint
+import lidar_surface
 import mesh_lods
 import model_scan
 import synthetic_scene
@@ -130,6 +131,12 @@ def test_the_empty_spot_stays_exactly_grey_even_with_a_neighbour_correction() ->
     assert (page.reshape(-1, 3)[1:] == 128).all()
 
 
+@pytest.fixture(autouse=True)
+def packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mesh image has Open3D; the machine that tests may not."""
+    monkeypatch.setattr(even_paint, "_packages", lambda: None)
+
+
 def _photos(work: Path, v: F64, f: I32, threads: int) -> even_paint.Photos:
     middle = np.full_like(v, 118.0)
     return even_paint.Photos(middle, middle - 4, middle + 4, np.full(len(v), 3, np.int32))
@@ -151,6 +158,45 @@ def test_the_default_only_runs_ordinary_paint(
     commands = [cmd for cmd, _ in calls if cmd[0] == "TextureMesh"]
     assert len(commands) == 1 and not set(FLAGS[::2]).intersection(commands[0])
     assert "even paint" not in ctx.log_path.read_text()
+
+
+def test_a_missing_package_costs_no_second_painting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing() -> None:
+        raise ModuleNotFoundError("No module named 'open3d'")
+
+    calls = fake_openmvs(monkeypatch, faces=4)
+    monkeypatch.setattr(even_paint, "_packages", missing)
+    ctx = context(tmp_path, even_paint=True)
+    model_scan.openmvs(ctx)
+    (command,) = [cmd for cmd, _ in calls if cmd[0] == "TextureMesh"]
+    assert not set(FLAGS[::2]).intersection(command)
+    assert "packages failed (ModuleNotFoundError)" in ctx.log_path.read_text()
+
+
+def test_the_quick_build_is_painted_once_the_usual_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=4)
+    monkeypatch.setattr(even_paint, "paint", lambda *_: pytest.fail("evened a quick build"))
+
+    def surface(_: Path, __: Path, target: Path, **___: float) -> dict[str, int]:
+        target.write_text("surface")
+        target.with_name("scene.mvs").write_text("scene")
+        return {}
+
+    monkeypatch.setattr(lidar_surface, "build", surface)
+    ctx = context(tmp_path, even_paint=True, surface="lidar", refine=False)
+    lidar = tmp_path / "lidar.npz"
+    lidar.touch()
+    monkeypatch.setattr(StageContext, "has_input", lambda *_: True)
+    given = StageContext.input
+    monkeypatch.setattr(
+        StageContext, "input", lambda c, name: lidar if name == "lidar.npz" else given(c, name)
+    )
+    model_scan.openmvs(ctx)
+    assert len([cmd for cmd, _ in calls if cmd[0] == "TextureMesh"]) == 1
 
 
 @pytest.mark.parametrize(("factor", "width"), [(None, 0.01), (0.5, 0.02)])

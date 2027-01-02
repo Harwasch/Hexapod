@@ -479,6 +479,14 @@ def _correct(
     return x
 
 
+def _packages() -> None:
+    """Import what the steps after the painting need, so that a missing one costs nothing."""
+    import cv2  # noqa: F401
+    import open3d  # type: ignore[import-not-found,unused-ignore]  # noqa: F401
+    import scipy.sparse.csgraph
+    import scipy.sparse.linalg  # noqa: F401
+
+
 def paint(
     ctx: StageContext,
     command: list[str],
@@ -488,7 +496,7 @@ def paint(
     """True when the fine atlas is ready. On failure let the caller paint the usual way."""
     work = ctx.work_dir
     seconds: dict[str, float] = {}
-    phase = "texture"
+    phase = "packages"
     start = time.monotonic()
 
     def next_part(name: str) -> None:
@@ -498,6 +506,8 @@ def paint(
         phase, start = name, now
 
     try:
+        _packages()
+        next_part("texture")
         texture(ctx, [*command, "--global-seam-leveling", "0", "--local-seam-leveling", "0"])
         next_part("read")
         threads = int(ctx.param("threads", 4))
