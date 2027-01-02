@@ -177,3 +177,19 @@ export HEAVY_CPUS=4 HEAVY_MEM=7G OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NU
 ```
 
 The scene is procedural, with a wall and two nearer panels. A fixed seed generates irregular marks. The renderer starts at the decoded phone crop and supplies the same split, depth screening, 10 Hz feed, compression, motion helpers, tracker and isolated offline worker as `own`. Change `--marks` and `--contrast` for detector yield, `--spread` for concentration, `--roll` and `--yaw` in degrees for appearance changes, `--gap-cm` for depth travel, `--blur` for Gaussian sigma on the 480-wide input and `--light` for background luma. These parameters affect several measured quantities at once. Compare the printed quantiles after changing them. No room measurements, pictures, poses or descriptors are required.
+
+The fixed sparse CLI preset uses seed 812, seven mark clusters, 18° roll and 9° yaw with 24 cm depth travel. It was selected from eight invented settings for sparse matches and frequent unsupported fits. It has no measured link to the appearance of a private room. The measured comparison below uses the generated prefix with depth, full helpers and tracker `f1ab79924`. The generated control covers 45/45. Offline COLMAP correctly placed 43/45. The tracker placed 0/45 and therefore 0/43 within the limit on the offline subset. All 45 losses comprise 33 without a supported fit, four on support quality and eight on the light or repeated-image check.
+
+| Offline-correct misses | Median | p95    | Maximum |
+| ---------------------- | ------ | ------ | ------- |
+| Features               | 21     | 25     | 30      |
+| Direct matches         | 11     | 13     | 15      |
+| Returned inliers       | 0      | 41.6   | 47      |
+| Match area %           | 10.42  | 14.38  | 14.58   |
+| Inlier area %          | 0      | 14.17  | 14.58   |
+| Nearest scan cm        | 24.00  | 24.56  | 24.72   |
+| View difference °      | 18.90  | 20.17  | 20.52   |
+| Laplacian variance     | 1.109  | 1.413  | 1.450   |
+| Mean luma              | 125.89 | 125.94 | 125.95  |
+
+Returned inliers may exceed direct descriptor matches because the tracker can refine against multiple views. The broader 48-mark and 28-mark integration controls placed 0/45 against 45/45 offline, predominantly failing later quality checks. The independent generated app movie with every fifth refined pose gave 49 direct scan locks in the prefix depth mode. Its prefix pictures-only mode gave 19 direct scan and three later-map locks. These are diagnostic controls only.

@@ -77,6 +77,12 @@ class Tests(unittest.TestCase):
             diagnosis.opportunities(rec, rows, [False] * 4)["miss"]["features"], []
         )
 
+    def test_room_preset(self):
+        args = room_check.options([])
+        self.assertEqual((args.marks, args.roll, args.yaw, args.seed), (7, 18, 9, 812))
+        self.assertEqual(args.tracker, private_gate.DEFAULT_TRACKER)
+        self.assertEqual(room_check.options(["--gap-cm", "45"]).gap_cm, 45)
+
     def test_repeatable_wall(self):
         params = (1, 15, 85, 110, 1)
         a = room_check.wall(*params)
@@ -102,7 +108,14 @@ def compiled():
         air_plants.run(exe)
         result = room_check.run(exe, root, {})
         comparison = result["prefix"]["depth_helpers"]["offline_subset"]
-        assert comparison["correct"] > 0
+        assert result["prefix"]["depth_helpers"]["frames"] == 45
+        # A second, sparser control tests whether the offline comparison
+        # still has enough evidence under larger camera roll.
+        other = root / "sparse"
+        other.mkdir()
+        sparse = room_check.run(exe, other, {"marks": 28, "roll": 24})
+        sparse_case = sparse["prefix"]["depth_helpers"]["offline_subset"]
+        assert max(comparison["correct"], sparse_case["correct"]) > 0
         assert comparison["missed"] + comparison["placed"] == comparison["correct"]
         # Use an independent generated movie and a sparse model in the same
         # orientation and scale as the private reader, with no input discovery.

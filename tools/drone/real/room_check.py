@@ -62,7 +62,7 @@ class Invented:
         blur=1.1,
         seed=812,
     ):
-        self.t = 1 + np.arange(98) / 15
+        self.t = 1 + np.arange(99) / 15
         self.rows = [{"depth": True} for _ in self.t]
         lens = np.array([0.9, 1.6, 0.5, 0.5])
         fov = capture.fov(lens, 1, 1)
@@ -85,7 +85,7 @@ class Invented:
         tex = wall(seed, marks, contrast, light, spread)
         for i in range(len(t)):
             for depth in (False, True):
-                w, h = (144, 81) if depth else (640, 360)
+                w, h = (144, 81) if depth else (480, 270)
                 y, x = np.indices((h, w), dtype="f")
                 u, v = ((x + 0.5) / w - 0.5) / lens[0], (0.5 - (y + 0.5) / h) / lens[1]
                 m = q[i].as_matrix()
@@ -117,19 +117,19 @@ class Invented:
         return self.depths[i]
 
 
-def options():
+def options(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--tracker", default=private_gate.DEFAULT_TRACKER)
-    parser.add_argument("--marks", type=int, default=48)
+    parser.add_argument("--marks", type=int, default=7)
     parser.add_argument("--light", type=int, default=126)
     parser.add_argument("--contrast", type=float, default=85)
     parser.add_argument("--spread", type=float, default=1)
-    parser.add_argument("--roll", type=float, default=16)
-    parser.add_argument("--yaw", type=float, default=6)
+    parser.add_argument("--roll", type=float, default=18)
+    parser.add_argument("--yaw", type=float, default=9)
     parser.add_argument("--gap-cm", type=float, default=24)
     parser.add_argument("--blur", type=float, default=1.1)
     parser.add_argument("--seed", type=int, default=812)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def run(exe, root, params):
