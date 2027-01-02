@@ -2452,8 +2452,11 @@ private struct MotionWitness: Sendable {
   private(set) var leapt = false
   /// How far, as the last second showed it.
   private(set) var jump = SIMD3<Double>.zero
-  /// A leap that now agrees with the controller by drift alone.
+  /// A leap that agrees with the controller and was never seen to come back.
   private(set) var owed: SIMD3<Double>?
+  /// Camera minus controller over the last second, at every fix whose timing
+  /// is good enough to tell. The last one before a silence stays.
+  private var offsets = [(time: Double, offset: SIMD3<Double>, slack: Double, total: SIMD3<Double>)]()
   /// The controller's own way sideways since lift-off, where no stick acts,
   /// and how far its readings may be off. Nil once packets were missing.
   private var lifted: (path: SIMD3<Double>, error: Double)?
@@ -2487,6 +2490,7 @@ private struct MotionWitness: Sendable {
     stoodAt = total
     rejected = false
     (trial, settled, leap) = (nil, nil, nil)
+    offsets = []
   }
 
   /// Only for enough independent place proofs. The same check starts over at
@@ -2503,6 +2507,7 @@ private struct MotionWitness: Sendable {
     stood = p
     stoodAt = old.total
     rejected = false
+    if leap != nil { offsets = [] }
     leap = nil
   }
 
@@ -2569,13 +2574,30 @@ private struct MotionWitness: Sendable {
         let from = old.pose.body?.position {
         grown = SIMD3(p.x - from.x, 0, p.z - from.z) - (total - old.total)
       }
+      // A leap can land inside the tolerance, or in the allowance of a turn.
+      // So growth counts at every fix. The stated scale and heading errors
+      // explain a part of the way flown.
+      let here = (time: pose.time, offset: aligned - total, slack: min(0.2, change * timing) + sparse, total: total)
+      var leaping: SIMD3<Double>?, back = false
+      if !coarse, here.slack <= 0.05 {
+        let recent = offsets.last.map { pose.time - $0.time > 1 } == true ? offsets.suffix(1) : offsets[...]
+        for old in recent {
+          let way = here.total - old.total, more = here.offset - old.offset
+          let honest = 0.07 * max(1, pose.time - old.time) + here.slack + old.slack
+            + hypot(readings.scale, readings.angleError) * way.length
+          if more.length > max(honest, leaping?.length ?? 0) { leaping = more }
+          if let leap, (more + leap.gap).length <= tolerance { back = true }
+        }
+        offsets.append(here)
+        offsets.removeAll { $0.time < pose.time - 1 }
+      }
       if disagreement > tolerance {
         rejected = true
         if !coarse {
-          if leap != nil || grown.length > 0.07 {
-            (leapt, jump) = (leap == nil, grown)
+          if leap != nil || grown.length > 0.07 || leaping != nil {
+            (leapt, jump) = (leap == nil, leaping ?? grown)
             // Real drift may shorten what is left of it. Keep the longest.
-            let longest = [aligned - position, leap?.gap ?? grown].max { $0.length < $1.length }
+            let longest = [aligned - position, leap?.gap ?? grown, leaping ?? grown].max { $0.length < $1.length }
             leap = (leap?.time ?? pose.time, longest ?? grown)
           }
         }
@@ -2595,11 +2617,12 @@ private struct MotionWitness: Sendable {
         rejected = true
         return false
       }
-      if let old = leap {
-        // Only a leap back, or a short one, ends it. Real drift that brings
-        // the refused camera back into reach leaves all of it owed.
-        if pose.time - old.time < 1.2 || (grown + old.gap).length <= tolerance { (leapt, jump) = (true, -old.gap) } else { owed = old.gap }
+      // Only a measured leap back ends it. Real drift that brings the refused
+      // camera back into reach leaves all of it owed.
+      if let gap = leap?.gap ?? leaping {
+        if back { (leapt, jump) = (true, -gap) } else { (leapt, jump, owed) = (leap == nil, gap, gap) }
         leap = nil
+        offsets = [here]
       }
       // Both sensors must report progress before refreshing the reference.
       // Otherwise slow drift or a frozen camera could reset the check every

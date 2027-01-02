@@ -7,7 +7,7 @@ F='rounded|box|cameraLoss|climbDisagreement|repeatedLoss|failedHold|sustainedDri
 swift test --jobs 4 --no-parallel -c release --scratch-path .swift-scratch/cloud --filter "$F"                          # focused
 swift test --jobs 4 --no-parallel -c release --scratch-path .swift-scratch/cloud                                        # whole suite
 DRONE_ATTACKS=1 swift test --jobs 4 --no-parallel -c release \
-  --scratch-path .swift-scratch/attacks --filter 'land[A-P]_|third[A-F]_|fourth_|four[A-G]_|five[ABC]_|seven[A-D]_|eight[A-E]_|nine[A-V]_|ten[A-M]_' # attacks
+  --scratch-path .swift-scratch/attacks --filter 'land[A-P]_|third[A-F]_|fourth_|four[A-G]_|five[ABC]_|seven[A-D]_|eight[A-E]_|nine[A-V]_|ten[A-Z]_' # attacks
 bash Experiments/mutations/run.sh                                        # mutations, one process per core
 pip install av numpy && bash Experiments/gate_cloud.sh HEAD              # the gate
 ```

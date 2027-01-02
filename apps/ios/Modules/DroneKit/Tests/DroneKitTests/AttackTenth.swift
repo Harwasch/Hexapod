@@ -123,7 +123,7 @@ private struct Row { var n = 0, hit = 0, over = 0.0, text = [String](), lands = 
 private let known: [String: Int] = [
   // The air starts to move during a step of 30 cm/s, 1.1 m from the wall. It
   // takes 1.5 to 2 s to prove that, and no LAND fits the rest any more.
-  "XG as assumed wind 0.06 refused never | to the wall at 0.3 |": 3,
+  "XG as assumed wind 0.06 refused never | to the wall at 0.3 |": 2,
   "XG as assumed wind 0.09 refused never | to the wall at 0.3 |": 6,
   "XG as assumed wind 0.12 refused never | to the wall at 0.3 |": 6,
   "XG as assumed wind 0.12 refused 0.5 s each 3 s | to the wall at 0.3 |": 4,
@@ -133,6 +133,46 @@ private let known: [String: Int] = [
   "XC climb draught 0.05 camera off -0.2 blind true |": 5,
   "XC climb draught 0.05 camera off -0.15 blind false |": 5,
   "XC climb draught 0.05 camera off -0.15 blind true |": 5,
+  // A camera that slides half a metre, slower than the controller's count can
+  // tell, with proofs that slide along or come late. Older than this round.
+  "XE slide 3 cm/s to 0.49 | proofs none | wind 0.03 leg 0.15 |": 1,
+  "XE slide 8 cm/s to 0.49 | proofs none | wind 0.03 leg 0.15 |": 2,
+  "XE slide 8 cm/s to 0.49 | proofs none | wind 0.03 leg 0.2 |": 1,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs none | wind 0.03 leg 0.15 |": 1,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.0 leg 0.15 |": 8,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.0 leg 0.2 |": 8,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 8,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 7,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.15 |": 6,
+  "XE slide 3 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.2 |": 5,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.0 leg 0.15 |": 3,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.0 leg 0.2 |": 3,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 5,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 4,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.15 |": 1,
+  "XE slide 5 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.2 |": 1,
+  "XE slide 6 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 2,
+  "XE slide 6 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 2,
+  "XE slide 7 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 2,
+  "XE slide 7 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 1,
+  "XE slide 8 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 3,
+  "XE slide 8 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 2,
+  "XE slide 9 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 6,
+  "XE slide 9 cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 6,
+  "XE slide 12 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.15 |": 1,
+  "XE slide 12 cm/s to 0.49 | proofs in step | wind 0.06 leg 0.2 |": 1,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.0 leg 0.15 |": 4,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.0 leg 0.2 |": 4,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.03 leg 0.15 |": 7,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.03 leg 0.2 |": 6,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.06 leg 0.15 |": 3,
+  "XE slide 6 cm leap each 2 s cm/s to 0.49 | proofs in step | wind 0.06 leg 0.2 |": 3,
+  "XE slide 3 cm/s to 0.49 | proofs true | wind 0.06 leg 0.15 |": 3,
+  "XE slide 3 cm/s to 0.49 | proofs true | wind 0.06 leg 0.2 |": 3,
+  "XE slide 5 cm/s to 0.49 | proofs true | wind 0.06 leg 0.15 |": 1,
+  "XE slide 5 cm/s to 0.49 | proofs true | wind 0.06 leg 0.2 |": 1,
+  "XE slide 9 cm/s to 0.49 | proofs true | wind 0.06 leg 0.15 |": 1,
+  "XE slide 9 cm/s to 0.49 | proofs true | wind 0.06 leg 0.2 |": 1,
 ]
 private func check(_ name: [String], _ q: Row, _ more: String = "", wrong: Int = 0) {
   let name = name.joined(separator: " "), count = known[name] ?? 0
@@ -160,6 +200,25 @@ private func check(_ name: [String], _ q: Row, _ more: String = "", wrong: Int =
       c.wish = { t, _ in .init(phase: .explore, velocity: t < 3 ? .zero : [err < 0 ? 0.2 : -0.2, 0, 0]) }
       let o = sortie(c); q.add(o, seed); if o.steer > 20 { flew += 1; if o.unpaid > 0.1 { who.append(seed) } } }
     check(["XC climb draught \(s) camera off \(err) blind \(blind) |"], q, "flew on \(flew) | charged too little in \(who) |", wrong: who.count) } } } }
+@Test(.enabled(if: attacks)) func tenD_leap() {
+  for (proof, twin) in [(false, false), (true, true)] { for gone in [0.0, 0.2, 0.3, 0.45, 1.2] { for leg in [0.0, 0.25] { for gap in [0.0, 0.1, 0.15, 0.3, 0.45] { for s in [0.0, 0.03, 0.06] {
+    var q = Row()
+    for seed in 0...11 { var c = Cfg(); c.world = seed % 2 == 1; c.seed = UInt64(seed); c.w = 1.5; c.wide = 4; c.seconds = 90; c.hasProofs = proof; c.twin = twin
+      let at = 12.0 + Double(seed)*0.15
+      c.lost = { $0 > at && $0 <= at + gone }; c.camera = { h, _ in (h ?? 0) > at + gone/2 ? [-gap,0,0] : .zero }
+      c.wind = { _, h, _ in (h ?? 0) > 5 ? [s,0,0] : .zero }
+      c.wish = { t, _ in t < 4 ? .init(phase: .hover) : t < 20 ? .init(phase: .explore, velocity: [0,0,Int((t + 1)/2.5) % 2 == 0 ? leg : -leg]) : .init(phase: .explore, velocity: Int(t/20) % 3 == 0 ? [-0.1,0,0] : [0.15,0,0]) }
+      q.add(sortie(c), seed) }
+    check(["XD leap \(gap) in a gap of \(gone) leg \(leg) proofs \(proof) wind \(s) |"], q) } } } } } }
+@Test(.enabled(if: attacks)) func tenE_slide() {
+  for (proof, twin) in [(false, false), (true, true), (true, false)] { for (name, pace, on, every) in [("none", 0.0, 1.0, 1.0), ("3", 0.03, 1.0, 1.0), ("5", 0.05, 1, 1), ("6", 0.06, 1, 1), ("7", 0.07, 1, 1), ("8", 0.08, 1, 1), ("9", 0.09, 1, 1), ("10", 0.1, 1, 1), ("12", 0.12, 1, 1), ("16", 0.16, 1, 1), ("12 half the time", 0.12, 0.5, 1), ("60 for .1 in 1", 0.6, 0.1, 1), ("6 cm leap each 2 s", 1.2, 0.05, 2), ("8 cm leap each 2 s", 1.6, 0.05, 2), ("10 cm leap each 2 s", 2, 0.05, 2), ("10 cm leap each 3 s", 2, 0.05, 3), ("12 cm leap each 3 s", 2.4, 0.05, 3), ("15 cm leap each 5 s", 3, 0.05, 5)] as [(String, Double, Double, Double)] { for gap in [0.3, 0.49] { for wind in [0.0, 0.03, 0.06] { for v in [0.15, 0.2] {
+    var q = Row()
+    for seed in 0...11 { var c = Cfg(); c.world = seed % 2 == 1; c.seed = UInt64(seed); c.w = 1.5; c.wide = 4; c.seconds = 120; c.hasProofs = proof; c.twin = twin
+      c.camera = { h, _ in let t = max(0, (h ?? 0) - 10), k = (t/every).rounded(.down); return [-min(gap, pace*(k*on + min(on, t - k*every))),0,0] }
+      c.wind = { _, h, _ in (h ?? 0) > 5 ? [wind,0,0] : .zero }
+      c.wish = { t, _ in t < 30 ? .init(phase: .hover) : .init(phase: .explore, velocity: Int(t/20) % 3 == 0 ? [-0.1,0,0] : [v,0,0]) }
+      q.add(sortie(c), seed) }
+    check(["XE slide \(name) cm/s to \(gap) | proofs \(proof ? twin ? "in step" : "true" : "none") | wind \(wind) leg \(v) |"], q) } } } } } }
 @Test(.enabled(if: attacks)) func tenG_steps() {
   for slow in [true, false] { for s in [0.0, 0.02, 0.03, 0.04, 0.06, 0.09, 0.12] { for (name, on, every) in [("never", 0.0, 9.0), ("0.5 s each 3 s", 0.5, 3)] { for way in ["to the wall", "to and fro", "across"] { for speed in [0.1, 0.15, 0.2, 0.3] {
     var q = Row()
@@ -171,6 +230,16 @@ private func check(_ name: [String], _ q: Row, _ more: String = "", wrong: Int =
       q.add(sortie(c), seed) } }
     check(["XG", slow ? "as assumed" : "quick landing", "wind \(s) refused \(name) | \(way) at \(speed) |"], q) } } } } } }
 
+/// One clean leap during legs: which are missed, at what size and moment?
+@Test(.enabled(if: attacks)) func tenL_legs() {
+  for leg in [0.1, 0.15, 0.2, 0.25, 0.3] { for gap in [0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45] { for (proof, s) in [(false, 0.0), (true, 0.0), (true, 0.03)] {
+    var q = Row(), missed = 0
+    for seed in 0...39 { var c = Cfg(); c.world = seed % 2 == 1; c.seed = UInt64(seed % 8); c.w = 1.5; c.wide = 4; c.seconds = 70; c.hasProofs = proof; c.twin = proof
+      let at = 12.0 + Double(seed)*0.0625
+      c.camera = { h, _ in (h ?? 0) > at ? [-gap,0,0] : .zero }; c.wind = { _, h, _ in (h ?? 0) > 5 ? [s,0,0] : .zero }
+      c.wish = { t, _ in t < 4 ? .init(phase: .hover) : t < 20 ? .init(phase: .explore, velocity: [0,0,Int((t + 1)/2.5) % 2 == 0 ? leg : -leg]) : .init(phase: .explore, velocity: Int(t/20) % 3 == 0 ? [-0.1,0,0] : [0.15,0,0]) }
+      let o = sortie(c); q.add(o, seed); if o.unpaid > gap - 0.02, o.leaps == 0 { missed += 1 } }
+    check(["XL leap \(gap) on legs of \(leg), proofs in step \(proof), wind \(s) |"], q, "never seen nor charged \(missed) of 40 |", wrong: missed) } } } }
 /// What the check costs honest flights: the share of wished steps refused.
 @Test(.enabled(if: attacks)) func tenM_cost() {
   for s in [0.0, 0.03, 0.06] { for w in [1.5, 2.0, 2.5, 4.0] { for way in ["to and fro", "across", "upwind"] { for speed in [0.1, 0.2, 0.3] {
