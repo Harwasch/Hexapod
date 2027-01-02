@@ -132,7 +132,10 @@ class TestDoors(unittest.TestCase):
         p = path(0)[0][0]
         q = Rotation.identity()
         veto = d.hits(d.points)
-        t.observe(0, row, q, p, 0.03, d.all, veto)
+        frame = Counter(nominal=4, range=3, best_mm=-8.0)
+        t.observe(0, row, q, p, 0.03, d.all, veto, frame)
+        self.assertEqual(t.results()["best_mm"], -8.0)
+        self.assertEqual(t.results()["range"], 3)
         self.assertEqual(t.results()["rules"]["one"]["cells"], 0)
         t = Trial(d, "glass", 0)
         t.observe(0, row, q, p, 0.03, d.all, EMPTY)

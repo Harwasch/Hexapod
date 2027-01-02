@@ -128,12 +128,15 @@ class Trial:
         self.first = {}
         self.count = Counter()
 
-    def observe(self, t, row, q, position, charge, good, veto):
+    def observe(self, t, row, q, position, charge, good, veto, frame=None):
         door = self.door
         hold = envelope(self.wind, row, q, charge, door.normal, False)
         if not np.isfinite(hold).all() or not door.allows(position, hold):
             return
         self.count["allowed"] += 1
+        if frame:
+            self.count["frames"] += 1
+            accumulate(self.count, frame)
         travel = envelope(self.wind, row, q, charge, door.normal, True)
         self.count["min_cm"] = min(
             self.count.get("min_cm", np.inf), float(travel[0] * 200)
@@ -180,6 +183,14 @@ class Trial:
         return {**self.count, "rules": summary}
 
 
+def accumulate(total, frame):
+    for key, value in frame.items():
+        if key == "best_mm":
+            total[key] = max(total.get(key, -np.inf), value)
+        else:
+            total[key] += value
+
+
 def evaluate(data, scene, shift, honest, understated=False):
     _, width, yaw, _, _, kind = scene
     check_script(width, yaw, scene[0] == OBLIQUE)
@@ -222,6 +233,7 @@ def evaluate(data, scene, shift, honest, understated=False):
             continue
         count["bounded"] += 1
         good = EMPTY
+        frame = Counter()
         if valid.any():
             good = proof(
                 door.points - p,
@@ -230,10 +242,14 @@ def evaluate(data, scene, shift, honest, understated=False):
                 error[valid],
                 charge,
                 turn,
-                count,
+                frame,
+            )
+            accumulate(count, frame)
+            count["min_bound_cm"] = min(
+                count.get("min_bound_cm", np.inf), float(100 * charge)
             )
         for trial in trials.values():
-            trial.observe(TIMES[i] - TIMES[0], row, q, p, charge, good, veto)
+            trial.observe(TIMES[i] - TIMES[0], row, q, p, charge, good, veto, frame)
     return dict(count, **{key: t.results() for key, t in trials.items()})
 
 
@@ -287,6 +303,12 @@ def table(rows):
             return key["kind"]
         return "extra" if key["seed"] in SEEDS[1:] else "clear"
 
+    print(
+        "scene feed limit N [refused locks short turn_short bounded depth_frames depths warnings nominal range robust] best_mm"
+    )
+    print(
+        "  profile [allowed depth_frames nominal range robust] best_mm min_cm (one pair triple)[released touch other floor probe reported]"
+    )
     for (name, clean, honest), batch in itertools.groupby(
         sorted(rows, key=lambda x: (group(x), x["clean"], x["honest"])),
         key=lambda x: (group(x), x["clean"], x["honest"]),
@@ -312,7 +334,8 @@ def table(rows):
             print(
                 " ",
                 profile,
-                sums("allowed allowed_votes", t),
+                sums("allowed frames nominal range allowed_votes", t),
+                round(max(r.get("best_mm", -np.inf) for r in t), 2),
                 round(min(r.get("min_cm", np.inf) for r in t), 2),
                 end=" ",
             )
