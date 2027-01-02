@@ -119,3 +119,16 @@ private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
   #expect(!FlightBudget.canSurvey(remaining: 105, returnSeconds: 20, detour: detour))
   #expect(FlightBudget.canSurvey(remaining: 120, returnSeconds: 20, detour: detour))
 }
+
+@Test func aTourThatNeitherMovesNorTakesPicturesEnds() {
+  var idle = Standstill()
+  #expect(!idle.lasts(at: [0, 1, 0], pictures: 0, now: 0))
+  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 0, now: 39))
+  // A picture counts as progress, and so does a real move.
+  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 1, now: 41))
+  #expect(!idle.lasts(at: [0.1, 1, 0], pictures: 1, now: 80))
+  #expect(!idle.lasts(at: [0.5, 1, 0], pictures: 1, now: 82))
+  // Hovering to and fro does not.
+  #expect(!idle.lasts(at: [0.4, 1, 0.1], pictures: 1, now: 121))
+  #expect(idle.lasts(at: [0.6, 1, 0], pictures: 1, now: 123))
+}

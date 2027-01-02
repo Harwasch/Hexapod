@@ -8,10 +8,16 @@ import Testing
 
 /// Flies in real time, because the app's own guard reads the phone's clock. `SIM_SECONDS` and
 /// `SIM_HOMES` make it longer; `SIM_OUT` writes down what happened.
+/// `SIM_STEER` is what the person does on the way: "no", "pause:60:15", "home:170", "stop:90".
 @Test func simulatedHomesCanBeFlown() async throws {
   let env = ProcessInfo.processInfo.environment
   let seconds = Double(env["SIM_SECONDS"] ?? "") ?? 12
   let homes = (env["SIM_HOMES"] ?? "0").split(separator: ",").compactMap { Int($0) }
+  let steer = (env["SIM_STEER"] ?? "").split(separator: ",").map { $0.split(separator: ":") }
+  func when(_ key: String, _ index: Int = 1) -> Double? {
+    steer.first { $0[0] == key }.flatMap { $0.indices.contains(index) ? Double($0[index]) : nil }
+  }
+  let name = env["SIM_NAME"] ?? ""
   for home in homes {
     let prepared = Date()
     let ready = try Rehearsal(home: home)
@@ -40,7 +46,7 @@ import Testing
     func draw(_ name: String) throws {
       guard let out = env["SIM_OUT"] else { return }
       let data = cloud.points.withUnsafeBytes { Data($0) }
-      try data.write(to: URL(fileURLWithPath: out + "/cloud-\(home)-\(name).bin"))
+      try data.write(to: URL(fileURLWithPath: out + "/cloud-\(home)\(name)-\(name).bin"))
     }
     try draw("start")
     await mission.connect()
@@ -51,6 +57,7 @@ import Testing
     }
     defer { limit.cancel() }
     var slid = false, placed = false, landed = false, came = false
+    var paused = false, resumed = false, stopped = false
     var answered: String?
     var moved = 0.0, at: World?
     for await shot in mission.displays {
@@ -86,7 +93,7 @@ import Testing
         answered = offer.question.id
         say("\(Int(clock())) ? \(offer.text)")
         _ = await mission.answer(
-          MissionAnswer(questionID: offer.question.id, choice: .scan),
+          MissionAnswer(questionID: offer.question.id, choice: steer.contains { $0[0] == "no" } ? .notNow : .scan),
           seen: offer.question.target.area, pictureMs: offer.door?.pictureMs)
       }
       if let clear = now.clear {
@@ -94,9 +101,21 @@ import Testing
         try await Task.sleep(for: .milliseconds(700))
         _ = await mission.clearToLand(clear, pressed: ProcessInfo.processInfo.systemUptime)
       }
-      if clock() > seconds, !came {
+      if let at = when("pause"), clock() > at, !paused {
+        paused = true
+        await mission.pause()
+      }
+      if let at = when("pause"), clock() > at + (when("pause", 2) ?? 10), !resumed {
+        resumed = true
+        await mission.carryOn()
+      }
+      if let at = when("stop"), clock() > at, !stopped {
+        stopped = true
+        mission.stop()
+      }
+      if clock() > min(seconds, when("home") ?? .infinity), !came {
         came = true
-        _ = await mission.comeHome()
+        say("\(Int(clock())) come home \(await mission.comeHome())")
       }
       if now.flow.stage == .swap { landed = true; break }
       if clock() > seconds + 90 { break }
@@ -108,7 +127,7 @@ import Testing
       + "battery \(last.flow.telemetry?.batteryPercent ?? -1) landed \(landed)\n"
       + said.joined(separator: "\n") + "\n\n"
     if let out = env["SIM_OUT"] {
-      try text.write(toFile: out + "/home-\(home).txt", atomically: true, encoding: .utf8)
+      try text.write(toFile: out + "/home-\(home)\(name).txt", atomically: true, encoding: .utf8)
     } else { print(text) }
     #expect(slid)
     #expect(landed)

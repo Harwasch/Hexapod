@@ -14,6 +14,8 @@ struct RoomPass {
   private var targetPitch: Double?
   private var pending: [RoomView]
   private var completed = [RoomView]()
+  /// Every picture so far, over all passes.
+  private(set) var taken = 0
   private var pass = 1
   /// Another room waits: leave once every wall has been seen, without the finer passes.
   var goesOn = false
@@ -826,6 +828,7 @@ struct RoomPass {
       if shutter.ready(time: pose.time, yaw: yaw, pitch: pitch, speed: measured) {
         let picture = RoomView(node: v.node, position: p, yaw: yaw, pitch: pitch)
         completed.append(picture)
+        taken += 1
         let proposed = pending.remove(at: selection)
         if finishing {
           let gain: Int
