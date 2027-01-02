@@ -1642,3 +1642,30 @@ together. Keep the 10 Hz clips separate so descriptors never cross scenes.
 The motion control reuses the first 41 recorded pictures' poses and the
 delivery schedule. It then renders 99 new views with a fixed angular step
 and matching helper readings. These camera paths cannot command a vehicle.
+
+### Planner response time on the guarded phone path
+
+Every explorer request in a loss flight records monotonic wall nanoseconds in
+`planner.json`. The batch summary reports the median, nearest-rank p99 and
+maximum, pooling answers across flights. Factor zero retains historical timing.
+Use `batch.py --planner-factor 1`, `2` or `4` for guessed phone/host time ratios.
+For repeatable virtual delivery, use the same factor, refs, seeds and inputs,
+a new output root and `--planner-replay PREVIOUS_BATCH`. The runner saves a
+copy and hash. The pilot rejects a changed request tick, pose timestamp or
+answer count. Host timings from the repeat are separate measurements.
+
+The model follows Mission.swift and Explorer.swift in phone revision
+`7774b4438c9`. The computed order, map and return quote stay pending together.
+While waiting, a new observation refreshes the guard with a hover. The
+explorer misses depth updates during the wait. After 200 ms its answer
+expires even if computation continues. Like the app, reject stale picture
+or telemetry times (0.5 s). The simulator keeps tracking during the first
+200 ms too, so it additionally drops any answer superseded by a newer picture.
+The first eligible guard tick rounds delivery up to 50 ms resolution.
+These are timing experiments, not measured phone performance.
+
+Run `python3 tools/drone/e2e/planner_proof.py OUT` through the shared queue
+for paired 30 s homes 1 and 4 at all factors, a repeat at factor 2 and a
+single planted 100, 500, 2000 or 10000 ms request per flight. It checks for
+old movements, stale landings, missing resumptions and changed replay ticks.
+The historical camera setting is pinned for comparison with the archived flights.

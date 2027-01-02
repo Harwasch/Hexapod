@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import position_notice
+import planning
 import activity
 import async_frames
 import ceilings
@@ -203,6 +204,7 @@ def fly(
     draught_direction=None,
     inputs=None,
     timeout_seconds=None,
+    planner=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -220,6 +222,10 @@ def fly(
     if inputs and treatment(out, "refs", {}).get("S") != wall_mode.SIMULATOR:
         raise ValueError("Truth overrides require the pinned wall simulator")
     folder = out / f"{site}-{seed}"
+    if folder.exists() and treatment(folder, "planner-input", None) != planner:
+        raise ValueError("Use a fresh directory for a different timing treatment")
+    if planner and (survey or story or ceiling in ("all", "tour") or tour_route):
+        raise ValueError("Timed planner needs a guarded explorer flight")
     if (folder / "outcome.json").exists():
         prior = treatment(folder, "outcome", {}).get("assumptions")
         if prior != {k: config[k] for k in ("sha256", "overrides")} and (prior or inputs):
@@ -343,6 +349,7 @@ def fly(
         OPENBLAS_NUM_THREADS="1",
     )
     for field in (
+        "PLANNER_FACTOR", "PLANNER_REPLAY", "PLANNER_PLANT",
         "CEILING",
         "TOUR_PREFIX",
         "TOUR_ROUTE",
@@ -357,6 +364,18 @@ def fly(
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if planner:
+        (folder / "planner-input.json").write_text(json.dumps(planner))
+        env["SORTIE_PLANNER_FACTOR"] = str(planner["factor"])
+        if planner.get("plant"):
+            env["SORTIE_PLANNER_PLANT"] = str(planner["plant"])
+        if planner.get("replay"):
+            data = Path(planner["replay"]).read_bytes()
+            if hashlib.sha256(data).hexdigest() != planner["sha256"]:
+                raise ValueError("Replay timing changed")
+            copy = folder / "planner-fixed.json"
+            copy.write_bytes(data)
+            env["SORTIE_PLANNER_REPLAY"] = str(copy.resolve())
     if tour_route:
         env["SORTIE_TOUR_ROUTE"] = tour_route
         (folder / "tour-route.json").write_text(json.dumps(tour_route))
@@ -867,6 +886,9 @@ def report(out, keys, stall):
         + (", ".join(stalled) or "none"),
         "",
     ]
+    folders = [out / key.replace(":", "-") for key in keys]
+    if any((d / "planner.json").exists() for d in folders):
+        lines.extend(["", planning.table(folders)])
     text = wall_mode.label("\n".join(lines), kind)
     (out / "summary.md").write_text(text)
     print(text)
@@ -886,6 +908,8 @@ def main():
             "--" + flag, dest=name, default=None if name == "S" else "HEAD"
         )
     landing_options(parser)
+    parser.add_argument("--planner-factor", type=int, choices=(0, 1, 2, 4), default=0)
+    parser.add_argument("--planner-replay", type=Path, help="Prior batch with recorded planner delays")
     parser.add_argument("--assumptions", type=Path, help="JSON truth overrides for the pinned simulator")
     parser.add_argument("--ceiling", choices=ceilings.ARMS, help=ceilings.WARNING)
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
@@ -1080,6 +1104,7 @@ def main():
                     scan_person=args.scan_person,
                     ceiling=args.ceiling,
                     inputs=args.assumptions,
+                    planner=planning.options(args.planner_factor, args.planner_replay, key),
                     tour_route=args.tour_route,
                     draught=args.draught,
                     draught_start=args.draught_start,

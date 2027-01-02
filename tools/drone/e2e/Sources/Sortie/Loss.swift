@@ -255,8 +255,7 @@ private struct Outcome: Encodable {
   let delivery: String
 }
 
-// No timestamps from the host. A complete tick and both tracker calls finish before
-// another tick can start. Only the delayed decoded stream can influence the aircraft.
+// Host timings affect delivery only in the explicit planner-delay experiment.
 final class LossFlight {
   private let ceiling: Ceiling?
   private let rays: CeilingRays?
@@ -297,6 +296,7 @@ final class LossFlight {
   #endif
   private let mode: DeliveryMode
   private var order = PhoneOrder()
+  private let planner: PlannerClock
   #if SORTIE_ROUTE || SORTIE_GROUND
     private let postWish = true
   #else
@@ -374,6 +374,9 @@ final class LossFlight {
     rays = arm?.depth == true ? CeilingRays(moving: site.world.home >= 8) : nil
     journey = try Journey(directory)
     self.mode = mode
+    planner = try PlannerClock()
+    guard !planner.charging || (mode == .phone && arm?.standIn != true && journey == nil)
+    else { throw DroneFailure.refused("Planner timing requires a guarded phone flight") }
     main = tracker
     scanReady = start.ready
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -565,6 +568,7 @@ final class LossFlight {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
     let result = result.map { received($0, sequence: i) }
+    planner.poll(i, now: state.now, latest: latest, newFrame: result != nil, order: &order)
     var submitted, mapped: DepthView?
     if let result, let item = arriving, let frame = item.frame {
       let estimate = ceiling?.fix == true
@@ -586,6 +590,10 @@ final class LossFlight {
         $0.mapped(submitted, ideal: item.perfectDepth, pose: latest, exposure: item.exposure,
           frame: frame)
       } ?? submitted
+      if planner.busy {
+        mapped = nil
+        order.hold(now: state.now)
+      }
       if let mapped {
         #if SORTIE_CEILING
           if let rays {
@@ -597,7 +605,9 @@ final class LossFlight {
         #endif
         try direction?.trace?.observe(mapped, at: i, index: item.row.n, space: explorer.freeSpace())
       }
-      if tour == nil, mode == .phone, let telemetry = item.row.telemetry {
+      if !planner.busy, tour == nil, mode == .phone, let telemetry = item.row.telemetry {
+        let previous = order
+        let start = DispatchTime.now().uptimeNanoseconds
         let asked = order.update(
           now: state.now, pose: latest, telemetry: telemetry, map: explorer.freeSpace(),
           budget: explorer.currentReturnBudget, postWish: postWish
@@ -615,9 +625,16 @@ final class LossFlight {
         #else
           _ = asked
         #endif
+        if asked {
+          try planner.answer(&order, previous: previous, start: start, tick: i, pose: latest, telemetry: telemetry)
+        } else if planner.charging {
+          order.hold(now: state.now)
+        }
       }
     }
     if mode != .phone {
+      let previous = order
+      let start = DispatchTime.now().uptimeNanoseconds
       order.appAt = state.now
       order.wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
       order.space = explorer.freeSpace()
@@ -625,6 +642,7 @@ final class LossFlight {
       #if SORTIE_ROUTE
         order.route = explorer.homeRoute?.make(FlightGuardCore.HomeRoute.init)
       #endif
+      try planner.answer(&order, previous: previous, start: start, tick: i, pose: latest, telemetry: state.telemetry)
     }
     let telemetry = ceiling?.fix == true
       ? idealMotion.replace(state.telemetry, at: state.truth) : state.telemetry
@@ -726,9 +744,9 @@ final class LossFlight {
       #else
         let wind = guardCore.windAllowance
       #endif
-      if tour == nil {
+      if tour == nil && (!planner.charging || planner.feedback != nil) {
         explorer.observeGuard(reserveReturn ? .battery : decision.reason,
-          at: state.now, windAllowance: wind)
+          at: planner.feedback ?? state.now, windAllowance: wind)
       }
     #endif
     let refusal = ceiling?.standIn == true ? nil : try audit.inspect(
@@ -996,6 +1014,7 @@ final class LossFlight {
   private func finish(airborne: Bool, last: String, truncated: Bool) throws {
     let state = snapshot.state
     try codec.finish()
+    try planner.save(directory)
     var outcome = Outcome(
       seed: site.world.seed, launch: launch, time: state.now,
       landed: airborne && state.flight == .grounded, contact: state.contact,

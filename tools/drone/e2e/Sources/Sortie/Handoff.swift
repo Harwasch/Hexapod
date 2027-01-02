@@ -78,3 +78,98 @@ struct PhoneOrder {
     return asked
   }
 }
+
+// Virtual time moves on the existing 50 ms guard clock. Compute synchronously
+// but withhold the entire quote, skip new map observations while the explorer
+// is busy and never queue a second call behind it (Mission.swift 7774b4438c9).
+final class PlannerClock {
+  struct Event: Codable {
+    let tick: Int
+    let stamp: Double
+    let wallNS, delayNS: UInt64
+    var status: String
+    var resolved: Int?
+  }
+  struct Record: Codable {
+    var positionWarning = PositionNotice.warning
+    let factor: Int
+    var events: [Event] = []
+  }
+  private var record: Record
+  private let replay: Record?
+  private let plant: UInt64?
+  private var pending: (PhoneOrder, Double)?
+  var busy: Bool { pending != nil }
+  var charging: Bool { record.factor != 0 || plant != nil || (replay?.events.first?.delayNS ?? 0) > 0 }
+  private(set) var feedback: Double?
+
+  init() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let factor = Int(env["SORTIE_PLANNER_FACTOR"] ?? "0"), [0, 1, 2, 4].contains(factor)
+    else { throw DroneFailure.refused("Planner factor") }
+    record = Record(factor: factor)
+    plant = env["SORTIE_PLANNER_PLANT"].flatMap(UInt64.init)
+    if let path = env["SORTIE_PLANNER_REPLAY"] {
+      let old = try JSONDecoder().decode(Record.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+      guard old.factor == factor, plant == nil else { throw DroneFailure.refused("Mixed planner replay") }
+      replay = old
+    } else { replay = nil }
+  }
+
+  func answer(_ order: inout PhoneOrder, previous: PhoneOrder, start: UInt64, tick: Int,
+              pose: PoseEstimate, telemetry: Telemetry) throws {
+    let wall = DispatchTime.now().uptimeNanoseconds - start
+    let n = record.events.count
+    var delay = wall * UInt64(record.factor)
+    if let replay {
+      guard replay.events.indices.contains(n), replay.events[n].tick == tick,
+        replay.events[n].stamp == pose.time else { throw DroneFailure.refused("Planner replay diverged at tick \(tick)") }
+      delay = replay.events[n].delayNS
+    } else if let plant, n == 0 { delay = plant }
+    record.events.append(Event(tick: tick, stamp: pose.time, wallNS: wall, delayNS: delay,
+      status: delay == 0 ? "used" : "pending"))
+    if delay == 0 { feedback = order.appAt; return }
+    pending = (order, telemetry.receivedAt)
+    order = previous
+    order.hold(now: pending!.0.appAt)
+  }
+
+  func poll(_ tick: Int, now: Double, latest: PoseEstimate, newFrame: Bool, order: inout PhoneOrder) {
+    feedback = nil
+    guard let (candidate, packet) = pending else { return }
+    let n = record.events.count - 1
+    let event = record.events[n]
+    let elapsed = UInt64(tick - event.tick) * 50_000_000
+    if event.delayNS > 200_000_000 && elapsed >= 200_000_000 && event.status == "pending" {
+      record.events[n].status = "timeout"
+      record.events[n].resolved = tick
+    }
+    guard elapsed >= event.delayNS else { return }
+    pending = nil
+    guard event.delayNS <= 200_000_000 else { return }
+    record.events[n].resolved = tick
+    guard !newFrame, latest.usableLock, latest.time == event.stamp,
+      (0...0.5).contains(now - latest.time), (0...0.5).contains(now - packet)
+    else { record.events[n].status = "superseded"; return }
+    order = candidate
+    feedback = candidate.appAt
+    record.events[n].status = "used"
+  }
+
+  func save(_ directory: String) throws {
+    if let replay, replay.events.count != record.events.count {
+      throw DroneFailure.refused("Unused planner replay events")
+    }
+    try JSONEncoder().encode(record).write(to: URL(fileURLWithPath: directory + "/planner.json"))
+  }
+}
+
+extension PhoneOrder {
+  mutating func hold(now: Double) {
+    appAt = now
+    wish = FlightWish(phase: .hover)
+    #if SORTIE_ROUTE
+      route = nil
+    #endif
+  }
+}
