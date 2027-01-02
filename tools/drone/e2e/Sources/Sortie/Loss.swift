@@ -26,28 +26,7 @@ struct LinkBudget: Codable, Equatable {
   }
 }
 
-final class Codec {
-  let child = Process(), send = Pipe(), receive = Pipe()
-  let original: FileHandle?
-  let colour: Bool
-  init(_ directory: String, _ python: String, _ script: String, colour: Bool = false) throws {
-    self.colour = colour
-    if directory == "-" {
-      original = nil
-    } else {
-      let path = directory + "/raw.gray"
-      guard FileManager.default.createFile(atPath: path, contents: nil) else {
-        throw DroneFailure.unsupported
-      }
-      original = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-    }
-    child.executableURL = URL(fileURLWithPath: python)
-    child.arguments = [script, directory] + (colour ? ["--ground-rgb"] : [])
-    child.standardInput = send
-    child.standardOutput = receive
-    try child.run()
-  }
-
+extension Codec {
   func read(_ n: Int) throws -> Data {
     var bytes = Data()
     while bytes.count < n {
@@ -73,13 +52,6 @@ final class Codec {
     decoded.luma = Array(try read(frame.width * frame.height))
     if colour { decoded.rgb = Array(try read(frame.width * frame.height * 3)) }
     return (size, decoded)
-  }
-
-  func finish() throws {
-    try original?.close()
-    try send.fileHandleForWriting.close()
-    child.waitUntilExit()
-    guard child.terminationStatus == 0 else { throw DroneFailure.notConnected }
   }
 }
 

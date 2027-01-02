@@ -17,8 +17,14 @@ def code(folder):
     return int(path.read_text().split()[0])
 
 
+def stopped(folder):
+    return code(folder) in (124, 137, 143, -9, -15, -2, 130)
+
+
 def invalid(folder):
     value = code(folder)
+    if stopped(folder):
+        return f"NO RESULT · pilot stopped with code {value}"
     return f"INVALID · pilot ended with code {value}" if value else None
 
 
@@ -36,9 +42,13 @@ def split(folders):
 def tables(folders):
     """Shown in every summary, so an unrecorded ending is never read as a clean one."""
     folders = [f for f in folders if f.is_dir()]
-    bad = [f for f in folders if invalid(f)]
+    bad = [f for f in folders if invalid(f) and not stopped(f)]
+    incomplete = [f for f in folders if stopped(f)]
     unknown = [f.name for f in folders if code(f) is None]
     lines = []
+    if incomplete:
+        lines += ["", "## Stopped flights", "",
+                  *(f"- {f.name} · {invalid(f)}" for f in incomplete), ""]
     if bad:
         lines += [
             "",

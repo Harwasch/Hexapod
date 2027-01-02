@@ -94,3 +94,14 @@ def test_a_tour_never_continues_from_a_crashed_battery(tmp_path):
     )
     assert ceiling_matrix.continue_tours(tmp_path, ["home:1"], None)
     assert not (tmp_path / "tour-2").exists()
+
+
+@pytest.mark.parametrize("status", [124, 137, -15])
+def test_stopped_flight_has_no_safety_or_localization_verdict(tmp_path, status):
+    home = crashed(tmp_path / "home-1", status)
+    (tmp_path / "refs.json").write_text("{}")
+    assert batch.report(tmp_path, ["home:1"], 0.5)
+    summary = (tmp_path / "summary.md").read_text()
+    assert "NO RESULT" in summary and "SAFETY INCOMPLETE" in summary
+    assert "LOCALIZATION INCOMPLETE" in summary
+    assert exits.split([home]) == ([], [home])

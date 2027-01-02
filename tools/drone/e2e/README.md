@@ -667,9 +667,17 @@ is checked when its directory is resumed. To check any Linux x86-64 pilot, run
 `python3 tools/drone/e2e/async_frames.py PILOT`. Keep such values in a class or
 in a synchronous step, as `LossFlight.prepare` does.
 
-Every flight writes the pilot's exit code to `exit`. A code other than 0 marks
-the flight INVALID in every summary and leaves its numbers out, even when
-`outcome.json` is complete. Older flights are listed as not recorded.
+Every flight writes the pilot's exit code to `exit`. A timeout or stop
+means **NO RESULT**. It contributes neither a pass nor a failure. Other
+unsuccessful exits mark the flight INVALID. Exclude both even when
+`outcome.json` is complete. Older flights can lack an exit record.
+
+The runner's timeout still applies. After closing the codec input the pilot
+allows 15 s for shutdown, then exits 124 with a diagnostic. On Linux the
+kernel confirms exit first. Foundation normally collects the status. If
+its socket notification is lost and the child is still waitable, the pilot
+collects that status directly. The sandbox test in `benchmark/CodecSmoke.swift`
+checks 200 real codec exits, a nonzero child and a deliberately stuck child.
 
 ## Controller readings · Simulated
 

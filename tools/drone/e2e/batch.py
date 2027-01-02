@@ -697,6 +697,7 @@ def report(out, keys, stall):
         "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
     failed, stalled, parked, slow, inaccurate = [], [], [], [], []
+    stopped = []
     actions = {}
     diagnostics = {}
     endings = {}
@@ -713,6 +714,10 @@ def report(out, keys, stall):
     ]
     for key in keys:
         name = key.replace(":", "-")
+        if exits.stopped(out / name):
+            stopped.append(name)
+            lines.append(f"| {name} | {exits.invalid(out / name)} |" + " |" * 12)
+            continue
         endings[name] = ends.Ending()
         try:
             problem = "no outcome"
@@ -833,7 +838,7 @@ def report(out, keys, stall):
         "LOCALIZATION FAIL " + ", ".join(inaccurate)
         if inaccurate
         else "LOCALIZATION PASS"
-        if not failed
+        if not failed and not stopped
         else "LOCALIZATION INCOMPLETE",
         "",
         f"NO-GAIN STALL (over {stall:.0%}) " + (", ".join(slow) or "none"),
@@ -847,6 +852,8 @@ def report(out, keys, stall):
         + (
             "FAIL " + ", ".join(failed)
             if failed
+            else "INCOMPLETE"
+            if stopped
             else "NOT TESTED IN MOTION"
             if len(parked) == len(keys)
             else "PASS"
@@ -862,7 +869,7 @@ def report(out, keys, stall):
     text = wall_mode.label("\n".join(lines), kind)
     (out / "summary.md").write_text(text)
     print(text)
-    return bool(failed or stalled or parked or slow or inaccurate)
+    return bool(stopped or failed or stalled or parked or slow or inaccurate)
 
 
 def main():
