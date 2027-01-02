@@ -186,6 +186,55 @@ private func hang(_ tracker: isolated DroneTracker, _ gap: Double, _ stale: Bool
   #expect(locks > 15)
 }
 
+// A pull sets in under late packets, with three pictures missing or none.
+@Test(arguments: [1.0, 2, 3]) func aPullStaysWithinTheSpeedLimit(pull: Double) async throws {
+  var worst = 0.0
+  for delay in [0.15, 0.25, 0.35] {
+    for missing in [0, 3] {
+      for ahead in [false, true] {
+        for seed in 1...3 as ClosedRange<UInt64> {
+          worst = max(worst, try await haul(DroneTracker(), pull, delay, missing, ahead, seed))
+        }
+      }
+    }
+  }
+  print("speed limit, pull \(pull): error at most \(worst) of it")
+}
+
+private func haul(
+  _ tracker: isolated DroneTracker, _ pull: Double, _ delay: Double, _ missing: Int, _ ahead: Bool,
+  _ seed: UInt64
+) throws -> Double {
+  let keys = (0..<8).map { Room.view(Room.pose(0.05 * Double($0)), Double($0)) }
+  try tracker.begin(scan: Room.scan(keys), profile: Room.profile)
+  let top = 1.2
+  func speed(_ t: Double) -> Double { min(top, pull * max(0, t - 2)) }
+  func way(_ t: Double) -> Double {
+    let u = min(max(0, t - 2), top / pull)
+    return pull * u * u / 2 + top * max(0, t - 2 - top / pull)
+  }
+  var noise = seed
+  var locks = 0
+  var worst = 0.0
+  for n in 0..<24 where !(11..<(11 + missing)).contains(n) {
+    let t = 1 + Double(n) / 10
+    let pose = ahead ? Room.pose(0, 0.5 - way(t)) : Room.pose(way(t) - 0.5)
+    let heard = (speed(t - delay) * 10).rounded() / 10
+    let packet = Telemetry(
+      receivedAt: t - 0.03, flight: .flying, height: 1.3,
+      velocity: ahead ? [0, 0, -heard] : [heard, 0, 0], attitude: .zero, gimbalPitch: 0,
+      sourceOrder: UInt64(n + 1))
+    let result = tracker.track(Noise.add(Room.view(pose, t).picture, &noise), telemetry: packet)
+    guard result.usableLock, let velocity = result.velocity else { continue }
+    locks += 1
+    let error = distance(velocity - (ahead ? [0, 0, -speed(t)] : [speed(t), 0, 0]))
+    worst = max(worst, error / (3 * result.velocityError))
+    #expect(error <= 3 * result.velocityError, "delay \(delay), missing \(missing), at \(t)")
+  }
+  #expect(locks > 12)
+  return worst
+}
+
 // A draught carries a hovering drone off. Readings come in steps of
 // 10 cm/s with an offset of 4 cm/s, so most of them say zero.
 private enum Draught: CaseIterable {

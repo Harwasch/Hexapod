@@ -129,6 +129,8 @@ struct Fit {
   int cells = 0;
   double rms = 0;
   int bearings = 0;
+  // What was added to the position that the points gave.
+  V moved{};
   int support() const { return std::max(bearings, count()); }
   int count() const { return int(inliers.size()); }
 };

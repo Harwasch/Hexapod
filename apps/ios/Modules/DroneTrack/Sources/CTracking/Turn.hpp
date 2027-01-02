@@ -4,6 +4,55 @@
 #include <unordered_map>
 
 namespace vision {
+// Of a symmetric 6x6 matrix on the left. The inverse ends up on the right.
+inline bool invert(double (&a)[6][12]) {
+  for (int i = 0; i < 6; i++)
+    a[i][6 + i] = 1;
+  for (int i = 0; i < 6; i++) {
+    int top = i;
+    for (int j = i + 1; j < 6; j++)
+      if (std::abs(a[j][i]) > std::abs(a[top][i]))
+        top = j;
+    if (!(std::abs(a[top][i]) > 1e-9))
+      return false;
+    if (top != i)
+      std::swap(a[i], a[top]);
+    const double s = 1 / a[i][i];
+    for (auto &v : a[i])
+      v *= s;
+    for (int j = 0; j < 6; j++) {
+      if (j == i)
+        continue;
+      const double f = a[j][i];
+      for (int b = 0; b < 12; b++)
+        a[j][b] -= f * a[i][b];
+    }
+  }
+  return true;
+}
+
+// Three standard deviations of a fix's position, in metres, from the scatter
+// of its own points. Errors that the next picture shares are not in it.
+inline double scatter(const Camera &k, const Fit &fit) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  double a[6][12] = {};
+  double squares = 0;
+  for (auto &match : fit.inliers) {
+    const V r = fit.pose.local(match.point);
+    const double z = 1 / r.z, x = r.x * z, y = r.y * z;
+    const double j[6] = {z, 0, -x * z, -x * y, 1 + x * x, -y};
+    const double l[6] = {0, z, -y * z, -1 - y * y, x * y, x};
+    for (int i = 0; i < 6; i++)
+      for (int b = 0; b < 6; b++)
+        a[i][b] += j[i] * j[b] + l[i] * l[b];
+    squares += k.project(r).squared(match.pixel);
+  }
+  const int spare = 2 * fit.count() - 6;
+  if (spare <= 0 || !invert(a))
+    return inf;
+  return 3 * std::sqrt(squares / spare * (a[0][6] + a[1][7] + a[2][8])) / k.fx;
+}
+
 // How far the rotation of a fix can be from the truth at the exposure. Only
 // for fixes on landmarks of the phone scan. The position limit cannot stand
 // in for it: a turn moves far surfaces, and by more the farther they are.
@@ -74,28 +123,8 @@ struct Turn {
         key[2][i] -= (j[i] * x + l[i] * y) * gap;
       }
     }
-    for (int i = 0; i < 6; i++)
-      a[i][6 + i] = 1;
-    for (int i = 0; i < 6; i++) {
-      int top = i;
-      for (int j = i + 1; j < 6; j++)
-        if (std::abs(a[j][i]) > std::abs(a[top][i]))
-          top = j;
-      if (!(std::abs(a[top][i]) > 1e-9))
-        return inf;
-      if (top != i)
-        std::swap(a[i], a[top]);
-      const double s = 1 / a[i][i];
-      for (auto &v : a[i])
-        v *= s;
-      for (int j = 0; j < 6; j++) {
-        if (j == i)
-          continue;
-        const double f = a[j][i];
-        for (int b = 0; b < 12; b++)
-          a[j][b] -= f * a[i][b];
-      }
-    }
+    if (!invert(a))
+      return inf;
     auto turned = [&](const double *p) {
       V t{};
       for (int b = 0; b < 6; b++)

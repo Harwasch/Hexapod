@@ -60,7 +60,7 @@ public actor DroneTracker: DroneTracking {
   private var lastTime = -Double.infinity
   private var acquired = false
   private var lastAccepted: PoseEstimate?
-  private var speedFixes = [(time: Double, position: SIMD3<Double>)]()
+  private var speedFixes = [(time: Double, position: SIMD3<Double>, scatter: Double)]()
   private var calibrated = false
   private var boundedReadings = false
   private var launch = SIMD3<Double>.zero
@@ -429,24 +429,25 @@ public actor DroneTracker: DroneTracking {
     if result.usableLock {
       // A weak or tentative pose cannot end a gap. Use the two optical
       // body centres, before any common-world GPS correction.
-      let position = SIMD3(b.p.x, b.p.y, b.p.z)
+      // Without the smoothing, which trails a drone that speeds up.
+      let position = SIMD3(b.p.x, b.p.y, b.p.z) - [fit.smoothed.x, fit.smoothed.y, fit.smoothed.z]
       // Each chord encloses the same endpoint. Use the tightest,
       // never average correlated measurements. An earlier exposure
       // helps when timing uncertainty exceeds a single frame period.
-      if !speedFixes.isEmpty {
-        let reported = result.velocity ?? .zero
-        var radius = Double.infinity
-        for old in speedFixes {
-          let r = motionRadius(
-            t - old.time, position - old.position, reported, simulated: boundedReadings)
-          radius = min(radius, r)
-        }
-        result.velocityError = max(result.velocityError, radius / 3)
+      // Without an earlier exposure nothing bounds the speed but the drone.
+      let reported = result.velocity ?? .zero
+      var radius = 2 + sqrt((reported * reported).sum())
+      for old in speedFixes {
+        let r = motionRadius(
+          t - old.time, position - old.position, reported,
+          scatter: hypot(fit.scatter, old.scatter), simulated: boundedReadings)
+        radius = min(radius, r)
       }
+      result.velocityError = max(result.velocityError, radius / 3)
       result.velocityError = max(result.velocityError, still.speed / 3)
       if still.speed == 0 {
         if speedFixes.count == 8 { speedFixes.removeFirst() }
-        speedFixes.append((t, position))
+        speedFixes.append((t, position, fit.scatter))
       }
     }
     acquired = true
@@ -524,11 +525,12 @@ func endpointRadius(interval: Double, centreOffset: Double) -> Double {
 }
 
 func motionRadius(
-  _ dt: Double, _ displacement: SIMD3<Double>, _ reported: SIMD3<Double>, simulated: Bool
+  _ dt: Double, _ displacement: SIMD3<Double>, _ reported: SIMD3<Double>, scatter: Double = 0,
+  simulated: Bool
 ) -> Double {
   func radius(_ h: Double) -> Double {
     let d = displacement / h - reported
-    return endpointRadius(interval: h, centreOffset: sqrt((d * d).sum()))
+    return endpointRadius(interval: h, centreOffset: sqrt((d * d).sum()) + scatter / h)
   }
   // As for the tracker reachability check, assume total speed <= 2 m/s.
   // This also covers a reset with no derivative (guard uses zero).

@@ -93,7 +93,7 @@ private func picture(
 
 // The largest error in units of the stated limit, and the number of locks.
 @discardableResult func hover(_ tracker: isolated DroneTracker, _ f: Adrift, quiet: Bool = false)
-  throws -> (worst: Double, locks: Int)
+  throws -> (worst: Double, locks: Int, speed: Double)
 {
   let turn = 1.5
   let hover = turn / 0.4
@@ -119,6 +119,7 @@ private func picture(
   var truth = [Double: SIMD3<Double>]()
   var locks = 0
   var worst = 0.0
+  var speed = 0.0
   for n in 0..<Int((hover + f.seconds) * 10) {
     let t = Double(n) / 10
     let yaw = heading(t)
@@ -146,8 +147,13 @@ private func picture(
     let error = distance(body.position - now), limit = result.positionBound(age: 0)
     worst = max(worst, error / limit)
     #expect(quiet || error <= limit, "\(f.name), at \(t): \(error) m, stated \(limit)")
+    if let velocity = result.velocity {
+      let ratio = distance(velocity - rate(t)) / (3 * result.velocityError)
+      speed = max(speed, ratio)
+      #expect(quiet || ratio <= 1, "\(f.name), speed at \(t)")
+    }
   }
-  return (worst, locks)
+  return (worst, locks, speed)
 }
 
 // Each of the flights below once stood outside its limit.

@@ -37,6 +37,10 @@ typedef struct {
   double texture;
   // Radians. The largest rotation error at the exposure, or infinity.
   double turn;
+  // What smoothing added to the position, and how far the scatter of the
+  // points can put the rest of it off, from one picture to the next.
+  DTVec smoothed;
+  double scatter;
 } DTResult;
 typedef struct {
   int keyframes, landmarks, loops, bearings, metric, anchored;

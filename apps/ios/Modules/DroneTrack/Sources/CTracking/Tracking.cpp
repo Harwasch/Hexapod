@@ -444,8 +444,10 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
            (s.local.metric >= 40 && s.local.fit.bearings >= 80 &&
             norm(fixed.pose.p - s.local.fit.pose.p) > .07)))
         return {};
-      if (norm(offset) < 0.08)
-        fixed.pose.p = fixed.pose.p + offset * 0.18;
+      if (norm(offset) < 0.08) {
+        fixed.moved = offset * 0.18;
+        fixed.pose.p = fixed.pose.p + fixed.moved;
+      }
     }
     s.drift = 0;
     s.spinError = error;
@@ -675,6 +677,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     if (doubted)
       s->lag = std::max(s->lag, s->guide.lag() + norm(fit.pose.p - guess.camera.p));
   }
+  const double spread = scatter(frame.k, fit);
+  const V placed = fit.pose.p - fit.moved;
   // On our own points the shift would be one more error to charge.
   if (!s->ephemeral && !s->mapped && fit.count() >= 12)
     s->window.adjust(frame, fit);
@@ -837,6 +841,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       s->pair->pose = s->guide.centre;
   }
   body.p = fit.pose.p - arm;
+  const V apart = fit.pose.p - placed;
   if (!pitchValid && (body.q * V{0, 1, 0}).y < 0.86)
     confidence = 0;
   int count = fit.support();
@@ -889,7 +894,9 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
           flip(s->velocity),
           s->interval > 0 && norm(s->velocity) < 3,
           relative > 0 ? sites(s->last->image).size() / (24. * 14) : 0,
-          turn};
+          turn,
+          flip(apart),
+          spread};
 }
 
 // A hover bridge is strictly an output. Even if a weak visual fit
