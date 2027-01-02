@@ -31,6 +31,16 @@
     private(set) var clear: LandingQuestion?
     private var again = 0.0
 
+    mutating func comeHome() {
+      guard flow.mayComeHome else { return }
+      flow.carryOn()
+      land = true
+      time += 0.05
+      sample(.flying, phase: .goHome)
+      elapsed = 0
+      again = time + 1.8
+    }
+
     private mutating func approach() {
       if land, flow.stage == .explore, elapsed >= 1.5 {
         sample(.flying, phase: .goHome)
@@ -134,6 +144,7 @@
     }
     mutating func advance(_ seconds: Double) {
       guard seconds.isFinite, seconds > 0 else { return }
+      if flow.stage == .paused { return }
       elapsed += seconds
       time += seconds
       see()

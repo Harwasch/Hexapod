@@ -2,40 +2,17 @@
   import MetalKit
   import SwiftUI
 
-  /// The marker, edge handles and vertex shader use the same projection in points.
-  struct RoomViewpoint {
-    var size: CGSize
-    var centre = World.zero
-    var sampleScale: Double
-    var yaw: Double
-    var overhead: Bool
-    var fraction: Double
-    var eye: World? = nil
-    var pitch: Double = 0.65
-    var tilt: Double { overhead ? .pi / 2 : pitch }
-    var anchor = PlanPoint(0.5, 0.5)
-    var originY: Double { size.height * anchor.y }
-
-    func project(_ p: World) -> CGPoint {
-      let v = p - centre
-      let x = v.x * cos(yaw) - v.z * sin(yaw)
-      let z = v.z * cos(yaw) + v.x * sin(yaw)
-      return CGPoint(
-        x: size.width * anchor.x + x * sampleScale,
-        y: originY + sampleScale * (z * sin(tilt) - v.y * cos(tilt)))
-    }
-  }
-
   struct DroneDollhouse: UIViewRepresentable {
     let points: [DronePoint]
     let revision: Int
     let camera: RoomViewpoint
+    var greyed = false
 
     func makeUIView(context: Context) -> Renderer {
       Renderer(frame: .zero, device: MTLCreateSystemDefaultDevice())
     }
     func updateUIView(_ view: Renderer, context: Context) {
-      view.update(points, revision: revision, camera: camera)
+      view.update(points, revision: revision, camera: camera, greyed: greyed)
     }
 
     final class Renderer: MTKView {
@@ -46,6 +23,7 @@
       private var count = 0
       private var revision: Int?
       private var camera: RoomViewpoint?
+      private var greyed = false
       private static let shader = """
         #include <metal_stdlib>
         using namespace metal;
@@ -67,7 +45,9 @@
           float grey = 30.f/255.f + dot(sample.rgb,float3(.13));
           float3 tint = edge && sample.w<.23 ? float3(235,230,214)/255.f : float3(grey);
           float span = edge ? 1.f : max(1.5f,k*(perspective ? .05f : .038f));
-          return {float4(xy,.5f-d*.004f,1),ceil(span*origin.w),float4(pending ? tint : sample.rgb,1)};
+          float3 color = pending ? tint : sample.rgb;
+          if (flags.w > 0) color = float3(dot(color, float3(.15f,.35f,.12f)));
+          return {float4(xy,.5f-d*.004f,1),ceil(span*origin.w),float4(color,1)};
         }
         fragment float4 paint(Pixel in [[stage_in]]) { return in.tint; }
         """
@@ -96,7 +76,8 @@
       }
       required init(coder: NSCoder) { fatalError("Programmatic view") }
 
-      func update(_ points: [DronePoint], revision: Int, camera: RoomViewpoint) {
+      func update(_ points: [DronePoint], revision: Int, camera: RoomViewpoint, greyed: Bool) {
+        self.greyed = greyed
         self.camera = camera
         if revision != self.revision {
           self.revision = revision
@@ -122,7 +103,8 @@
           SIMD4(Float(cos(c.yaw)), Float(sin(c.yaw)), Float(cos(c.tilt)), Float(sin(c.tilt))),
           SIMD4(Float(centre.x), Float(centre.y), Float(centre.z), Float(contentScaleFactor)),
           SIMD4(
-            Float(c.fraction), c.eye == nil ? 0 : 1, Float(c.size.width * (c.anchor.x - 0.5)), 0),
+            Float(c.fraction), c.eye == nil ? 0 : 1, Float(c.size.width * (c.anchor.x - 0.5)),
+            greyed ? 1 : 0),
         ]
         render.setRenderPipelineState(state)
         render.setDepthStencilState(depth)
