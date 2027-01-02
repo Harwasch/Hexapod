@@ -28,6 +28,7 @@ export default defineConfig({
   ],
   webServer: {
     command: `pnpm build && pnpm exec vite preview --host 127.0.0.1 --strictPort --port ${port}`,
+    env: { VITE_GEOAPIFY_KEY: "a-key" }, // the tests answer for Geoapify
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 120_000,
