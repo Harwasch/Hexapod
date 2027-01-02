@@ -60,7 +60,7 @@ public struct FlightGuardCore: Sendable {
   public static let requiredProof: Set<String> = [
     "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
-    "hold-time", "land-start", "land-speed", "land-stop", "place",
+    "hold-time", "land-start", "land-speed", "land-stop", "place", "draught",
   ]
   /// Assumed until measured: the longest an aircraft takes to show that it
   /// follows a LAND (s), and the slowest it then comes down (m/s).
@@ -78,7 +78,7 @@ public struct FlightGuardCore: Sendable {
       profile.wind.isFinite, profile.wind >= 0, profile.speedCap.isFinite, profile.speedCap > 0,
       let s = profile.fullStick, let brake = s.braking, let rise = s.takeOffExcursion
     else { return false }
-    return [s.right, s.up, s.forward, s.turn, brake, rise].allSatisfy { $0.isFinite && $0 > 0 }
+    return [s.right, s.up, s.forward, s.turn, brake, rise, s.takeOffSeconds ?? 1].allSatisfy { $0.isFinite && $0 > 0 }
   }
 
   public let profile: DroneProfile
@@ -168,6 +168,12 @@ public struct FlightGuardCore: Sendable {
   private var lostGround = SIMD3<Double>.zero
   private var returnPlace: SIMD3<Double>?
   private var place: SIMD3<Double>?
+  /// The climb went further sideways than the stated steady draught explains.
+  private var overdrawn = false
+  /// The first time it was in the hover after the automatic take-off.
+  private var hovered: Double?
+  var blindCharge: Double { blind.most }
+  func placeSure(at time: Double) -> Bool { places.confirms(at: time) }
   private var climbs = PadClimbs()
   private var lastCommandSpeed = 0.0
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
@@ -359,6 +365,11 @@ public struct FlightGuardCore: Sendable {
     return result
   }
 
+  /// The steady draught that a start allows for. The room confirmed at the
+  /// start holds it from lift-off to the ground again. Not measured yet.
+  static let draught = 0.12
+  /// How long a take-off may last before it counts as failed.
+  static let liftSeconds = 8.0
   /// After a loss the camera stays level until the place has been held for a
   /// second without a break. Then it tilts at 8° a second: the tracker calls
   /// under 0.15 rad/s steady. Before the first loss there is no limit.
@@ -464,6 +475,10 @@ public struct FlightGuardCore: Sendable {
       && pictureAt >= lastPicture && pose.usableLock && pose.velocity?.valid != false
       && pose.body.map { plausible(pose, $0.position) } == true
     let travelOK = !flying || (candidate && cameraTravel.check(pose))
+    if flying, hovered == nil { hovered = time }
+    if start != nil, hovered == nil, !down, motion, !coarse {
+      witness.climb(at: t.receivedAt, packet: packet, offset: headingOffset, readings: readings)
+    }
     // Proofs of the place from nothing but one picture each. Enough of them
     // set the witness a new reference, and blind steering shrinks to what
     // they leave open. Its tolerance stays as it is.
@@ -498,6 +513,14 @@ public struct FlightGuardCore: Sendable {
       ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
         launch: launch, candidate: candidate, readings: readings, profile: profile) && travelOK
       : pose.body.map { plausible(pose, $0.position) } == true
+    // The camera and the controller tell different drifts of the climb.
+    if flying, let gap = witness.started {
+      let worst = gap / 2.0.squareRoot()
+      blind.keep([worst, 0, worst])
+      blind.keep([-worst, 0, -worst])
+    }
+    if flying, let far = witness.carried, let start,
+      far > Self.draught * (time - start) + 0.1 + min(0.15, 3 * pose.error) { overdrawn = true }
     // Places from before a leap are no drift, and no air flown through.
     if flying, witness.leapt {
       let old = wander
@@ -806,16 +829,18 @@ public struct FlightGuardCore: Sendable {
       }
     } else { (tight, roomSince) = (nil, nil) }
     let strayed = live && offSince.map { placed || time - $0 >= 0.5 } == true
-    if watched, !emergency, late || strayed {
+    // More draught than was stated, or something else is wrong. What waits
+    // here drifts further, and the shortest way is the one down.
+    if watched, !emergency, late || strayed || overdrawn {
       noRoom = true
       if below == nil {
-        roomEmergency = !strayed
+        roomEmergency = !strayed && !overdrawn
         driftEmergency = true
         emergency = true
         roomLanding = landing == nil
         landing = landing ?? .blocked
       }
-    } else if let roomSince, time - roomSince >= 0.5, !strayed, !emergency || roomEmergency {
+    } else if let roomSince, time - roomSince >= 0.5, !strayed, !overdrawn, !emergency || roomEmergency {
       // It fits again and no LAND was answered: fly on, or wait as before.
       noRoom = false
       if emergency {
@@ -828,7 +853,7 @@ public struct FlightGuardCore: Sendable {
     // longer each time, and for a way down that fits. A landing that a person,
     // the aircraft or the battery asked for stays.
     if profile.simulated, doubted, command == .none, flying, live, tracked, !needsVisualLock, !witness.still,
-      fresh(appAt, 0.25), exhaustion > time + reserve, !strayed,
+      fresh(appAt, 0.25), exhaustion > time + reserve, !strayed, !overdrawn,
       !emergency || roomSince.map({ time - $0 >= 0.5 }) == true {
       let since = provedSince ?? pose.time
       provedSince = since
@@ -851,7 +876,7 @@ public struct FlightGuardCore: Sendable {
       if !Self.eligible(profile) {
         if ground { return Decision(reason: .locked) }
         landing = .locked
-      } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
+      } else if let start, !airborne && time - start >= Self.liftSeconds { landing = .takeOffTimeout }
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     var standing: Decision?
@@ -1016,6 +1041,10 @@ public struct FlightGuardCore: Sendable {
     let reportedY = home.y + altitude - (launch == nil ? altitude : launchHeight)
     let discrepancy = abs(position.y - reportedY)
     let envelope = box + SIMD3(drift, drift + discrepancy, drift)
+    // No stick acts until the hover, and a LAND half way up takes longer than
+    // the rest of the climb. So the draught has the whole climb. What the
+    // aircraft holds by itself then is not measured and not credited.
+    let adrift = launching ? profile.wind * (full.takeOffSeconds ?? Self.liftSeconds) : 0
     let high = position.y + envelope.y
     let mapCeiling = space.ceiling ?? -.infinity
     let ceiling = min(mapCeiling, boundary.ceiling)
@@ -1041,7 +1070,8 @@ public struct FlightGuardCore: Sendable {
       func fits(_ distance: Double) -> Bool {
         let spread = distance * hypot(unit.x, unit.z) * sin(0.15 + 0.1 * reaction)
         let extra = max(0, proofRadius(distance) + 0.08 - margin)
-        let swept = envelope + SIMD3(spread + extra, extra, spread + extra)
+        let aside = spread + extra + adrift
+        let swept = envelope + SIMD3(aside, extra, aside)
         let end = position + unit * distance
         guard swept.valid, position.y + swept.y + max(0, unit.y * distance) < ceiling,
           boundary.allows(position, end, box: swept) else { return false }
@@ -1539,8 +1569,12 @@ public struct FlightGuardCore: Sendable {
     guard let q = pose.body?.rotation, let rate = profile.fullStick?.turn else { return false }
     let angle = 2 * acos(min(1, abs((previous.rotation * q).sum())))
     let speed = max(2, min(profile.speedCap, pose.velocity?.length ?? 0))
-    return dt > 0 && angle <= rate * min(dt, 0.5) + 0.05
-      && (previous.position - position).length <= speed * min(dt, 0.5) + old.error + pose.error + 0.05
+    // A camera lost in the automatic climb comes back wherever that ended.
+    // Height, heading and drift then have to match the controller's.
+    let climbed = start != nil && hovered.map { old.time < $0 } != false && dt <= Self.liftSeconds
+    let gone = climbed ? dt : min(dt, 0.5)
+    return dt > 0 && angle <= rate * gone + 0.05
+      && (previous.position - position).length <= speed * gone + old.error + pose.error + 0.05
   }
 
   /// Only a successful response to our ordinary LAND can begin stall evidence.
@@ -2308,6 +2342,27 @@ private struct MotionWitness: Sendable {
   private(set) var leapt = false
   /// A leap that now agrees with the controller by drift alone.
   private(set) var owed: SIMD3<Double>?
+  /// The controller's own way sideways since lift-off, where no stick acts,
+  /// and how far its readings may be off. Nil once packets were missing.
+  private var lifted: (path: SIMD3<Double>, error: Double)?
+  /// How wrong the first place in the air may be after a climb that drifted.
+  private(set) var started: Double?
+  /// How far from the pad that first place is.
+  private(set) var carried: Double?
+
+  mutating func climb(at time: Double, packet: PacketSpeed?, offset: Double?, readings: ReadingBounds) {
+    guard reference == nil, let packet, let offset else { return }
+    let world = packet.centre.yawed(offset), now = SIMD3(world.x, 0, world.z)
+    // Rounding, offset and scale of every packet. No stick changes the speed.
+    let error = packet.horizontalError(angle: readings.angleError) - packet.growth, elapsed = time - last
+    if !last.isFinite { lifted = (.zero, 0) }
+    else if elapsed < 0 || elapsed > 0.5 { lifted = nil }
+    else if let old = lifted {
+      lifted = (old.path + (now + speed) * (0.5 * elapsed), old.error + elapsed * (radius + error) / 2)
+    }
+    (last, speed, radius) = (time, now, error)
+  }
+
   mutating func restart(_ pose: PoseEstimate) {
     guard reference != nil, let p = pose.body?.position else { return }
     reference = pose
@@ -2343,8 +2398,9 @@ private struct MotionWitness: Sendable {
     offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
     readings: ReadingBounds, profile: DroneProfile) -> Bool
   {
-    (leapt, owed) = (false, nil)
+    (leapt, owed, started, carried) = (false, nil, nil, nil)
     guard let offset, let packet, time >= last else { return false }
+    if last.isFinite { climb(at: time, packet: packet, offset: offset, readings: readings) }
     still = false
     miss = nil
     settled = nil
@@ -2447,9 +2503,19 @@ private struct MotionWitness: Sendable {
     } else {
       // Automatic take-off was proved vertically over this launch pad. Do not
       // initialize a fresh coordinate frame from the first airborne answer.
-      guard let launch, pose.source == .camera,
-        hypot(p.x - launch.x, p.z - launch.z) <= 0.1 + min(0.15, 3 * pose.error)
-      else { return false }
+      // A draught may have carried it the whole climb. The controller felt
+      // that too, so its own way is added. But its rounding can hide as much
+      // of a wrong place as it can explain. So unless both say that it stayed
+      // over the pad, the difference and that whole error stay charged.
+      guard let launch, pose.source == .camera else { return false }
+      let fixed = 0.1 + min(0.15, 3 * pose.error)
+      // Its packets come up to the latency late. Take the middle of that.
+      let late = lifted == nil ? .zero : groundSpeed * (readings.latency / 2)
+      let path = (lifted?.path ?? .zero) + late, off = (lifted?.error ?? 0) + late.length
+      let gap = SIMD3(p.x - launch.x, 0, p.z - launch.z) - path
+      guard gap.length <= fixed + min(0.1, off) else { return false }
+      carried = hypot(p.x - launch.x, p.z - launch.z)
+      if max(carried ?? 0, path.length) > fixed { started = gap.length + off }
     }
     self.reference = pose
     anchorTime = time

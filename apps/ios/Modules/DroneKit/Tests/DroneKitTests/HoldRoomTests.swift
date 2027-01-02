@@ -976,6 +976,45 @@ private struct Pause {
   #expect(leans > 20 && abs(a.x) < 0.2, "\(name): \(leans) \(a.x)")
 }
 
+/// Nobody steers during an automatic take-off. So whatever draught the profile
+/// allows may carry it sideways for the whole climb, and the sweep must hold it.
+@Test(arguments: [0.06, 0.12, 0.3, 0.45]) func liftOffHoldsTheDraughtOfTheWholeClimb(wind: Double) {
+  var profile = testProfile
+  profile.wind = 0.45
+  profile.fullStick?.takeOffExcursion = 1.32
+  profile.fullStick?.takeOffSeconds = 2.3
+  var nearest = 9.0
+  for wall in stride(from: 0.2, through: 3, by: 0.02) {
+    for side in 0..<4 {
+      var f = Fixture(core: testCore(profile, draft: testDraft(), padPicture: .notConnected))
+      f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+        height: 0, velocity: .zero, attitude: .zero)
+      f.pose.body?.position.y = -1
+      var space = Shaft(wall: wall, side: side)
+      var up = false
+      for t in [0.0, 0.25, 0.3] {
+        (f.telemetry.receivedAt, f.pose.time, space.seen) = (t, t, t)
+        up = f.core.step(now: t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+          space: space, appAt: t, command: t == 0.3 ? .takeOff : .none, returnSeconds: 0).action == .takeOff
+      }
+      // 1.32 m at 60 cm/s, then the first answer to a stick.
+      if up { nearest = min(nearest, wall - 0.142 - wind * (1.32 / 0.6 + 0.35)) }
+    }
+  }
+  #expect(nearest > 0 && nearest < 3, "\(wind): \(nearest)")
+}
+/// One wall beside the pad, on any side.
+private struct Shaft: FreeSpace {
+  let wall: Double, side: Int
+  var seen = 0.0
+  var ceiling: Double? { 4 }
+  func ground(at: SIMD2<Double>) -> GroundEstimate? { nil }
+  func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>, halfExtents h: SIMD3<Double>, limit: Double) -> Double {
+    let q = [p.x, p.z, -p.x, -p.z][side], d = [u.x, u.z, -u.x, -u.z][side]
+    return max(q, q + d * limit) + (side % 2 == 0 ? h.x : h.z) < wall ? limit : 0
+  }
+}
+
 /// The longest gap between real proofs so far is 96 s. Nothing may hang on
 /// them that long, and still air needs none.
 @Test(arguments: [0.0, 0.03]) func placeProofsMayStopForALongTime(wind: Double) {
@@ -993,4 +1032,187 @@ private struct Pause {
   print("QUIET", wind, "LAND", land ?? -1, "off", far, "steered", used)
   #expect(far < 0.7 && (wind > 0 || land == nil), "\(wind): LAND \(land ?? -1) off \(far)")
   #expect(land.map { $0 > 60 } != false, "\(wind): LAND \(land ?? -1)")
+}
+
+/// The draught carries it away during the whole climb, seen or not, and no
+/// answer of the guard comes before the hover. There it has to know its place
+/// again and hold it: also when the draught goes on, and when the camera lost
+/// its place in the climb. A camera that came back somewhere else is refused,
+/// or the difference stays in every sweep, with all that rounding can hide.
+@Test(arguments: [0.0, 0.06, 0.12, 0.17, 0.3, 0.45]) func liftOffDriftsUntilTheHover(wind: Double) {
+  for blind in [false, true] { for steady in [false, true] { for leap in [0.0, 0.2, 0.3, 0.4, -0.2, -0.3, -0.4, 1, 4] {
+    var profile = testProfile
+    profile.wind = 0.45
+    profile.fullStick?.takeOffExcursion = 1.32
+    profile.fullStick?.takeOffSeconds = 2.3
+    var f = Fixture(core: testCore(profile, draft: testDraft(), padPicture: .notConnected))
+    f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+      height: 0, velocity: .zero, attitude: .zero)
+    f.pose.velocityError = 0.01
+    var (t, x, y, up, top, far) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0), lift: Double?, hover: Double?, sticks = Sticks.neutral
+    var acts = 0, land: Double?, charge = 0.0
+    while t < 40, hover == nil || y > 0 {
+      let climbing = lift != nil && hover == nil
+      let v = lift == nil || (!climbing && !steady) ? 0 : wind, own = climbing || lift == nil ? 0 : sticks.right
+      let slid = lift != nil && y > 0.6 ? -leap : 0
+      f.telemetry.receivedAt = t
+      f.telemetry.flight = lift == nil ? .grounded : climbing ? .takingOff : .flying
+      f.telemetry.motorsOn = lift != nil
+      (f.telemetry.height, f.telemetry.velocity) = ((y * 10).rounded() / 10, [((v + own) * 10).rounded() / 10, (up * 10).rounded() / 10, 0])
+      (f.pose.time, f.pose.velocity) = (t, [v + own, up, 0])
+      f.pose.state = blind && climbing ? .lost : .locked
+      f.pose.body?.position = [x + slid, y - 1, 0]
+      let d = f.core.step(now: t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+        space: Shaft(wall: 99, side: 0, seen: t), appAt: t, command: t > 0.29 && lift == nil ? .takeOff : .none, returnSeconds: 0)
+      if d.action == .takeOff { lift = t }
+      sticks = d.sticks
+      if climbing, d.action == .land || d.sticks != .neutral { acts += 1 }
+      if climbing { top = x }
+      if d.action == .land, land == nil { land = t }
+      if let land, t > land + 1.5 { up = -0.25 } else { up = climbing ? min(0.6, 3 * (1.2 - y)) : 0 }
+      (x, y, t) = (x + (v + own) * 0.05, y + up * 0.05, t + 0.05)
+      if climbing, y > 1.17 { hover = t }
+      far = max(far, x)
+      charge = max(charge, f.core.blindCharge)
+    }
+    print("LIFT", wind, blind ? "blind" : "seen", steady ? "steady" : "stops", "leap", leap, "| at the hover", top, "| furthest", far, "| LAND", land.map { $0 - (hover ?? 0) } ?? -1, "| charged", charge, "| acts in the climb", acts)
+    #expect(acts == 0 && abs(top - wind * 2.25) < 0.03, "\(wind) \(blind): \(top)")
+    if leap == 0 {
+      // A draught that goes on uses up what steering the climb left. The hold
+      // gives up within half a metre, and no LAND can steer: eight seconds.
+      #expect(far < top + (steady ? 0.5 + wind * 8 : 0.3), "\(wind) \(blind) \(steady): \(far) after \(top)")
+      // From 25 cm/s the climb alone shows that more than the stated draught
+      // blows. Then it lands at once, whatever the air does next.
+      let late = land.map { $0 - (hover ?? 0) }
+      #expect(wind < 0.2 ? steady || land == nil : late.map { $0 < 0.3 } == true, "\(wind) \(blind) \(steady): LAND \(late ?? -1)")
+    } else {
+      // Whoever accepts it pays all of it.
+      #expect(land != nil || charge > abs(leap), "\(wind) \(blind) leap \(leap): \(charge)")
+    }
+  } } }
+}
+
+/// A controller whose speed is off by the same amount all the time, and no
+/// draught at all. Its false way in the climb moves no place of the camera.
+@Test(arguments: [0.05, 0.1, 0.2, 0.3]) func liftOffWithAWrongSpeed(offset: Double) {
+  for leap in [0.0, 0.2, 0.3, 0.4, -0.2, -0.3, -0.4] {
+    var f = Fixture(core: testCore(testProfile, draft: testDraft(), padPicture: .notConnected))
+    f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+      height: 0, velocity: .zero, attitude: .zero)
+    f.pose.velocityError = 0.01
+    var (t, x, y, up, far) = (0.0, 0.0, 0.0, 0.0, 0.0), lift: Double?, hover: Double?, own = 0.0, trusted = 0, unpaid = 0.0
+    while t < 30 {
+      let slid = lift != nil && y > 0.6 ? leap : 0
+      f.telemetry.receivedAt = t
+      f.telemetry.flight = lift == nil ? .grounded : hover == nil ? .takingOff : .flying
+      f.telemetry.motorsOn = lift != nil
+      (f.telemetry.height, f.telemetry.velocity) = ((y * 10).rounded() / 10, [lift == nil ? 0 : ((own + offset) * 10).rounded() / 10, (up * 10).rounded() / 10, 0])
+      (f.pose.time, f.pose.velocity) = (t, [own, up, 0])
+      f.pose.body?.position = [x + slid, y - 1, 0]
+      let d = f.core.step(now: t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+        space: Shaft(wall: 99, side: 0, seen: t), appAt: t, command: t > 0.29 && lift == nil ? .takeOff : .none, returnSeconds: 0)
+      if d.action == .takeOff { lift = t }
+      own = hover == nil ? 0 : d.sticks.right
+      if hover != nil, d.reason != .stale, !d.landing {
+        trusted += 1
+        unpaid = max(unpaid, abs(leap) - f.core.blindCharge)
+      }
+      up = lift == nil || hover != nil ? 0 : min(0.6, 3 * (1.2 - y))
+      (x, y, t) = (x + own * 0.05, y + up * 0.05, t + 0.05)
+      if hover == nil, y > 1.17 { hover = t }
+      far = max(far, abs(x))
+    }
+    print("LIFT offset", offset, "leap", leap, "| furthest", far, "| trusted ticks", trusted, "| wrong and not charged", unpaid)
+    #expect(far < 0.3 && unpaid < 0.1, "\(offset) leap \(leap): off \(far), unpaid \(unpaid)")
+  }
+}
+
+/// The room asked for at the start has to hold the whole story of a draught
+/// that does not stop: the climb, the wait for a decision and the way down,
+/// where nobody steers either. Known: it does so only for the slow ones, and
+/// the profile claims 45 cm/s.
+@Test(arguments: [0.03, 0.06, 0.09, 0.12, 0.17, 0.3, 0.45]) func liftOffRoomHoldsTheLandingToo(wind: Double) {
+  var profile = testProfile
+  profile.wind = 0.45
+  profile.fullStick?.takeOffExcursion = 1.32
+  profile.fullStick?.takeOffSeconds = 2.3
+  /// Flies until it stands on the ground again, or a minute.
+  func fly(_ wall: Double, _ wind: Double) -> (lifted: Bool, hover: Double, far: Double, land: Double?, down: Bool) {
+    var f = Fixture(core: testCore(profile, draft: testDraft(), padPicture: .notConnected))
+    f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+      height: 0, velocity: .zero, attitude: .zero)
+    f.pose.velocityError = 0.01
+    var (t, x, y, v, up, top) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0), lift: Double?, hover: Double?, land: Double?
+    while t < 60, lift != nil || t < 0.35, hover == nil || y > 0 {
+      f.telemetry.receivedAt = t
+      f.telemetry.flight = lift == nil ? .grounded : hover == nil ? .takingOff : .flying
+      f.telemetry.motorsOn = lift != nil
+      (f.telemetry.height, f.telemetry.velocity) = ((y * 10).rounded() / 10, [(v * 10).rounded() / 10, (up * 10).rounded() / 10, 0])
+      (f.pose.time, f.pose.velocity) = (t, [v, up, 0])
+      f.pose.body?.position = [x, y - 1, 0]
+      let d = f.core.step(now: t, wish: .init(phase: .hover), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+        space: Shaft(wall: wall, side: 0, seen: t), appAt: t, command: t > 0.29 && lift == nil ? .takeOff : .none, returnSeconds: 0)
+      if d.action == .takeOff { lift = t }
+      if d.action == .land, land == nil { land = t }
+      v = lift == nil ? 0 : wind + (hover == nil ? 0 : d.sticks.right)
+      if let land, t > land + 1.5 { up = -0.25 } else { up = lift == nil || hover != nil ? 0 : min(0.6, 3 * (1.2 - y)) }
+      (x, y, t) = (x + v * 0.05, y + up * 0.05, t + 0.05)
+      if hover == nil, y > 1.17 { (hover, top) = (t, x) }
+    }
+    return (lift != nil, top, x, land.flatMap { l in hover.map { l - $0 } }, y <= 0)
+  }
+  // The nearest wall beside which it still starts.
+  guard let wall = stride(from: 0.3, through: 4, by: 0.02).first(where: { fly($0, 0).lifted }) else {
+    Issue.record("never starts")
+    return
+  }
+  let o = fly(wall, wind), room = wall - 0.142
+  print("LIFT room", room, "wind", wind, "| at the hover", o.hover, "| LAND after", o.land ?? -1, "| on the ground", o.down, "| furthest", o.far, "| left", room - o.far)
+  #expect(o.hover < room, "\(wind): \(o.hover) in the climb, room \(room)")
+  withKnownIssue("45 cm/s goes on through the landing", isIntermittent: true) {
+    #expect(o.far < room, "\(wind): \(o.far) with the landing, room \(room)")
+  } when: { wind > 0.09 }
+}
+
+/// A climb that the stated draught cannot explain ends the flight: LAND at
+/// once, also over nothing proved, and no wish and no calm brings it back.
+/// Something seen below still keeps it up there, and then it stays there.
+@Test(arguments: [0.06, 0.12, 0.25, 0.45]) func liftOffBeyondTheClaimNeverExplores(wind: Double) {
+  for solid in [false, true] { for ignored in [false, true] {
+    var profile = testProfile
+    profile.wind = 0.45
+    profile.fullStick?.takeOffExcursion = 1.32
+    profile.fullStick?.takeOffSeconds = 2.3
+    var f = Fixture(core: testCore(profile, draft: testDraft(), padPicture: .notConnected))
+    f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+      height: 0, velocity: .zero, attitude: .zero)
+    f.pose.velocityError = 0.01
+    var (t, x, z, y, up, v, w) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), lift: Double?, hover: Double?, land: Double?, flown = 0.0
+    var space = Hall()
+    while t < 30, hover == nil || y > 0 {
+      (f.telemetry.receivedAt, space.seen) = (t, t)
+      (space.solid, space.clear) = (solid && hover != nil, lift == nil)
+      f.telemetry.flight = lift == nil ? .grounded : hover == nil ? .takingOff : .flying
+      f.telemetry.motorsOn = lift != nil
+      (f.telemetry.height, f.telemetry.velocity) = ((y * 10).rounded() / 10, [(v * 10).rounded() / 10, (up * 10).rounded() / 10, (w * 10).rounded() / 10])
+      (f.pose.time, f.pose.velocity) = (t, [v, up, w])
+      f.pose.body?.position = [x, y - 1, z]
+      let d = f.core.step(now: t, wish: .init(phase: .explore, velocity: [0, 0, -0.3]), pose: f.pose, telemetry: f.telemetry, pictureAt: t,
+        space: space, appAt: t, command: t > 0.29 && lift == nil ? .takeOff : .none, returnSeconds: 0)
+      if d.action == .takeOff { lift = t }
+      if d.action == .land, land == nil { land = t }
+      v = lift == nil ? 0 : hover == nil ? wind : d.sticks.right
+      w = hover == nil ? 0 : -d.sticks.forward
+      if hover == nil { up = lift == nil ? 0 : min(0.6, 3 * (1.2 - y)) }
+      else { up = !ignored && land.map { t > $0 + 1.5 } == true ? -0.25 : 0 }
+      (x, z, y, t) = (x + v * 0.05, z + w * 0.05, y + up * 0.05, t + 0.05)
+      if hover == nil, y > 1.17 { hover = t }
+      flown = max(flown, abs(z))
+    }
+    let late = land.map { $0 - (hover ?? 0) }
+    let o = "\(wind) solid \(solid) ignored \(ignored): flown \(flown), LAND \(late ?? -1)"
+    print("LIFT claim", o)
+    if wind < 0.2 { #expect(flown > 1, "\(o)") }
+    else { #expect(flown < 0.05 && (solid ? land == nil : late.map { $0 < 0.3 } == true), "\(o)") }
+  } }
 }

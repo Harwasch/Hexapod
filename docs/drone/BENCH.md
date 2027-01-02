@@ -3,22 +3,23 @@
 Each model passes these in order, with a person beside it and guards on. Keys are the values of
 `DroneProfile.proven`. Autonomy stays locked while any is missing.
 
-| Key          | Test                                                                                                           | Pass                                                                                                              |
-| ------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `link`       | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data              | No drop, picture delay measured                                                                                   |
-| `land`       | 20 take-offs, hovers and landings                                                                              | All obeyed, or recovered by the guard                                                                             |
-| `link-loss`  | Empty or netted room. Close the app, then cut the Wi-Fi, in a low hover                                        | What it does is written down, and it ends on the ground                                                           |
-| `lens`       | Calibration board, live video and full-quality recording                                                       | Below 1 px error at live size                                                                                     |
-| `sticks`     | Short steps on every axis, measured with a tape                                                                | Speed per stick known within 15%, stop distance known                                                             |
-| `ring`       | Optional. Distance ring against a wall at 0.5 to 5 m, then glass and dark cloth                                | Units known, or the ring stays unused                                                                             |
-| `files`      | Record at full quality in flight, bring the file off, match it to the flight log                               | Within one frame                                                                                                  |
-| `track`      | Spin scan, then a marked loop for 3 minutes                                                                    | Within 20 cm, and it stops when unsure                                                                            |
-| `room`       | One room by itself                                                                                             | 90% seen from two angles, no contact, five runs in a row                                                          |
-| `hold-time`  | Camera covered in a netted hover, calm and with a fan. Measure drift, wall distance and descent                | The owner has confirmed a hold time from these numbers                                                            |
-| `land-start` | LAND from a steady hover, 20 times, full and low battery, and over a busy link                                 | Longest time until it reports landing or has lost 5 cm. The guard assumes 1.5 s                                   |
-| `land-speed` | Time 20 descents from 1 m and 1.9 m over carpet, plain floor and a table edge                                  | Slowest speed on the way down. The guard assumes 0.25 m/s                                                         |
-| `land-stop`  | Started landing in a netted room: each stick axis, then a box pushed below it                                  | Written down what stops it, what it does then, and whether it goes on by itself. Until then the guard only alarms |
-| `place`      | Netted room, tape marks: 50 place proofs while the camera tilts, half in a fan's draught, some in another room | Every answer within its own limit, and none from the wrong room                                                   |
+| Key          | Test                                                                                                                                                                                                                 | Pass                                                                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `link`       | Propellers still. Live video and telemetry for 10 minutes while the preview goes over mobile data                                                                                                                    | No drop, picture delay measured                                                                                                           |
+| `land`       | 20 take-offs, hovers and landings                                                                                                                                                                                    | All obeyed, or recovered by the guard                                                                                                     |
+| `link-loss`  | Empty or netted room. Close the app, then cut the Wi-Fi, in a low hover                                                                                                                                              | What it does is written down, and it ends on the ground                                                                                   |
+| `lens`       | Calibration board, live video and full-quality recording                                                                                                                                                             | Below 1 px error at live size                                                                                                             |
+| `sticks`     | Short steps on every axis, measured with a tape                                                                                                                                                                      | Speed per stick known within 15%, stop distance known                                                                                     |
+| `ring`       | Optional. Distance ring against a wall at 0.5 to 5 m, then glass and dark cloth                                                                                                                                      | Units known, or the ring stays unused                                                                                                     |
+| `files`      | Record at full quality in flight, bring the file off, match it to the flight log                                                                                                                                     | Within one frame                                                                                                                          |
+| `track`      | Spin scan, then a marked loop for 3 minutes                                                                                                                                                                          | Within 20 cm, and it stops when unsure                                                                                                    |
+| `room`       | One room by itself                                                                                                                                                                                                   | 90% seen from two angles, no contact, five runs in a row                                                                                  |
+| `hold-time`  | Camera covered in a netted hover, calm and with a fan. Measure drift, wall distance and descent                                                                                                                      | The owner has confirmed a hold time from these numbers                                                                                    |
+| `land-start` | LAND from a steady hover, 20 times, full and low battery, and over a busy link                                                                                                                                       | Longest time until it reports landing or has lost 5 cm. The guard assumes 1.5 s                                                           |
+| `land-speed` | Time 20 descents from 1 m and 1.9 m over carpet, plain floor and a table edge                                                                                                                                        | Slowest speed on the way down. The guard assumes 0.25 m/s                                                                                 |
+| `draught`    | Closed room, doors and windows shut, no people or animals in it. No sticks: 20 automatic take-offs, 60 s hovers at 0.5 m and 1.2 m, 20 descents to the ground. Measure the sideways drift of each against tape marks | Never above 12 cm/s, climbing, hovering or descending. The start allows for no more, and nothing flies by itself before this is confirmed |
+| `land-stop`  | Started landing in a netted room: each stick axis, then a box pushed below it                                                                                                                                        | Written down what stops it, what it does then, and whether it goes on by itself. Until then the guard only alarms                         |
+| `place`      | Netted room, tape marks: 50 place proofs while the camera tilts, half in a fan's draught, some in another room                                                                                                       | Every answer within its own limit, and none from the wrong room                                                                           |
 
 ## Added for open air
 
@@ -49,7 +50,9 @@ exclusive control, replay resistance and safe behavior under conflicting valid r
 before crediting this key. Leave the key absent if trust or firmware behavior cannot be established.
 
 For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
-speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
+speeds. Record also the longest automatic take-off and the furthest the aircraft drifts sideways in it,
+in moving air and with the guard giving no sticks. Until then the launch sweep counts the whole wind
+allowance for the whole climb. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
 hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
 
 ## CONTRACT
@@ -112,11 +115,11 @@ picture age at decision, 0.25 s actuation lag and descent at 0.35 m/s (slower th
 simulator target of 0.42). Ages are seconds since the last **full** exposure. Slower
 progress makes them older. Waiting before a successful final exposure adds no age.
 
-| View | Commit | 1.2 m | 1 m | 0.6 m | 0.3 m | Ground |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Oblique only, 1.1 m left | 5.15 | 6.26 | 6.83 | 7.97 | 8.83 | 9.69 |
-| One short vertical look | 0.15 | 1.26 | 1.83 | 2.97 | 3.83 | 4.69 |
-| Oblique then 1 s vertical look | 0.15 | 1.26 | 1.83 | 2.97 | 3.83 | 4.69 |
+| View                           | Commit | 1.2 m |  1 m | 0.6 m | 0.3 m | Ground |
+| ------------------------------ | -----: | ----: | ---: | ----: | ----: | -----: |
+| Oblique only, 1.1 m left       |   5.15 |  6.26 | 6.83 |  7.97 |  8.83 |   9.69 |
+| One short vertical look        |   0.15 |  1.26 | 1.83 |  2.97 |  3.83 |   4.69 |
+| Oblique then 1 s vertical look |   0.15 |  1.26 | 1.83 |  2.97 |  3.83 |   4.69 |
 
 At 1.2 m initial height subtract 0.86 s from subsequent descent ages. At 4.69 s a
 person at 1.4 m/s can cover 6.6 m, a pet at an assumed 3 m/s 14.1 m and a ball at
@@ -150,11 +153,11 @@ include both horizontal half-counts through braking, 8 cm buffer, body radius,
 position, velocity, wind, registration and depth. These are calculated examples.
 
 | Position σ m | Velocity σ m/s | Age s | Required half-width m | Minimum height m |
-| ---: | ---: | ---: | ---: | ---: |
-| 0.01 | 0.01 | 0 | 0.532 | 1.354 |
-| 0.01 | 0.01 | 0.06 | 0.594 | 1.508 |
-| 0.01 | 0.02 | 0.10 | 0.651 | 1.652 |
-| 0.03 | 0.05 | 0.12 | 0.786 | 1.988 |
+| -----------: | -------------: | ----: | --------------------: | ---------------: |
+|         0.01 |           0.01 |     0 |                 0.532 |            1.354 |
+|         0.01 |           0.01 |  0.06 |                 0.594 |            1.508 |
+|         0.01 |           0.02 |  0.10 |                 0.651 |            1.652 |
+|         0.03 |           0.05 |  0.12 |                 0.786 |            1.988 |
 
 `python3 Experiments/pad_heights.py` in DroneKit prints both connection modes. Map-only
 needs 1.27, 1.43, 1.57 and 1.91 m for the same rows, since it pays no registration.

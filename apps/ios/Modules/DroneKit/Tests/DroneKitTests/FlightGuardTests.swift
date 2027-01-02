@@ -27,7 +27,8 @@ struct Corridor: FreeSpace {
 
 let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD3(0.1, 0.05, 0.1),
   lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true), gimbalRange: -1...0,
-  fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 200)
+  // A fixture is in the air at once.
+  fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2, takeOffSeconds: 0.1), flightSeconds: 200)
 
 struct Fixture {
   var core: FlightGuardCore

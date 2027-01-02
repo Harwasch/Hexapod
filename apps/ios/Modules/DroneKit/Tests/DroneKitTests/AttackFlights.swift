@@ -32,7 +32,7 @@ private let SECONDS: Box1 = { let b = Box1(); b.value = 720; return b }()
 private let SEEN = Box1()
 private func prof(_ hull: V = HULL) -> DroneProfile {
   DroneProfile(model: "Simulated", simulated: true, halfExtents: hull, lens: LENS,
-    gimbalRange: -1.48...1.05, fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
+    gimbalRange: -1.48...1.05, fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32, takeOffSeconds: 0.1),
     flightSeconds: SECONDS.value, speedCap: 3, wind: 0.45)
 }
 private struct Snap { var t = -9.0; var p = V.zero, v = V.zero; var yaw = 0.0 }

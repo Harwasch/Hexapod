@@ -142,6 +142,15 @@ edit('tightError','+ SIMD3(repeating: pose.positionBound(age: age))\n      let b
 edit('tightPace','pace = min(0.15, back','pace = min(@ ? 3 : 0.15, back')
 edit('tightUnsure','full.forward) * pose.confidence\n        }','full.forward) * (@ ? 1 : pose.confidence)\n        }')
 edit('ageForgets','    let reaction = 0.35 + age\n    func stop','    let reaction = 0.35 + (@ ? 0 : age)\n    func stop')
+edit('liftForgets','let adrift = launching ?','let adrift = launching && !(@) ?')
+edit('liftLost','let climbed = start != nil','let climbed = !(@) && start != nil')
+edit('liftPath','let path = (lifted?.path ?? .zero)','let path = (@ ? .zero : lifted?.path ?? .zero)')
+edit('liftFree','if flying, let gap = witness.started {','if flying, !(@), let gap = witness.started {')
+edit('liftError','started = gap.length + off','started = gap.length + (@ ? 0 : off)')
+edit('claimNever','+ min(0.15, 3 * pose.error) { overdrawn = true }','+ min(0.15, 3 * pose.error), !(@) { overdrawn = true }')
+edit('claimForgets','!strayed, !overdrawn, !emergency ||','!strayed, @ || !overdrawn, !emergency ||')
+edit('claimRoom','roomEmergency = !strayed && !overdrawn','roomEmergency = !strayed && (@ || !overdrawn)')
+edit('liftLoose','fixed + min(0.1, off) else','fixed + (@ ? 9 : min(0.1, off)) else')
 edit('limitBack','back.length <= 0.5 else','back.length <= (@ ? 50 : 0.5) else')
 edit('wantsNever','sticks: holdBack()?.sticks ?? .neutral, gimbalPitch: inspectionPitch,\n','sticks: (@ ? nil : holdBack())?.sticks ?? .neutral, gimbalPitch: inspectionPitch,\n')
 edit('seekingNever','sticks: holdBack()?.sticks ?? .neutral,\n','sticks: (@ ? nil : holdBack())?.sticks ?? .neutral,\n')
@@ -268,5 +277,5 @@ edit('leapEarly','proof.pictureTime >= $0.time','(@ || proof.pictureTime >= $0.t
 edit('leapNever','if leap != nil || grown.length > 0.07','if !(@), lossMutation == "leapAlways" || leap != nil || grown.length > 0.07')
 source.write_text(code+'\nlet lossMutation = ProcessInfo.processInfo.environment["LOSS_MUTATION"] ?? ""\n')
 if 'prep' in sys.argv: print(len(names),'not found',lost);sys.exit(bool(lost))
-tests='actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneFinal|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera|holdPlace|holdRoom|provedDrift|drift|refusedStep|leap|nineU|placeProofs|holdBelow|wayBack|everyWait|flownAir|survivor|holdBelow|seenDrift|place|slowSum|doubt|roundedPersistent|roundedAuthority'
+tests='actualPitch|cameraLoss|lossProof|lostBudget|climbDisagreement|driftMust|approach|aCameraOutage|exhaustedCamera|oneFinal|confirmationOnly|pictureMode|sharedReturn|recoveryPrecedes|missingRoute|sustainedDrift|failedHold|padLimit|lossIncludes|repeatedLoss|lateReturn|recheckEvery|inspectSlowly|roundedWitness|roundedBlock|joined|hardwareStays|seven|thirdD_wind|thirdA_sway|personClear|levelCamera|holdPlace|holdRoom|provedDrift|drift|refusedStep|liftOff|leap|nineU|placeProofs|holdBelow|wayBack|everyWait|flownAir|survivor|holdBelow|seenDrift|place|slowSum|doubt|roundedPersistent|roundedAuthority'
 flights.run(work,'LOSS_MUTATION',names,lambda name:tests,'approachKeepsWallsInViewAndWeakLockLevelsImmediately()',lost)
