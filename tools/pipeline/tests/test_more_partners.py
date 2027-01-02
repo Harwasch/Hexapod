@@ -106,6 +106,19 @@ def test_photos_that_all_have_depth_cost_nothing(tmp_path: Path) -> None:
     assert again(stub) == [] and stub.commands == []
 
 
+@pytest.mark.parametrize(("photos", "runs"), [(51, False), (50, True)])
+def test_a_second_run_needs_two_photos_in_a_hundred(
+    tmp_path: Path, photos: int, runs: bool
+) -> None:
+    for number in range(photos):
+        write(tmp_path / f"depth{number:04d}.dmap", 0.05 if number == 1 else 0.5)
+    before = (tmp_path / "depth0001.dmap").read_bytes()
+    stub = Stub(tmp_path)
+    assert bool(again(stub)) is runs
+    assert bool(stub.commands) is runs
+    assert ((tmp_path / "depth0001.dmap").read_bytes() != before) is runs
+
+
 def test_the_fusing_run_follows_the_same_rule_without_any_lidar(scene: Path) -> None:
     stub = Stub(scene)
     stub.params = {"more_partners": True, "fill_lidar": True, "refine": False}
