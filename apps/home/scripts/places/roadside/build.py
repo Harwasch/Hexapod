@@ -4,12 +4,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from distance import distant
 from gear import create
 from highway import coneline, terrain, truck
 from materials import dirt, finish, pavement
-from planting import meadow, silhouettes
+from planting import meadow
 from shared.build import Scene, main
+from shared.distance import distant
+from shared.meadow import silhouettes
 from work import equipment, movable
 
 
@@ -21,7 +22,18 @@ def populate(m, date):
         truck(m)
     equipment(m, date)
     meadow(m, date)
-    m.distant = distant(m)
+    m.distant = distant(
+        m,
+        (
+            "flowers",
+            "drifts",
+            "meadow",
+            "margin",
+            "stones",
+            "crown01",
+            "crown02",
+        ),
+    )
 
 
 scene = Scene(

@@ -10,19 +10,11 @@ from itertools import pairwise
 import numpy as np
 
 
-def distant(m):
+def distant(m, parts):
     owner = np.full(len(m.verts), -1)
     groups = []
     for name, faces in m.parts.items():
-        if name in (
-            "flowers",
-            "drifts",
-            "meadow",
-            "margin",
-            "stones",
-            "crown01",
-            "crown02",
-        ):
+        if name in parts:
             owner[np.array(faces)] = len(groups)
             groups.append(name)
     result = {name: [] for name in groups}
