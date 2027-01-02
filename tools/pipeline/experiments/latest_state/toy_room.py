@@ -2,7 +2,8 @@
 import sys
 import numpy as np, open3d as o3d
 sys.path.insert(0,'/tmp/ls')
-import latest_state as L
+import importlib
+L=importlib.import_module(sys.argv.pop(1) if len(sys.argv)>2 else 'latest_state')
 rng=np.random.default_rng(1)
 def box(lo,hi,step=.03,inside=False):
     vs,fs=[],[];n=0
@@ -62,16 +63,24 @@ def cut(v,f,seen,lose):
     c=L.triangles(v,f)[0]; keep=seen>=3; cell=np.floor(c/.4).astype(int); key=np.unique(cell,axis=0,return_inverse=True)[1].ravel()
     lost=rng.random(key.max()+1)<lose; return keep&~lost[key],keep
 ok,_=cut(ov,of,oseen,0); nk,nsee=cut(nv,nf,nseen,.2)
+def biased(p):
+    q=p.copy(); far=np.zeros(len(p))
+    q[:,0]-=.045*(p[:,0]<.02); q[:,2]+=.06*(p[:,2]>3.98); q[:,1]-=.03*(p[:,1]<.01)
+    return q
 def warp(p,s):  # a bent scan: the error grows across the room
     return p+s*np.c_[.02*np.sin(p[:,0]*1.2),.0*p[:,1],.03*np.sin(p[:,2]*.9+p[:,0])]
 for s in map(float,sys.argv[1:] or ['1']):
-    old=dict(v=warp(ov+rng.normal(0,.003,ov.shape),s),f=of[ok],**olds); new=dict(v=nv+rng.normal(0,.003,nv.shape),f=nf[nk],**news)
+    old=dict(v=warp(biased(ov)+rng.normal(0,.007,ov.shape),s),f=of[ok],**olds); new=dict(v=nv+rng.normal(0,.007,nv.shape),f=nf[nk],**news)
     p=L.triangles(nv,nf)[0]; i=rng.choice(np.flatnonzero((no==0)|(no==2)),6000); p=p[i]; spots=(p+rng.normal(0,.008,p.shape),warp(p,s)+rng.normal(0,.008,p.shape))
     if 1: (np.savez('/tmp/ls/new.npz',**new),np.savez('/tmp/ls/old.npz',**old),np.savez('/tmp/ls/spots.npz',a=spots[0],b=spots[1]))
-    lab,bent,rep=L.latest(new,old,spots)
+    r=L.latest(new,old,spots); lab,rep=r[0],r[-1]; fine=r[2] if len(r)==4 else None
     import json; print('warp',s,json.dumps(L.rounded({k:rep[k] for k in rep}),indent=None))
     # truth
     c,_,ar=L.triangles(ov,of[ok]); o=oo[ok]
     d=L.nearest(L.scene(nv,nf),None,c)[0]; real_gone=d>.02; wall=~real_gone&(c[:,0]>4.98)&(c[:,2]>1)&(c[:,2]<2.8)&(c[:,1]>.9)&(c[:,1]<1.5); board=(c[:,2]<.02)&(c[:,0]>3.05)&(c[:,0]<4.45)&(c[:,1]>1.05)&(c[:,1]<1.95); true_scene=L.scene(nv,nf)
     for nme,m in (('unchanged',~real_gone),('sharper old wall',wall),('rewritten board',board),('moved box',(o==1)&real_gone),('taken box',(o==2)&real_gone),('unfilmed corner box',(o==4)&real_gone)):
         print(f"  {nme:20s} {ar[m].sum():6.2f} m2 ",' '.join(f"{n} {100*ar[m&(lab==k)].sum()/ar[m].sum():5.1f}%" for k,n in enumerate(L.NAMES)))
+
+    if fine is not None:
+        c,_,ar=L.triangles(nv,nf[nk]); w=(c[:,0]>4.98)&(c[:,2]>1)&(c[:,2]<2.8)&(c[:,1]>.9)&(c[:,1]<1.5); bd=(c[:,2]<.02)&(c[:,0]>3.05)&(c[:,0]<4.45)&(c[:,1]>1.05)&(c[:,1]<1.95)
+        print(f"  painted from older photos: sharper old wall {100*ar[w&fine].sum()/ar[w].sum():.1f}% of {ar[w].sum():.2f} m2, rewritten board {100*ar[bd&fine].sum()/ar[bd].sum():.1f}% of {ar[bd].sum():.2f} m2, all {100*ar[fine].sum()/ar.sum():.1f}%")

@@ -16,11 +16,13 @@ Every older triangle gets one answer:
   confirmed  the newer photos still measure it there, but its model lost it: kept
   gone       several newer photos measure clearly past it: to history
   unseen     no evidence either way: kept, with the older date
-  sharper    the newer scan built it too, shape and look unchanged, but saw it less
-             sharply: kept, and the newer surface under it is hidden
-So a part has two dates: when it was captured, and when it was last confirmed there
-(the newer scan's for confirmed and sharper, its own otherwise).
-Only what is kept of the older scan is bent, by the matched spots, to meet the newer one.
+So a part has two dates: when it was captured, and when it was last confirmed there.
+The older scan is bent to meet the newer one: by the matched spots, then by the surfaces
+both built. The newer one is never bent.
+
+Where shape and look are unchanged and the older photos saw it more sharply, the newer
+surface is painted from the older photos: `sharper`, per newer triangle. Older pieces of
+surface laid into the newer one left ragged edges on the first real pair.
 Prints numbers only. --out writes labels.npz and a surface coloured by date.
 """
 
@@ -35,11 +37,11 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-REPLACED, CONFIRMED, GONE, UNSEEN, SHARPER = range(5)
-NAMES = ["replaced", "confirmed", "gone", "unseen", "sharper"]
-KEPT = (CONFIRMED, UNSEEN, SHARPER)
+REPLACED, CONFIRMED, GONE, UNSEEN = range(4)
+NAMES = ["replaced", "confirmed", "gone", "unseen"]
+KEPT = (CONFIRMED, UNSEEN)
 SAME_M = 0.03  # This close to the newer surface is the newer surface.
-SHADOW_M = 0.08  # A layer this close behind it, facing alike, is the same wall again.
+SHADOW_M = 0.10  # A layer this close to it, facing alike, is the same wall again.
 VIEWS = 3  # Photos that must measure past a piece before it is gone.
 APART_M = 0.10  # ... from places at least this far apart.
 CELL_M = 0.05  # Answers are given per 5 cm of surface, not per triangle.
@@ -54,6 +56,21 @@ def triangles(v, f):
     n = np.cross(b - a, c - a)
     size = np.linalg.norm(n, axis=1)
     return (a + b + c) / 3, n / np.maximum(size, 1e-12)[:, None], size / 2
+
+
+def facing_of(normal):
+    """Which of six ways a face looks."""
+    main = np.abs(normal).argmax(1)
+    return main * 2 + (normal[np.arange(len(normal)), main] > 0)
+
+
+def calm(centre, normal, area, side=0.1):
+    """Normals of the surface, not of its roughness: averaged per 10 cm, alike faces only."""
+    key = np.column_stack([np.floor(centre / side).astype(int), facing_of(normal)])
+    cell = np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    total = np.stack([np.bincount(cell, area * normal[:, i]) for i in range(3)], 1)
+    total /= np.maximum(np.linalg.norm(total, axis=1), 1e-12)[:, None]
+    return total[cell]
 
 
 def scene(v, f):
@@ -214,13 +231,64 @@ def bend(points, spots, soft=0.5, k=100):
     return points + move
 
 
-def classify(new, old_v, old_f, old=None):
+def snap(new, v, f, reach=SHADOW_M, soft=0.35, rounds=2):
+    """The older surface, moved to meet the newer one wherever both built the same thing.
+
+    Each 10 cm of shared surface says how far to go along its own normal, as most of the
+    surface round it does: a thin thing in front of a wall goes with the wall, not onto it.
+    Away from shared surface the move fades out.
+    """
+    c2, n2, a2 = triangles(new["v"], new["f"])
+    n2, model = calm(c2, n2, a2), scene(new["v"], new["f"])
+    for _ in range(rounds):
+        centre, normal, area = triangles(v, f)
+        normal = calm(centre, normal, area)
+        gap, face, at = nearest(model, n2, centre)
+        move = ((at - centre) * normal).sum(1)
+        ok = (gap < reach) & (np.abs(move) > 0.8 * gap) & ((normal * n2[face]).sum(1) > 0.8)
+        ok |= (gap < 0.01) & ((normal * n2[face]).sum(1) > 0.8)
+        if ok.sum() < 100:
+            return v
+        way = facing_of(normal)
+        key = np.column_stack([np.floor(centre[ok] / 0.1).astype(int), way[ok]])
+        cells, cell = np.unique(key, axis=0, return_inverse=True)
+        cell = cell.ravel()
+        w = np.bincount(cell, area[ok])
+
+        def mean(x, cell=cell, w=w, ok=ok, area=area):
+            return np.stack([np.bincount(cell, area[ok] * x[ok, i]) / w for i in range(3)], 1)
+
+        where, n, m = mean(centre), mean(normal), mean(move[:, None].repeat(3, 1))[:, 0]
+        n /= np.linalg.norm(n, axis=1, keepdims=True)
+        settled = m.copy()
+        for g in range(6):
+            i = np.flatnonzero(cells[:, 3] == g)
+            if len(i):
+                near = cKDTree(where[i]).query(where[i], k=min(40, len(i)))[1].reshape(len(i), -1)
+                settled[i] = np.median(m[i][near], axis=1)
+        # One small system per 10 cm: walls, floor and ceiling each hold their own direction.
+        node, back = np.unique(np.floor(v / 0.1).astype(int), axis=0, return_inverse=True)
+        place = (node + 0.5) * 0.1
+        far, j = cKDTree(where).query(place, k=min(120, len(where)))
+        g = np.exp(-0.5 * (far / soft) ** 2)
+        left = np.einsum("pk,pki,pkj->pij", g, n[j], n[j]) + 0.5 * np.eye(3)
+        right = np.einsum("pk,pki,pk->pi", g, n[j], settled[j])
+        step = np.linalg.solve(left, right[..., None])[..., 0]
+        # Between the nodes, smoothly.
+        far, j = cKDTree(place).query(v, k=min(8, len(place)))
+        g = np.exp(-0.5 * (far / 0.08) ** 2) + 1e-9
+        v = v + (step[j] * g[..., None]).sum(1) / g.sum(1)[:, None]
+    return v
+
+
+def classify(new, old_v, old_f):
     centre, normal, area = triangles(old_v, old_f)
-    new_normal = triangles(new["v"], new["f"])[1]
+    c2, n2, a2 = triangles(new["v"], new["f"])
+    new_normal, smooth = calm(c2, n2, a2), calm(centre, normal, area)
     gap, face, at = nearest(scene(new["v"], new["f"]), new_normal, centre)
     # Behind or in front of it, not beside its edge, where nothing takes over.
-    layer = np.abs(((at - centre) * normal).sum(1)) > 0.7 * gap
-    alike = (normal * new_normal[face]).sum(1)
+    layer = np.abs(((at - centre) * smooth).sum(1)) > 0.7 * gap
+    alike = (smooth * new_normal[face]).sum(1)
     agree, past, apart = evidence(new, centre)
 
     # One answer per 5 cm of like-facing surface, weighed by area.
@@ -242,18 +310,6 @@ def classify(new, old_v, old_f, old=None):
     label[there > 0.5] = CONFIRMED
     label[through > 0.5] = GONE
     label[(built > 0.5) & ~((there > 0.5) & (same < 0.2))] = REPLACED
-
-    if old is not None and "photo" in old and "photo" in new:
-        fine_old, colour_old = looks(old, centre, normal, scene(old_v, old_f))
-        # The newer photos, seen on the newer surface, at the spots that take over.
-        fine_new, colour_new = looks(new, at, new_normal[face], scene(new["v"], new["f"]))
-        alike_look = same_look(centre, facing, area, colour_new, colour_old)[0]
-        finer = share((fine_old > SHARPER_X * np.maximum(fine_new, 1e-6)) & (fine_old > 0)) > 0.5
-        sharper = (label == REPLACED) & finer & alike_look & (share(gap < SAME_M) > 0.5)
-        a, b, _ = neighbours(old_f)
-        which = pieces(sharper, a, b, len(old_f))
-        size = np.bincount(which[sharper], area[sharper], len(old_f))
-        label[sharper & (size[which] >= PATCH_M2)] = SHARPER
 
     # The far side of a thing that is gone, which no photo could see past, goes with it.
     a, b, _ = neighbours(old_f)
@@ -343,18 +399,41 @@ def plant(new, old_v, old_f, n=40, side=0.4, seed=0):
     }
 
 
+def sharper(new, old, old_v, old_f):
+    """Newer triangles whose shape and look did not change and which the older photos saw
+    more sharply: these are painted from the older photos."""
+    centre, normal, area = triangles(new["v"], new["f"])
+    gap = nearest(scene(old_v, old_f), None, centre)[0]
+    fine_new, colour_new = looks(new, centre, normal, scene(new["v"], new["f"]))
+    # Through the older model, so that an older thing in the way hides what is behind it.
+    fine_old, colour_old = looks(old, centre, normal, scene(old_v, old_f))
+    facing = facing_of(normal)
+    key = np.column_stack([np.floor(centre / CELL_M).astype(int), facing])
+    cell = np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    total = np.bincount(cell, area) + 1e-12
+
+    def most(x):
+        return ((np.bincount(cell, area * x) / total) > 0.5)[cell]
+
+    good = most(gap < SAME_M) & most((fine_old > SHARPER_X * np.maximum(fine_new, 1e-6)))
+    good &= same_look(centre, facing, area, colour_new, colour_old)[0]
+    a, b, _ = neighbours(new["f"])
+    which = pieces(good, a, b, len(new["f"]))
+    size = np.bincount(which[good], area[good], len(new["f"]))
+    return good & (size[which] >= PATCH_M2)
+
+
 def latest(new, old, spots=None):
     """Labels for the older triangles, the older vertices as bent, and the numbers."""
     report = {}
     new_scene, new_normal = scene(new["v"], new["f"]), triangles(new["v"], new["f"])[1]
     bent = bend(old["v"], spots) if spots is not None and len(spots[0]) > 50 else old["v"]
-    for name, v in (("rigid", old["v"]), ("bent", bent)):
-        # Bending the surface must not bend its photos: each camera moves with its own place.
-        seen = old
-        if "photo" in old and v is not old["v"]:
-            seen = {**old, "pose": old["pose"].copy()}
-            seen["pose"][:, :3, 3] = bend(old["pose"][:, :3, 3], spots)
-        label, _ = classify(new, v, old["f"], seen)
+    met = snap(new, bent, old["f"])
+    report["snapMovedCm"] = {
+        str(q): 100 * np.quantile(np.linalg.norm(met - bent, axis=1), q / 100) for q in (50, 90)
+    }
+    for name, v in (("bent", bent), ("bentAndMet", met)):
+        label, _ = classify(new, v, old["f"])
         area = triangles(v, old["f"])[2]
         kept = np.isin(label, KEPT)
         a, b, _ = neighbours(old["f"])
@@ -369,20 +448,28 @@ def latest(new, old, spots=None):
             "gonePiecesOver100cm2": int((size > 0.01).sum()),
             "goneLargestM2": sorted(size[size > 0.01].tolist(), reverse=True)[:8],
             "doubledBothShownM2": doubled(v, old["f"], new["v"], new["f"]),
-            # Sharper parts hide the newer surface under them, so they can't double it.
-            "doubledLatestM2": doubled(v, old["f"][kept & (label != SHARPER)], new["v"], new["f"]),
+            "doubledLatestM2": doubled(v, old["f"][kept], new["v"], new["f"]),
             "seam": seams(v, old["f"], label, new_scene, new_normal),
         }
     size = triangles(new["v"], new["f"])[2].sum()
     rest = area[kept].sum()
-    size -= area[label == SHARPER].sum()  # Hidden under the sharper older surface.
     report["latest"] = {
         "newerShownM2": size,
         "olderKeptM2": rest,
         "newerSharePercent": 100 * size / (size + rest),
     }
-    report["planted"] = plant(new, bent, old["f"])
-    return label, bent, report
+    report["planted"] = plant(new, met, old["f"])
+    fine = np.zeros(len(new["f"]), bool)
+    if "photo" in old and "photo" in new:
+        # Each older camera moves with its own place.
+        seen = {**old, "pose": old["pose"].copy()}
+        if spots is not None and len(spots[0]) > 50:
+            seen["pose"][:, :3, 3] = bend(old["pose"][:, :3, 3], spots)
+        fine = sharper(new, seen, met, old["f"])
+    report["latest"]["newerPaintedFromOlderPercent"] = (
+        100 * triangles(new["v"], new["f"])[2][fine].sum() / size
+    )
+    return label, met, fine, report
 
 
 def rounded(x):
@@ -405,19 +492,22 @@ def main():
     if args.spots:
         with np.load(args.spots) as z:
             spots = z["a"].astype(float), z["b"].astype(float)
-    label, bent, report = latest(new, old, spots)
+    label, met, fine, report = latest(new, old, spots)
     print(json.dumps(rounded(report), indent=1))
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(args.out / "labels.npz", label=label.astype(np.uint8), older=bent)
+        np.savez_compressed(
+            args.out / "labels.npz", label=label.astype(np.uint8), older=met, sharper=fine
+        )
         kept = np.isin(label, KEPT)
         # Separate corners, so that each triangle keeps one flat colour.
-        colour = np.array(
-            [[0.9, 0.9, 0.9], [0.2, 0.6, 0.9], [0.9, 0.2, 0.2], [0.95, 0.65, 0.1], [0.3, 0.75, 0.4]]
-        )
-        v = np.concatenate([new["v"][new["f"]].reshape(-1, 3), bent[old["f"][kept]].reshape(-1, 3)])
+        colour = np.array([[0.9, 0.9, 0.9], [0.2, 0.6, 0.9], [0.9, 0.2, 0.2], [0.95, 0.65, 0.1]])
+        v = np.concatenate([new["v"][new["f"]].reshape(-1, 3), met[old["f"][kept]].reshape(-1, 3)])
         c = np.concatenate(
-            [np.full((3 * len(new["f"]), 3), 0.8), np.repeat(colour[label[kept]], 3, 0)]
+            [
+                np.repeat(np.where(fine[:, None], [0.3, 0.75, 0.4], 0.8), 3, 0),
+                np.repeat(colour[label[kept]], 3, 0),
+            ]
         )
         mesh = o3d.geometry.TriangleMesh(
             o3d.utility.Vector3dVector(v),
