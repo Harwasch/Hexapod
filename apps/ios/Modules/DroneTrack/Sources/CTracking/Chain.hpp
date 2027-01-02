@@ -123,8 +123,6 @@ struct Chain {
   int loops = 0;
   double lastLoop = -1e10;
   double revisited = 0;
-  // Error that newly placed points add to those before them.
-  double renewed = 0;
   double lastVisual = -1e10;
   bool bridge(double time) const { return time - lastVisual <= .5; }
 
@@ -183,7 +181,8 @@ struct Chain {
     return std::sqrt(variance + dot(scaleDrift, scaleDrift) + unsupported * unsupported);
   }
 
-  void append(const Observation &view, const Matches &landmarks, double error = 0,
+  // `lag` bounds the error of the landmarks.
+  void append(const Observation &view, const Matches &landmarks, double lag, double error = 0,
               bool trusted = false) {
     if (!connected)
       return;
@@ -210,8 +209,7 @@ struct Chain {
     retained.reserve(n);
     for (size_t i = 0; i < n; i++)
       retained.push_back(landmarks[i * landmarks.size() / n]);
-    recent.push_back({view.image, view.pose, std::move(retained), view.time, view.lag});
-    recent.back().lag += renewed;
+    recent.push_back({view.image, view.pose, std::move(retained), view.time, lag});
     // A weak estimate may supply image correspondences, but it must
     // never return later as an independent loop constraint. Carry the
     // total pose uncertainty, including past registration disagreement.
@@ -225,8 +223,8 @@ struct Chain {
   }
 
   // Revisit a view only with geometric support from previously
-  // triangulated points, independently of the new image pair. It must have
-  // been placed clearly better than `lag`, or it would only add its own error.
+  // triangulated points, independently of the new image pair. `lag` bounds
+  // the error of the guess.
   Fit revisit(const Image &frame, Pose guess, double time, double lag) {
     if (time - lastLoop < 0.45)
       return {};
@@ -249,18 +247,13 @@ struct Chain {
     revisited = v.lag;
     auto m = follow(v.image, v.pose, v.points, frame, guess, 9, 0.85);
     auto fit = consensus(frame.k, m, guess, false);
-    // A long chain can have slid further than the usual gate. Ask for a
-    // wide and dense view before believing that.
-    const double gate = fit.count() >= 60 && fit.cells >= 8 ? std::clamp(lag, .11, .25) : .11;
     if (fit.cells < 6 || fit.count() < 25 || fit.count() * 4 < 3 * int(m.size()) ||
-        fit.rms > 1.25 || norm(fit.pose.p - guess.p) > gate ||
+        fit.rms > 1.25 || norm(fit.pose.p - guess.p) > lag ||
         norm((fit.pose.q.inverse() * guess.q).v) > 0.035)
       return {};
     commonVariance = std::max(commonVariance, near->variance);
     for (auto &m : fit.inliers)
       revisited += m.scale * norm(fit.pose.p - v.pose.p) / fit.count();
-    if (revisited > lag / 2)
-      return {};
     close(guess, fit.pose, std::max(root, near->length), near->variance + 0.0004);
     return fit;
   }
@@ -326,8 +319,6 @@ struct Local {
   // the speed readings. `lag` bounds the error those points had.
   bool seen = false;
   double lag = 0;
-  // Error that the newly placed landmarks add to those before them.
-  double renewal = 0;
   // Landmarks that this picture placed come first, seen from fit.pose. The
   // others fitted `measured`.
   size_t placed = 0;
@@ -351,8 +342,7 @@ struct Local {
   }
 };
 
-inline Local extend(const Chain &chain, const Image &frame, const Guide &guide, Pose prediction,
-                    double time) {
+inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time) {
   if (!chain.connected || chain.recent.empty() || !chain.bridge(time))
     return {};
   const auto &last = chain.recent.back();
@@ -379,16 +369,15 @@ inline Local extend(const Chain &chain, const Image &frame, const Guide &guide, 
     result.metric = measured.count();
     // Let the pictures carry the position. Readings say nothing about a
     // slow drift, and a pull towards them would also misplace new points.
-    V p = guide.within(measured.pose.p);
     pose = interpolate(pose, measured.pose, 0.35);
-    pose.p = p;
+    pose.p = measured.pose.p;
     result.seen = true;
     result.measured = measured.pose;
     // Distances that are all too short make the step too short as well.
     double scale = 0;
     for (auto &point : measured.inliers)
       scale += std::max(.02, point.scale) / result.metric;
-    result.lag = last.lag + scale * norm(measured.pose.p - last.pose.p) + guide.odd(measured.pose.p);
+    result.lag = last.lag + scale * norm(measured.pose.p - last.pose.p);
     result.fit = std::move(measured);
     result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
   }
@@ -517,16 +506,6 @@ inline Local extend(const Chain &chain, const Image &frame, const Guide &guide, 
     fit.rms += residual;
   }
   result.placed = result.landmarks.size();
-  // The new ones sit on a heading that the readings helped to set. Where it
-  // differs from the old ones' heading, they are off in proportion to their
-  // distance. Placing them takes half a centimetre besides.
-  if (result.seen && result.placed) {
-    double depth = 0;
-    for (auto &point : result.landmarks)
-      depth += pose.local(point.point).z / result.placed;
-    double turn = 2 * norm((result.measured.q.inverse() * pose.q).v);
-    result.renewal = (.005 + turn * depth) * result.placed / (result.placed + result.metric);
-  }
   for (int i = 0; i < result.metric && result.landmarks.size() < 180; i++)
     if (!replaced[i])
       result.landmarks.push_back(fit.inliers[i]);

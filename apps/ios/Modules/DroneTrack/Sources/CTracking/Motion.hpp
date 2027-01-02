@@ -1,6 +1,5 @@
 #pragma once
 #include "Stereo.hpp"
-#include <optional>
 
 namespace vision {
 
@@ -205,13 +204,14 @@ struct Delay {
       steps.back().velocity = velocity;
     }
   }
-  double bound(double waited) const {
+  // With `a` zero, only what the readings themselves say was missed.
+  double bound(double waited, double a = acceleration) const {
     if (steps.empty())
       return 0;
     V now = steps.back().velocity, sum{};
     double late = oldest + (waited < .15 ? std::max(0., waited) : .15), t = 0, worst = 0;
     auto check = [&](V early, double l) {
-      worst = std::max(worst, norm(early - now * l) + acceleration * l * l / 2);
+      worst = std::max(worst, norm(early - now * l) + a * l * l / 2);
     };
     for (auto &s : steps) {
       double dt = std::min(s.duration, late - t);
@@ -222,7 +222,7 @@ struct Delay {
       check(sum, t);
     }
     if (age < late)
-      worst = std::max(worst, norm(total - now * age) + acceleration * age * (late - age / 2));
+      worst = std::max(worst, norm(total - now * age) + a * age * (late - age / 2));
     return worst + band * age;
   }
 };
@@ -240,63 +240,38 @@ struct Guide {
   double heightBias = 0, samples = 0, scale = 1, weight = 0;
   SpeedCalibration calibration;
   bool speedRejected = false;
-  // Readings since the last fix, and since the last picture.
+  // Readings since the last scan fix, and since the last picture.
   Delay delay, unseen;
   double offset = 0;
   // Pictures carry `centre` along. `slid` is how far they have taken it from
-  // the integral of the readings alone.
+  // the integral of the readings alone since the last scan fix.
   V slid{};
-  // Error bound at the last picture that placed `centre`, and the motion
-  // predicted since. The speed between two pictures also bounds the next
-  // step: it can only have changed by the acceleration.
-  double held = 0, blind = 0, interval = 0;
-  V gone{}, seen{};
-  std::optional<V> pace;
+  // Error bound at the last picture that placed `centre`.
+  double held = 0;
 
   // How far the integral of the readings can be from the truth.
-  double reach() const { return offset + delay.bound(time - raw.received) + .1 * travel; }
-  // Largest error in `centre`. Two separate arguments, take the better.
+  double reach(double acceleration = Delay::acceleration) const {
+    return offset + delay.bound(time - raw.received, acceleration) + .1 * travel;
+  }
+  // Pictures of anything but the phone scan show motion against whatever fills
+  // them. A person or a curtain may move as well, even along with a drone that
+  // drifts behind zero readings, and then nothing changes in the picture. Only
+  // the readings bound that: what they missed adds up from the last scan fix
+  // on, and no return to a view of our own resets it. A sudden push does show.
+  double shared(V p) const { return norm(p - centre.p + slid) + reach(0); }
+  // Largest error in `centre`.
   double lag() const {
-    double step = std::min(blind * (Delay::band + Delay::acceleration * Delay::oldest),
-                           unseen.bound(time - raw.received));
-    if (pace)
-      step = std::min(step, norm(gone - *pace * blind) + .01 +
-                                Delay::acceleration * blind * (blind + interval) / 2);
-    return std::min(held + step, norm(slid) + reach());
+    return std::max(shared(centre.p), held + unseen.bound(time - raw.received));
   }
-  // The truth lies within reach() of the integral. Moving a position
-  // into a ball that holds the truth cannot make it worse.
-  V within(V p) const {
-    V away = p - (centre.p - slid);
-    double far = norm(away), most = reach();
-    return far > most ? centre.p - slid + away * (most / far) : p;
-  }
-  // The part of a step that neither the last pace nor the readings explain.
-  // Points to one side of a turning view can shift a camera by centimetres.
-  double odd(V p) const {
-    double off = norm(p - centre.p);
-    if (pace)
-      off = std::min(off, norm(p - seen - *pace * blind));
-    return std::max(0., off - .01);
-  }
-  void mark(V p, double error) {
-    pace.reset();
-    if (blind > 0 && blind < .15 && paired)
-      pace = (p - seen) * (1 / blind);
-    interval = blind;
-    seen = p;
+  void mark(double error) {
     held = error;
-    blind = 0;
     unseen = {};
-    gone = {};
-    paired = true;
   }
-  bool paired = false;
   // A picture placed the camera by points that were there before it.
   void follow(V p, double error) {
     slid = slid + p - centre.p;
     centre.p = p;
-    mark(p, error);
+    mark(error);
   }
 
   Prediction advance(DTPrior &packet, double now) {
@@ -358,22 +333,23 @@ struct Guide {
     V movement = step.camera.p - centre.p - (step.camera.q * arm - centre.q * arm);
     travel += norm(movement);
     age += dt;
-    gone = gone + step.camera.p - centre.p;
-    blind += dt;
     V velocity = step.camera.q * tilt(-packet.gimbal) * flip(packet.velocity);
     delay.add(movement, velocity, dt);
     unseen.add(movement, velocity, dt);
     centre = step.camera;
     double residual = -packet.altitude - (centre.p.y - (centre.q * arm).y);
-    if (std::abs(residual) < 0.12)
+    if (std::abs(residual) < 0.12) {
       centre.p.y += 0.14 * residual;
+      slid.y += 0.14 * residual;
+    }
     step.camera = centre;
     return step;
   }
 
   // Learn zero-rate offsets only at visually anchored hovers. Estimate
   // speed gain from long chords between independent spin registrations.
-  void observe(Pose camera) {
+  // `error` is what this fix itself may be off.
+  void observe(Pose camera, double error) {
     const Pose registered = camera;
     auto &p = previous;
     if (steady)
@@ -402,10 +378,13 @@ struct Guide {
       if (dq.w < 0)
         dq = {dq.v * (-1), -dq.w};
       camera.q = Rotation{dq.v * 0.18, dq.w} * centre.q;
-      camera.p = centre.p * 0.25 + camera.p * 0.75;
+      // That averages noise. A prediction that had drifted off would pull the
+      // next search to a place between the two.
+      if (norm(camera.p - centre.p) < .06)
+        camera.p = centre.p * 0.25 + camera.p * 0.75;
     }
-    offset = norm(camera.p - registered.p);
-    mark(registered.p, offset);
+    offset = norm(camera.p - registered.p) + error;
+    mark(offset);
     delay = {};
     slid = {};
     centre = camera;

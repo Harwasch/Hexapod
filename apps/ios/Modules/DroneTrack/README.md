@@ -86,11 +86,17 @@ depth and a position bound per view. These are the limits used for start.
   0.375 s can hide. Above an error of 0.1 m the lock is refused.
 - A speed that reads zero says "below about 9 cm/s", not "at rest". Beyond
   the phone scan the pictures alone carry the position, and the readings
-  only bound it. Points followed from picture to picture keep their place.
-  The limit grows with every step, by the error of the distances that
-  measured it, and with every new point. It starts again at the next fix
-  against the scan. Where too few points are left, the limit takes on all
-  that the readings cannot exclude, 13 cm/s and the delay above.
+  only bound it. They show motion against whatever fills the view, and a
+  person or a curtain can move along with a drifting drone. So the limit
+  covers all that the readings cannot exclude since the last fix on the
+  scan: 13 cm/s, a tenth of the way, what late readings missed, and how far
+  the pictures have left the sum of the readings. Returning to an own view
+  takes none of it back, only a fix on the scan does. That costs the lock
+  after one or two seconds beyond the scan.
+- Walls with a repeating pattern can match one tile off. A fix on the scan
+  more than 0.35 s after the last one, or after more than 5 cm of error, has
+  to win against the whole scan before it may correct the position. Until
+  then its limit holds the whole range it could be off.
 - A view that moved less than 0.1 pixels since the last one counts only
   while fresh packets say that the drone stands still. Otherwise it is
   passed over. A freeze that begins while late packets still read zero

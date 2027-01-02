@@ -362,7 +362,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   }
   if (guess.valid && !s.chain.recent.empty()) {
 
-    s.local = extend(s.chain, frame, s.guide, guess.camera, time);
+    s.local = extend(s.chain, frame, guess.camera, time);
   }
   // Late speed readings leave the prediction behind a camera that is
   // pulling away. The last two pictures, both placed without packets,
@@ -452,13 +452,12 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     return fixed;
   };
   // A pose moved by speed readings carries everything they may have left
-  // out. One placed by earlier points has their error, and a tenth of the
-  // step for their scale. Both hold, so take the better.
+  // out.
   auto trailing = [&](V p) {
     return guess.valid ? norm(p - guess.camera.p) + s.guide.lag() : 1e3;
   };
   auto carried = [&](const Observation &from, V p) {
-    return from.lag > 0 ? std::min(from.lag + .1 * norm(p - from.pose.p), trailing(p)) : 0.;
+    return from.lag > 0 ? trailing(p) : 0.;
   };
   if (flow.count() || (guess.valid && (!s.local.fit.support() || time - s.lastAnchor > 0.29))) {
     s.lastAnchor = time;
@@ -506,10 +505,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
         }
       }
     }
-    double lag = s.guide.lag();
-    if (s.local.seen)
-      lag = std::min(lag, s.local.lag);
-    auto loop = s.chain.revisit(frame, guess.camera, time, lag);
+    auto loop = s.chain.revisit(frame, guess.camera, time, s.guide.lag());
     if (loop.count()) {
       // Old keyframes inherit the heading drift of their original leg.
       // Never feed that rotation back into the independent velocity
@@ -517,11 +513,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       // Only the immutable spin can recalibrate the heading reference.
       s.lag = s.chain.revisited;
       s.guide.follow(loop.pose.p, s.lag);
-      // The old view was placed better. Wait for late readings anew, and
-      // take the newer points along.
-      s.guide.delay = {};
-      s.guide.slid = {};
-      s.guide.offset = s.lag;
+      // Take the newer points along.
       for (auto &m : s.local.landmarks)
         m.point = loop.pose.world(s.local.fit.pose.local(m.point));
       s.local.seen = false;
@@ -667,20 +659,25 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       if (s->local.partial)
         s->chain.lastVisual = time;
       s->chain.unsupported += .03 * (s->guide.travel - travel);
-      s->chain.append({frame, guess.camera, {}, time, s->guide.lag()}, {});
+      s->chain.append({frame, guess.camera, {}, time}, {}, s->guide.lag());
     }
     loseTracks(s);
     return {};
   }
   s->search.reset();
-  double adjusted = 0;
-  if (!s->ephemeral && fit.count() >= 12 && (!s->mapped || s->local.metric >= 15)) {
-    V placed = fit.pose.p;
-    s->window.adjust(frame, fit);
-    if (s->mapped)
-      adjusted = norm(fit.pose.p - placed);
-    s->lag += adjusted;
+  // Away from the last scan fix the gate around the guess can miss the camera
+  // and meet another tile of a pattern. Let the whole scan decide. Until then
+  // the fix carries the range that it may be off, and corrects nothing.
+  bool doubted = false;
+  if (guess.valid && !prior.grounded && !s->mapped && !s->ephemeral && s->drift == 0 &&
+      (s->guide.age > .35 || s->guide.held > .05)) {
+    doubted = !s->refind.unique(s->spin, frame, s->guide.raw, fit.pose, time);
+    if (doubted)
+      s->lag = std::max(s->lag, s->guide.lag() + norm(fit.pose.p - guess.camera.p));
   }
+  // On our own points the shift would be one more error to charge.
+  if (!s->ephemeral && !s->mapped && fit.count() >= 12)
+    s->window.adjust(frame, fit);
   // Gimbal is a rotation about body right, never the drone's own yaw.
   // Accept only if undoing it leaves a plausible upright airframe.
   Pose body = fit.pose;
@@ -778,7 +775,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     picture += lever;
   }
   // Unlike the terms above this is a limit, not a spread. Add it whole.
-  error += s->lag / 3;
+  error += (s->lag > 0 ? std::max(s->lag, s->guide.shared(fit.pose.p)) : 0) / 3;
   // The measured pad discrepancy and the phone pose bound are
   // common to all points on a wall. Neither averages down with cells.
   error = std::hypot(error, s->triangulatedSigma);
@@ -825,7 +822,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     return {};
   }
   s->refind.confirming = hold;
-  if (!s->mapped && s->drift == 0 && sure > .5) {
+  if (!s->mapped && s->drift == 0 && sure > .5 && !doubted) {
     if (!hold)
       s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
     Pose measurement = fit.pose;
@@ -835,7 +832,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       measurement.q = body.q * tilt(s->guide.previous.gimbal);
       measurement.p = fit.pose.p - arm + measurement.q * armOffset;
     }
-    s->guide.observe(measurement);
+    s->guide.observe(measurement, s->lag);
     if (s->pair)
       s->pair->pose = s->guide.centre;
   }
@@ -863,14 +860,10 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // weak frame during a turn into a permanent break in the chain.
   if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
-    // The adjustment moved this pose but none of its points, so it does not
-    // add up along the chain.
-    s->chain.renewed = s->mapped ? s->local.renewal - adjusted : 0;
     if (!s->ephemeral && (s->mapped || s->drift == 0))
-      s->chain.append(*s->last, landmarks, error, !hold && confidence > .5);
+      s->chain.append(*s->last, landmarks, s->lag, error, !hold && confidence > .5);
     else
-      s->chain.append(*s->last, {});
-    s->chain.renewed = 0;
+      s->chain.append(*s->last, {}, s->lag);
   }
   double relative = 0;
   if (confidence > 0.5) {

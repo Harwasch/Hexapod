@@ -242,7 +242,8 @@ private func blow(
       error <= result.positionBound(age: 0),
       "\(kind), \(speed) m/s, forward \(forward), turned \(turn), at \(t)")
   }
-  #expect(locks > (turn == 0 ? 60 : 25))
+  // Beyond the scan the readings' own band soon fills the limit.
+  #expect(locks > (turn == 0 ? 60 : 20))
 }
 
 enum Noise {

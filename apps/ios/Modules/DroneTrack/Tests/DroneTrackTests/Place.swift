@@ -141,3 +141,27 @@ private func again(_ tracker: isolated DroneTracker) throws {
   }
   #expect(locks > 20)
 }
+
+// Packets that say "at rest" bridge a short darkness. For two seconds they
+// could hide a drift of a quarter of a metre on top of their own delay, and
+// the search that ends such a gap cannot confirm itself.
+@Test func aLongDarknessNeedsTheLaunchSpotAgain() async throws {
+  try await darken(DroneTracker(), pictures: 5, offers: true)
+  try await darken(DroneTracker(), pictures: 20, offers: false)
+}
+
+private func darken(_ tracker: isolated DroneTracker, pictures: Int, offers: Bool) throws {
+  var flight = try Hover(tracker)
+  for _ in 0..<60 { _ = flight.next(tracker) }
+  for _ in 0..<pictures { #expect(!flight.next(tracker, dark: true).usableLock) }
+  var locks = 0
+  var places = 0
+  let back = Double(flight.n) / 10
+  for _ in 0..<60 {
+    let result = flight.next(tracker)
+    if result.usableLock { locks += 1 }
+    if let place = result.place, place.pictureTime >= back { places += 1 }
+  }
+  #expect(locks > 20, "\(pictures) dark pictures")
+  #expect((places > 0) == offers, "\(pictures) dark pictures")
+}

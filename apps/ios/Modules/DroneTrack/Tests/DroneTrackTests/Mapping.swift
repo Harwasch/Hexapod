@@ -85,10 +85,11 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker, _ rate: D
       if stats.metric >= 15 { mapped += 1 }
       if result.usableLock { locks += 1 }
     }
-    if result.usableLock {
-      let body = try #require(result.body)
+    // The chain goes on without a lock. It has to lead back all the same.
+    if let body = result.body {
       let error = distance(body.position - view.depth.camera.position)
-      #expect(error < 0.2 && error <= result.positionBound(age: 0))
+      #expect(error < 0.25, "at \(t)")
+      if result.usableLock { #expect(error <= result.positionBound(age: 0)) }
     }
   }
   let snapshot = tracker.mapStats
@@ -98,7 +99,8 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker, _ rate: D
   #expect(stats.keyframes > 4 && stats.keyframes <= 96)
   #expect(stats.loops > 0)
   #expect(discovered > 0)
-  #expect(locks > observed / 3)
+  // Nothing that far out tells a drifting drone from a moving scene.
+  #expect(locks < observed / 3)
 }
 
 // Two foreground walls 3 m away frame an opening onto a distant surface.
