@@ -24,6 +24,9 @@ from contracts import StageContext
 #: A photo with depth on less than this share of it has little. Half of what the typical
 #: photo had where this was measured.
 LITTLE = 0.2
+#: With fewer such photos than this share of the scan, the second run is not worth its wait:
+#: it took 3.4 minutes for 1 photo of 220.
+FEW = 0.02
 #: OpenMVS's own names for the limits that turn partners away, and what they become.
 LIMITS = {"Min Angle": "0", "View Min Score": "0.2"}
 COUNT = 12
@@ -55,8 +58,8 @@ def again(ctx: StageContext, estimate: list[str]) -> list[str]:
     dense, aside = ctx.work_dir, ctx.work_dir / "little-depth"
     every = maps(dense)
     poor = [p for p in every if float((fill_depth.read_dmap(p).depth > 0).mean()) < LITTLE]
-    if not poor:
-        ctx.log(f"more partners: none of {len(every)} photos has little depth")
+    if not poor or len(poor) < FEW * len(every):
+        ctx.log(f"more partners: not needed, {len(poor)} of {len(every)} photos have little depth")
         return []
     shutil.rmtree(aside, ignore_errors=True)
     aside.mkdir()
