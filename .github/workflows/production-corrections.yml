@@ -15,7 +15,9 @@ name: Production corrections
 # holds a database credential. Both commands read and write only database rows (the epochs
 # and their current assets, or the sites, they are given), never object storage, and are
 # idempotent. `repaint-models` (`python -m app.scripts.repaint_models --place <id>...`) also
-# writes each repaired model's file, beside the old one, which stays. `offload-previews`
+# writes each repaired model's file, beside the old one, which stays. `cut-models`
+# (`python -m app.scripts.cut_models --place <id>...`) adds a block file beside a model's
+# levels; its rollback is the same run with `undo` ticked. `offload-previews`
 # (`python -m app.scripts.offload_previews --place <id>...`) moves finished models from their
 # rows to object storage: its rollback is a database backup, not the summary. `photo-poses`
 # (`python -m app.scripts.photo_poses --job <id>...`) reads a build's kept files and adds rows;
@@ -43,17 +45,18 @@ on:
           - fit-site-boundaries
           - requeue-jobs
           - repaint-models
+          - cut-models
           - realign-scan
           - fill-photos
           - offload-previews
           - photo-poses
           - delete-request
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, cut-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated
         type: string
         required: true
       undo:
-        description: photo-poses only; remove those builds' photo positions instead
+        description: photo-poses, cut-models; remove those builds' photo positions or those places' cuts instead
         type: boolean
         default: false
       apply:
@@ -102,6 +105,9 @@ jobs:
             # Finished models built before the build coloured what no photo saw: repairs the
             # published file as a new version, no rebuild. Idempotent, a minute per model.
             repaint-models) module=app.scripts.repaint_models; flag=--place ;;
+            # Finished models built before builds cut them into detail blocks. Apply cuts on
+            # Modal (8 cores, minutes a model); no level changes. Idempotent.
+            cut-models) module=app.scripts.cut_models; flag=--place ;;
             # A scan its build could not line up in time: compares again, then moves it.
             realign-scan) module=app.scripts.realign_scan; flag=--scan ;;
             # A scan whose photos never arrived live: queues the CPU pass that adds them.
@@ -116,8 +122,8 @@ jobs:
             delete-request) module=app.scripts.delete_request; flag=--request ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
-          if [ "$UNDO" = "true" ] && [ "$CORRECTION" != "photo-poses" ]; then
-            echo "::error::undo is only for photo-poses; nothing was run."
+          if [ "$UNDO" = "true" ] && [ "$CORRECTION" != "photo-poses" ] && [ "$CORRECTION" != "cut-models" ]; then
+            echo "::error::undo is only for photo-poses and cut-models; nothing was run."
             exit 1
           fi
           if [ "$APPLY" = "true" ] && [ "$CONFIRM" != "correct-production" ]; then

@@ -1953,6 +1953,13 @@ deploy Modal before the API; this machine only reads the model and stores the re
 On the machine itself, without `--place`, `python -m app.scripts.repaint_models` lists every
 place's models that need it.
 
+`cut-models` (`ids`: places) gives finished models built before builds made detail blocks those
+blocks, from the published file: viewers then load the model in parts. The cutting runs on Modal
+(`cut_model` in `infra/modal/app.py`, 8 CPU cores, minutes for a large room), so deploy Modal
+first, then the API and the website. No level changes, and a model that has its blocks is left
+alone. **Rollback:** the same run with `undo` ticked takes the blocks off those places again, also
+those a build made.
+
 `realign-scan` (`ids`: scans) lines a finished scan up with its place's other scans again,
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.

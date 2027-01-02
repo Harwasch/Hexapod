@@ -392,4 +392,6 @@ def test_only_the_machine_without_a_gpu_gets_the_stand_in_driver() -> None:
     source = APP.read_text()
     assert "run_stage_mesh_cpu8 = app.function(\n    image=mesh_cpu_image," in source
     assert "run_stage_mesh_l4 = app.function(\n    image=mesh_image," in source
-    assert source.count("image=mesh_cpu_image") == 1
+    # The cutter asks for no GPU either.
+    assert "cut_model = app.function(\n    image=mesh_cpu_image, cpu=" in source
+    assert source.count("image=mesh_cpu_image") == 2

@@ -121,7 +121,13 @@ class ProductionCorrectionsTests(unittest.TestCase):
         _, outputs = self.plan(correction="delete-request")
         self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.delete_request", f" --request {EPOCH}"))
 
-    def test_undo_is_only_for_photo_poses(self):
+    def test_models_are_cut_by_place_and_uncut(self):
+        _, outputs = self.plan(correction="cut-models")
+        self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.cut_models", f" --place {EPOCH}"))
+        _, outputs = self.plan(correction="cut-models", undo="true")
+        self.assertEqual(outputs["flags"], f" --place {EPOCH} --undo")
+
+    def test_undo_is_only_for_corrections_that_have_one(self):
         job = {"correction": "photo-poses", "undo": "true"}
         result, outputs = self.plan(**job)
         self.assertEqual(result.returncode, 0, result.stdout)

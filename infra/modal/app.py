@@ -724,3 +724,27 @@ def _paint_model(data: bytes) -> tuple[bytes, dict[str, int]]:
 paint_model = app.function(
     image=cpu_image, cpu=2.0, memory=4096, timeout=1800, name="paint_model"
 )(_paint_model)
+
+
+def _cut_model(data: bytes) -> tuple[bytes, int]:
+    """A published model as one file of detail blocks, and how many it holds
+    (`app.scripts.cut_models`). No secrets and no storage, as `_paint_model`."""
+    import tempfile
+
+    if PIPELINE_DIR not in sys.path:
+        sys.path.insert(0, PIPELINE_DIR)
+    from block_pack import pack
+    from detail_blocks import Settings, cut
+
+    with tempfile.TemporaryDirectory() as made:
+        folder, packed = Path(made) / "blocks", Path(made) / "model.blocks"
+        # The machine reports the whole host's cores, not this container's.
+        cut(data, folder, Settings(workers=int(MESH_CPU_CORES)))
+        count = pack(folder, packed)
+        return packed.read_bytes(), count
+
+
+# The mesh step's image, for its gltfpack and scipy. LR4 took about four minutes and 6 GB.
+cut_model = app.function(
+    image=mesh_cpu_image, cpu=MESH_CPU_CORES, memory=MESH_CPU_MEMORY_MIB, timeout=3600, name="cut_model"
+)(_cut_model)
