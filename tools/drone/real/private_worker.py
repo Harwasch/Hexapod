@@ -13,7 +13,9 @@ with open(os.devnull, "wb") as null:
     os.dup2(null.fileno(), 1)
     os.dup2(null.fileno(), 2)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-resource.setrlimit(resource.RLIMIT_FSIZE, (500_000_000, 500_000_000))
+hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+cap = 500_000_000 if hard == resource.RLIM_INFINITY else min(500_000_000, hard)
+resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 os.umask(0o077)
 base = Path(sys.argv[1])
 tempfile.tempdir = str(base)
