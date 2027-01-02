@@ -221,7 +221,8 @@ struct WayAhead: Sendable, Equatable {
   /// What the battery leaves for scanning before the way home. Nil on the way home.
   let secondsLeft: Double?
 
-  init?(_ progress: ScanProgress, _ order: FlightOrder, time: Double) {
+  // The app has a ScanProgress of its own, for the steps after a phone scan.
+  init?(_ progress: DroneKit.ScanProgress, _ order: FlightOrder, time: Double) {
     guard progress.path.allSatisfy({ max(abs($0.x), abs($0.y), abs($0.z)) <= 2000 })
     else { return nil }
     self.time = time
@@ -238,7 +239,7 @@ struct WayAhead: Sendable, Equatable {
 
 struct MissionDisplay: Sendable {
   var flow: DroneFlow
-  var progress = ScanProgress()
+  var progress = DroneKit.ScanProgress()
   var ahead: WayAhead?
   var picture: CameraFrame?
   var depth: DepthView?

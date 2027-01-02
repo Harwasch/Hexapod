@@ -125,8 +125,8 @@
     #endif
     /// A flight nobody saw end comes first. It goes straight to finding and landing that drone.
     init(services: DroneServices, journal: FlightJournal = .device) {
-      self.services = services
       rehearsal = nil
+      self.services = services
       if let flight = journal.pending() { display.flow = .unresolved(leg: flight.leg) }
     }
 
