@@ -142,11 +142,14 @@ jobs:
           set -o pipefail
           mkdir -p build
           rm -rf build/DerivedData/Build/Products
+          # Optimised like the shipped app: the simulated drone flies in real time, and without it the
+          # Mac is too slow for that and for the pictures of places.
           xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -jobs 4 -skipMacroValidation \
             -derivedDataPath build/DerivedData -showBuildTimingSummary \
             HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
-            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
+            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" SWIFT_OPTIMIZATION_LEVEL=-O \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
       - name: Check the resolved LiveKit pin
         working-directory: apps/ios
         run: |

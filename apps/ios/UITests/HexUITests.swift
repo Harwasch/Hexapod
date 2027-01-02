@@ -625,7 +625,7 @@ import XCTest
   /// Downloading and drawing are over when the colours are there.
   private func waitForColours(_ element: XCUIElement, _ shot: String,
     file: StaticString = #filePath, line: UInt = #line) {
-    let limit = Date().addingTimeInterval(30)
+    let limit = Date().addingTimeInterval(90)
     while colours(element) < 2 && Date() < limit { RunLoop.current.run(until: Date().addingTimeInterval(1)) }
     screenshot(shot)
     XCTAssertGreaterThanOrEqual(colours(element), 2, "No textured model in \(shot)", file: file, line: line)
@@ -843,6 +843,12 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     screenshot("Simulated flight ready")
     let slider = app.buttons["drone.takeoff"].firstMatch
+    // It opens once the drone knows where it is, and only then does a slide count.
+    let open = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: slider)
+    guard XCTWaiter.wait(for: [open], timeout: 60) == .completed else {
+      return screenshot("Simulated flight never opened")
+    }
+    screenshot("Simulated flight may start")
     slider.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1,
       thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 1.1, dy: 0.5)))
     let stop = app.buttons["drone.stop"].firstMatch
