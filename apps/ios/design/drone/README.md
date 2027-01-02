@@ -77,3 +77,18 @@ to `flight-screen/`. Add `--bake` to rebuild the room and camera after changing 
 taskset -c 0,1 nice -n 15 node screen-review.mjs
 taskset -c 0,1 nice -n 15 node screen-check.mjs
 ```
+
+### Glide, phone revision
+
+Open `glide.html?screen=a2#explore` and change the fragment to `#question`, `#paused`,
+`#home`, `#clear`, `#lost` or `#camera`. Add `&large`, `&still` or `&refuse` before the
+fragment. The local room and camera views use two offline renders of the same furniture.
+The position and request replies are simulated. There is no spot selection or web view.
+
+Run these separately here. The review writes only `flight-screen/a2.png` and `flight-screen/a2/`.
+Rebuild the lighting only when editing the room, with `taskset -c 0,1 nice -n 15 node glide-room.mjs`.
+
+```sh
+taskset -c 0,1 nice -n 15 node glide-check.mjs
+taskset -c 0,1 nice -n 15 node glide-review.mjs
+```

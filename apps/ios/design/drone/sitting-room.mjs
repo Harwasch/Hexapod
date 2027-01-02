@@ -418,3 +418,6 @@ export async function bake() {
   block(2.63, 1.4, 0, 0.06, 2.8, 4.4, wall);
   await save("lens", 864, render(864, true).pixels);
 }
+
+// Geometry and depth pass shared with the full-screen study.
+export { room, block, raster, texture, wood, oak, rug, wall, glass, random };

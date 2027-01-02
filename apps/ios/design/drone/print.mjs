@@ -12,7 +12,7 @@ function chunk(name, data = Buffer.alloc(0)) {
   const body = Buffer.concat([Buffer.from(name), data]);
   return Buffer.concat([word(data.length), body, word(crc32(body))]);
 }
-export function print(path, width, height, rgba) {
+export function paletteFor(rgba) {
   const count = new Uint32Array(1 << 18);
   const key = (i) => ((rgba[i] >> 2) << 12) | ((rgba[i + 1] >> 2) << 6) | (rgba[i + 2] >> 2);
   const totals = [0, 1, 2].map(() => new Uint32Array(count.length));
@@ -57,6 +57,11 @@ export function print(path, width, height, rgba) {
     for (const channel of totals)
       palette.push(Math.round(keys.reduce((s, k) => s + channel[k], 0) / size));
   });
+  return { index, palette };
+}
+export function print(path, width, height, rgba, colors = paletteFor(rgba)) {
+  const { index, palette } = colors;
+  const key = (i) => ((rgba[i] >> 2) << 12) | ((rgba[i + 1] >> 2) << 6) | (rgba[i + 2] >> 2);
   const rows = Buffer.alloc((width + 1) * height);
   for (let y = 0, i = 0; y < height; y++)
     for (let x = 1; x <= width; x++, i += 4)

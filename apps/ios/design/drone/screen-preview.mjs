@@ -11,6 +11,11 @@ const base = "https://hex.test/design/drone/";
 const files = new Map(
   [
     "screen.html",
+    "glide.html",
+    "glide.js",
+    "glide.css",
+    "glide-camera.jpg",
+    "glide-room.jpg",
     "screen.js",
     "screen.css",
     "style.css",
@@ -39,7 +44,8 @@ export async function preview(run) {
       await page.setViewportSize({ width, height });
       const url =
         base +
-        "screen.html?still&screen=" +
+        (screen === "a2" ? "glide.html" : "screen.html") +
+        "?still&screen=" +
         screen +
         (web ? "&web" : "") +
         (large ? "&large" : "") +
