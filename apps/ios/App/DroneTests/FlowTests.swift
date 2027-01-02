@@ -200,7 +200,8 @@ func placedFlow() -> DroneFlow {
 }
 
 @Test(arguments: [
-  (FlightGuardCore.HelpReason.landingSiteUnverified, FlightHelp.below), (.noSafeDiversion, .spot),
+  (FlightGuardCore.HelpReason.landingSiteUnverified, FlightHelp.look), (.somethingBelow, .below),
+  (.noSafeDiversion, .spot),
   (.reentryBlocked, .edge), (.descentStalled, .below),
 ])
 func everyHelpHasFewWords(reason: FlightGuardCore.HelpReason, help: FlightHelp) {

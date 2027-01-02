@@ -144,10 +144,10 @@
         HStack(spacing: 6) {
           if !layout.largeText { Image(systemName: icon) }
           Text(text)
-        }.font(.instrument(.label, strong: true))
+        }.font(.instrument(.label, strong: true)).opacity(enabled ? 1 : 0.48)
           .frame(width: box.width, height: box.height)
           .flightGlass(radius: 16).contentShape(Rectangle())
-      }.accessibilityLabel(text).disabled(!enabled).opacity(enabled ? 1 : 0.48).flightBox(box)
+      }.accessibilityLabel(text).disabled(!enabled).flightBox(box)
     }
 
     private var viewRow: some View {

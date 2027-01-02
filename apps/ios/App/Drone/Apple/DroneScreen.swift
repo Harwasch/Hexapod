@@ -722,12 +722,12 @@
       // The outline of this very drawing goes with the slide, not whatever is newest by then.
       let shown = console.display.area
       return TakeoffSlider(
-        open: console.canSlide && !console.busy,
+        open: console.canSlide && !console.busy, starting: console.busy,
         slide: { fraction in
           impact(.medium)
           console.action(slide: fraction, shown: shown)
         }, activate: { console.action(shown: shown) }
-      ).opacity(console.canSlide ? 1 : 0.55)
+      ).opacity(console.canSlide || console.busy ? 1 : 0.55)
     }
   }
 
@@ -777,6 +777,8 @@
     /// Not ready for a moment doesn't take the handle out of the person's hand: the slide itself is
     /// checked when they let go.
     var open = true
+    /// The handle stays where the person left it until the drone has answered.
+    var starting = false
     let slide: (Double) -> Void
     let activate: () -> Void
     @GestureState private var sliding: Double = 0
@@ -786,12 +788,12 @@
         let travel = max(1, proxy.size.width - 68)
         ZStack(alignment: .leading) {
           Text("Slide to take off").lineLimit(1).minimumScaleFactor(0.6)
-            .padding(.leading, 60).frame(maxWidth: .infinity).opacity(sliding > 10 ? 0 : 1)
-          Image(systemName: "arrow.right").foregroundStyle(HexStyle.ink).frame(
-            width: 56, height: 56
-          )
+            .padding(.leading, 60).frame(maxWidth: .infinity).opacity(sliding > 10 || starting ? 0 : 1)
+          ZStack {
+            if starting { ProgressView().tint(HexStyle.ink) } else { Image(systemName: "arrow.right") }
+          }.foregroundStyle(HexStyle.ink).frame(width: 56, height: 56)
           .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.small))
-          .offset(x: min(travel, max(0, sliding)) + 6)
+          .offset(x: (starting ? travel : min(travel, max(0, sliding))) + 6)
           .gesture(
             DragGesture().updating($sliding) { value, state, _ in state = value.translation.width
             }

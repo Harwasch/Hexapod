@@ -92,6 +92,8 @@ enum DroneStage: String, CaseIterable, Sendable {
 /// What the guard needs help with, in the words over the flight.
 enum FlightHelp: String, Sendable {
   case below = "Not clear below"
+  /// Nothing was seen there. The camera can't look straight down, so a person does.
+  case look = "Ready to land"
   case spot = "No clear spot"
   case edge = "Way back blocked"
   case wayBack = "Finding the way back"
@@ -101,6 +103,7 @@ enum FlightHelp: String, Sendable {
     case .noSafeDiversion: self = .spot
     case .reentryBlocked: self = .edge
     case .noWayHome: self = .wayBack
+    case .landingSiteUnverified, .confirmationRequested: self = .look
     default: self = .below
     }
   }
