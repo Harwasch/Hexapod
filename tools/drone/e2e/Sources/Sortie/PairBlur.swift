@@ -45,14 +45,17 @@ final class PairBlur {
     var surface = Count(), coarse = Count(), close = Count()
   }
   struct Report: Encodable {
-    var room = Scope(), home = Scope()
+    let room: Scope
+    let home: Scope?
   }
 
   private let samples: [Motion]
   private var lateral = 0.0, angular = 0.0
   private var patches = [P: [P: Double]]()
   private var coarse = [P: Double](), close = [P: Double]()
-  private(set) var report = Report()
+  var roomOnly = false
+  private var roomCounts = Scope(), homeCounts = Scope()
+  var report: Report { Report(room: roomCounts, home: roomOnly ? nil : homeCounts) }
 
   init(_ samples: [Motion]) { self.samples = samples }
 
@@ -72,8 +75,8 @@ final class PairBlur {
       patches[patch.centre, default: [:]][patch.normal] = rate
     } else if let first = patches[patch.centre]?[patch.normal] {
       let worst = max(first, rate)
-      report.home.surface.record(worst)
-      if room { report.room.surface.record(worst) }
+      homeCounts.surface.record(worst)
+      if room { roomCounts.surface.record(worst) }
     }
   }
 
@@ -89,20 +92,20 @@ final class PairBlur {
       }
       let worst = max(close[cell.p]!, rate)
       if fine {
-        report.home.close.record(worst)
-        if room { report.room.close.record(worst) }
+        homeCounts.close.record(worst)
+        if room { roomCounts.close.record(worst) }
       }
       // A qualifying close pair can also earn coarse if its original ray failed.
       if !cell.counted && wide {
-        report.home.coarse.record(worst)
-        if room { report.room.coarse.record(worst) }
+        homeCounts.coarse.record(worst)
+        if room { roomCounts.coarse.record(worst) }
       }
     } else if cell.coarse == nil {
       coarse[cell.p] = rate
     } else if wide {
       let worst = max(coarse[cell.p]!, rate)
-      report.home.coarse.record(worst)
-      if room { report.room.coarse.record(worst) }
+      homeCounts.coarse.record(worst)
+      if room { roomCounts.coarse.record(worst) }
     }
   }
 }

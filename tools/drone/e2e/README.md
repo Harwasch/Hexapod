@@ -1584,3 +1584,15 @@ through the compile queue, one job per combination of `old` or `new` and
 Render the tables with `air_trials.py DIR`. Use `air_check.py BASELINE`
 through the same queue for the open-floor check. Generate the still-air
 baseline once with the test-only revision 39ecddb53 and preserve it.
+
+### Room-only reachable-v1 masks
+
+A confirmed starting-room run uses `reachable-v1-room-<hash>.mask`, including
+when the planner draws a room coincident with the lot. The scope is also part
+of the validated input bytes. Whole-home masks keep their original names.
+Outside the room the stored status is an impossible placeholder per face
+and two per floor cell. Those targets never enter the room denominator.
+The face test uses centre Z plus 0.00001 times normal Z and the cell test
+uses centre Z. Equality with the near doorway plane stays inside. Legacy
+footprint checks still run. Recorded and projected room-only scores and blur
+contain no home fields. The corresponding Markdown columns say **room only**.

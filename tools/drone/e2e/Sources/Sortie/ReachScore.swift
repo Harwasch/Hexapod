@@ -40,10 +40,11 @@ struct ReachScore {
     let ceiling: String?
     let launch: P
     let cameras: Int
-    var home: Scope
+    var home: Scope?
     var room: Scope
   }
   let world: SimulatedWorld
+  let roomOnly: Bool
   let threshold: Double
   let old: Surface
   let floor: Footprint
@@ -51,12 +52,23 @@ struct ReachScore {
   var wide = Set<P>(), fine = Set<P>()
   var home = Scope(), room = Scope()
 
-  init(_ world: SimulatedWorld, mission: Mission, beside folder: URL? = nil, shared: URL? = nil) throws {
+  init(_ world: SimulatedWorld, mission: Mission, beside folder: URL? = nil, shared: URL? = nil,
+    roomOnly requested: Bool = false) throws {
     let watch = try MaskDeadline(world)
     defer { watch.finish() }
     let legal = try LegalViews(world, mission: mission)
     self.world = world
     threshold = world.doorway?.z ?? world.space.outline[0].y
+    // Also covers Offline/detailBySurface, which builds a drawn room directly.
+    let outline = world.space.outline
+    let z = threshold
+    let clipped = outline.map { SIMD2($0.x, max($0.y, z)) }
+    let area = mission.mayFly[0]
+    let limit = requested || (area.outline == clipped && (area.source == .drawn || clipped != outline))
+    guard !limit || mission.mayFly[0].outline == clipped else {
+      throw DroneFailure.refused("Room mask requires the start-room permission")
+    }
+    roomOnly = limit
     floor = Footprint(world)
     old = Surface(world)
     faces = old
@@ -69,15 +81,24 @@ struct ReachScore {
     let cells = floor.buckets.keys.sorted(by: order).flatMap { floor.buckets[$0]! }
     watch.mark("cache lock")
     let mask = try ReachMask.load(
-      ReachInputs(world, mission: mission), count: exposed.count + 2 * cells.count,
+      ReachInputs(world, mission: mission, roomOnly: limit), count: exposed.count + 2 * cells.count,
       beside: folder, shared: shared
     ) {
       var values = [LegalViews.Status]()
       for (i, patch) in exposed.enumerated() {
+        if limit && !inside(patch) {
+          values.append(.impossible)
+          continue
+        }
         watch.mark("surface patch \(i)/\(exposed.count) at \(patch.centre), normal \(patch.normal)")
         values.append(legal.status(patch.centre, patch.normal))
       }
       for cell in cells {
+        if limit && cell.p.z < z {
+          values.append(.impossible)
+          values.append(.impossible)
+          continue
+        }
         watch.mark("close cell at \(cell.p)")
         let close = legal.status(cell.p, cell.n, gsd: 0.0025)
         values.append(close)
@@ -112,7 +133,9 @@ struct ReachScore {
 
   func inside(_ f: Surface.Patch) -> Bool { f.centre.z + 0.00001 * f.normal.z >= threshold }
 
-  func score(_ cameras: [Pose], ceiling: String?, blur: PairBlur? = nil) -> Report {
+  func score(_ cameras: [Pose], ceiling: String?, blur: PairBlur? = nil,
+    checkLegacy: ((Scope) -> Void)? = nil) -> Report {
+    blur?.roomOnly = roomOnly
     var h = home
     var r = room
     var legacy = old
@@ -163,8 +186,9 @@ struct ReachScore {
     }
     h.finish()
     r.finish()
+    checkLegacy?(h)
     return Report(
       version: Self.version, ceiling: ceiling, launch: world.launch.position,
-      cameras: cameras.count, home: h, room: r)
+      cameras: cameras.count, home: roomOnly ? nil : h, room: r)
   }
 }

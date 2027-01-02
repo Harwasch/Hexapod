@@ -214,13 +214,14 @@ private func sample(_ p: P, yaw: Double = 0, v: P = .zero) -> Exposure {
   let a = mask.score(poses, ceiling: nil)
   let b = mask.score([], ceiling: nil)
   #expect(a.version == "reachable-v1")
-  #expect(a.home.surface.legacy == old.coverage)
-  #expect(a.home.coarse.legacy == original.coarse && a.home.close.legacy == original.close)
-  #expect(a.home.coarse.embedded == 114 && a.home.coarse.reachable <= 426)
-  #expect(a.home.close.seen > 0 && a.home.surface.seen > 0)
-  #expect(a.home.surface.reachable == b.home.surface.reachable && b.home.surface.seen == 0)
-  #expect(a.home.coarse.reachable == b.home.coarse.reachable && b.home.coarse.seen == 0)
-  print("Mask unresolved", a.home.surface.unresolved, a.home.coarse.unresolved, a.home.close.unresolved)
+  let full = try #require(a.home), empty = try #require(b.home)
+  #expect(full.surface.legacy == old.coverage)
+  #expect(full.coarse.legacy == original.coarse && full.close.legacy == original.close)
+  #expect(full.coarse.embedded == 114 && full.coarse.reachable <= 426)
+  #expect(full.close.seen > 0 && full.surface.seen > 0)
+  #expect(full.surface.reachable == empty.surface.reachable && empty.surface.seen == 0)
+  #expect(full.coarse.reachable == empty.coarse.reachable && empty.coarse.seen == 0)
+  print("Mask unresolved", full.surface.unresolved, full.coarse.unresolved, full.close.unresolved)
 }
 
 @Test func ceilingPermissionCanExcludeViewsEvenWithAnOpenDoor() throws {
@@ -291,13 +292,14 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   for samples in [[fast, still, still, still], [still, fast, still, still]] {
     let audit = PairBlur(samples)
     let after = mask.score(cameras, ceiling: nil, blur: audit)
-    #expect(after.home.surface.score == original.home.surface.score)
+    let full = try #require(after.home)
+    #expect(full.surface.score == original.home?.surface.score)
     #expect(after.room.coarse.score == original.room.coarse.score)
-    #expect(after.home.close.score == original.home.close.score)
-    let a = audit.report.home
+    #expect(full.close.score == original.home?.close.score)
+    let a = try #require(audit.report.home)
     #expect(a.surface.pairs > 0 && a.surface.daylight == 0)
-    #expect(a.coarse.pairs == Int(after.home.coarse.seen) && a.coarse.daylight == 0)
-    #expect(a.close.pairs == Int(after.home.close.seen) && a.close.daylight == 0)
+    #expect(a.coarse.pairs == Int(full.coarse.seen) && a.coarse.daylight == 0)
+    #expect(a.close.pairs == Int(full.close.seen) && a.close.daylight == 0)
   }
   let slow = PairBlur.Motion(velocity: .zero, angular: 0.03)
   let audit = PairBlur([slow, still])
@@ -389,4 +391,27 @@ func ceilingDistanceSplitPreservesAllOtherFields(_ arm: Ceiling) throws {
   d.camera.position.x += 20
   _ = try rays.integrate(d)
   #expect(rays.hits.count == 2 && rays.hits.contains(hit))
+}
+
+@Test func ceilingDrawnRoomSkipsFarTargetsAndNeverPublishesAHome() throws {
+  let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: folder) }
+  for n in [2, 6] {
+    let site = try Site("homes", seed: UInt64(n))
+    let proposal = site.startingRoom
+    let area = try #require(proposal.confirmedByPersonPress(shown: proposal, at: 0))
+    let mission = Mission(scan: [area], mayFly: [area], heightLimit: site.world.space.ceiling)
+    let mask = try ReachScore(site.world, mission: mission, beside: folder)
+    let blur = PairBlur([])
+    let report = mask.score([], ceiling: nil, blur: blur)
+    #expect(report.home == nil && blur.report.home == nil)
+    #expect(report.room.surface.reachable > 0)
+    #expect(mask.faces.remaining.allSatisfy(mask.inside))
+    #expect(mask.wide.union(mask.fine).allSatisfy { $0.z >= mask.threshold })
+    let full = ReachInputs(site.world, mission: mission)
+    let clipped = ReachInputs(site.world, mission: mission, roomOnly: true)
+    #expect(try full.encoded() != clipped.encoded())
+    let name = "reachable-v1-room-" + ReachInputs.hash(try clipped.encoded()) + ".mask"
+    #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path))
+  }
 }

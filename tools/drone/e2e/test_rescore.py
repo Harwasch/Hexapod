@@ -180,3 +180,18 @@ def test_room_planner_only_moves_legacy_surface_comparison(tmp_path):
     for metric in published:
         with pytest.raises(ValueError, match="Legacy"):
             rescore.verify(outcome | {metric: 0.4}, actual, legacy_room=True)
+
+
+def test_clipped_tables_identify_unscored_home():
+    room = {metric: {"legacy": 0.25, "score": 0.5, "pairs": 0}
+            for metric in ("surface", "coarse", "close")}
+    for render in (rescore.table, rescore.blur_table):
+        row = render([("planner", {"room": room})])[-2]
+        assert row.count("room only") == 3
+
+
+def test_verified_original_footprint_still_checks_the_clipped_surface():
+    data = {"version": rescore.VERSION, "room": {"surface": {"legacy": 0.4}}}
+    rescore.verify({"surface": 0.4}, data, True, verified_footprint=True)
+    with pytest.raises(ValueError, match="Legacy room surface"):
+        rescore.verify({"surface": 0.5}, data, True, verified_footprint=True)

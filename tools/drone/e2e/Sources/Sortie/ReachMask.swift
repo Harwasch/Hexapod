@@ -10,6 +10,7 @@ struct ReachInputs: Encodable {
     var wire: Bool
   }
   var version = ReachScore.version
+  var roomOnly: Bool?
   var profile = SimulatedWorld.profile
   var launch: Pose
   var space: ScanSpace
@@ -20,7 +21,8 @@ struct ReachInputs: Encodable {
   var solids: [Solid]
 
   // Call only after LegalViews has validated the single confirmed area.
-  init(_ world: SimulatedWorld, mission: Mission) {
+  init(_ world: SimulatedWorld, mission: Mission, roomOnly: Bool = false) {
+    self.roomOnly = roomOnly ? true : nil
     launch = world.launch
     space = world.space
     doorway = world.doorway
@@ -57,7 +59,8 @@ struct ReachMask: Codable {
   ) throws -> [Status] {
     guard let folder else { return compute() }
     let inputs = try scene.encoded()
-    let name = "\(scene.version)-\(ReachInputs.hash(inputs)).mask"
+    let scope = scene.roomOnly == true ? "room-" : ""
+    let name = "\(scene.version)-\(scope)\(ReachInputs.hash(inputs)).mask"
     let local = folder.appendingPathComponent(name)
     let root = shared ?? folder
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

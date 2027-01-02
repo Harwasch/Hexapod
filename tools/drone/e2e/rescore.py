@@ -287,6 +287,7 @@ def payload(folder, legacy_room=False):
             extra.append(audit.objects(layout, seed, thin)["pole"])
     elif thin not in (None, "dark"):
         raise ValueError("Unexpected thin treatment")
+    clipped = legacy_room or planner(folder, room, refs)
     data = {
         "seed": seed,
         "layout": layout,
@@ -295,8 +296,10 @@ def payload(folder, legacy_room=False):
         if "reachable" in outcome
         else [0, 0.06, 0],
         "room": room["outline"] if room else None,
-        "legacyRoom": legacy_room or planner(folder, room, refs),
-        "roomOnly": legacy_room or bool(room and room["scope"] == "confirmed room"),
+        "legacyRoom": clipped,
+        "roomOnly": clipped or bool(
+            room and room["scope"] == "confirmed room" and site.get("thresholdZ") is not None
+        ),
         "doorX": site.get("doorX"),
         "thresholdZ": site.get("thresholdZ"),
         "ceiling": outcome.get("ceiling"),
@@ -331,7 +334,7 @@ def payload(folder, legacy_room=False):
     return outcome, data
 
 
-def verify(outcome, result, legacy_room=False):
+def verify(outcome, result, legacy_room=False, verified_footprint=False):
     if result["version"] != VERSION or outcome.get("ceiling") != result.get("ceiling"):
         raise ValueError("Mixed score versions or arms")
     for scope, original in [("home", outcome), ("room", outcome.get("room"))]:
@@ -341,6 +344,8 @@ def verify(outcome, result, legacy_room=False):
             if metric == "surface" and scope == "room":
                 continue
             target = "room" if legacy_room and metric == "surface" else scope
+            if target == "home" and verified_footprint:
+                continue
             if not math.isclose(
                 result[target][metric]["legacy"],
                 original[metric],
@@ -352,6 +357,9 @@ def verify(outcome, result, legacy_room=False):
 
 def replay(folder, binary, cache_dir=None, use_cache=True, legacy_room=False):
     outcome, data = payload(folder, legacy_room)
+    if data["roomOnly"]:
+        metrics = ("coarse", "close") if data["legacyRoom"] else ("coarse", "close", "surface")
+        data["legacyCheck"] = {key: outcome[key] for key in metrics}
     if use_cache:
         data["folder"] = str(folder.resolve())
         if cache_dir is not None:
@@ -373,15 +381,22 @@ def replay(folder, binary, cache_dir=None, use_cache=True, legacy_room=False):
         raise ValueError(run.stderr.strip())
     results = json.loads(run.stdout)
     results["pilotExit"] = exits.code(folder)
-    verify(outcome, results["flight"], data["legacyRoom"])
+    flight = results["flight"]
+    verified = results.pop("verifiedLegacy", None)
+    if data["roomOnly"]:
+        if verified is not True or any("home" in results.get(k, {}) for k in ("flight", "projection", "blur")):
+            raise ValueError("Legacy footprint mismatch or invalid start-room scope")
+    verify(outcome, flight, data["legacyRoom"], verified_footprint=data["roomOnly"])
     if data["legacyRoom"]:
         results["legacySurfaceScope"] = (
             "room (--legacy-room)" if legacy_room else "room (planner record)"
         )
     if missing is not None:
         results["blurUnavailable"] = missing
-    elif "blur" in outcome and results.get("blur") != outcome["blur"]:
-        raise ValueError("Blur pair counts differ from the recorded flight")
+    elif "blur" in outcome:
+        expected = {"room": outcome["blur"]["room"]} if data["roomOnly"] else outcome["blur"]
+        if results.get("blur") != expected:
+            raise ValueError("Blur pair counts differ from the recorded flight")
     (folder / (VERSION + ".json")).write_text(
         json.dumps(results, indent=2, allow_nan=False) + "\n"
     )
@@ -403,6 +418,9 @@ def blur_table(rows):
         cells = []
         for metric in ("surface", "coarse", "close"):
             for scope in ("room", "home"):
+                if scope == "home" and scope not in blur:
+                    cells.append("room only")
+                    continue
                 count = blur[scope][metric]
                 cells.append(
                     " / ".join(
@@ -438,7 +456,7 @@ def table(rows):
 
     for name, v in rows:
         values = [
-            triple(v[s][m])
+            "room only" if s == "home" and s not in v else triple(v[s][m])
             for m in ("surface", "coarse", "close")
             for s in ("room", "home")
         ]
