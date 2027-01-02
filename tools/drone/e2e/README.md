@@ -1645,6 +1645,8 @@ and matching helper readings. These camera paths cannot command a vehicle.
 
 ### Planner response time on the guarded phone path
 
+See [flight checks](FLIGHT-CHECKS.md) for timings, slow answers, draught smoke cases and proof counts.
+
 Every explorer request in a loss flight records monotonic wall nanoseconds in
 `planner.json`. The batch summary reports the median, nearest-rank p99 and
 maximum, pooling answers across flights. Factor zero retains historical timing.
