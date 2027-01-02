@@ -265,7 +265,9 @@ test("zoom and scan use the full plants, and the long view uses one lower-detail
     back: noop,
     coverage: () => ({ size: 1024 }),
   });
-  const near = parts.map((p) => [p.start, p.count]);
+  const survey = parts.map((p) => [p.start, p.count]);
+  const near = parts.filter((p) => p.name !== "drifts").map((p) => [p.start, p.count]);
+  expect(near.length).toBe(survey.length - 1);
   const far = parts.map((p) => p.distant ?? p).map((p) => [p.start, p.count]);
   expect(near).not.toEqual(far);
   const cam = { eye: [2.5, -6, 2], t: 3 };
@@ -274,6 +276,10 @@ test("zoom and scan use the full plants, and the long view uses one lower-detail
   engine.draw("dec", { ...cam, eye: [2.5, 1, 2] });
   expect(log.splice(0)).toEqual(near);
   engine.draw("dec", cam, { cov: "scan" });
+  expect(log.splice(0)).toEqual(survey);
+  engine.draw("dec", { ...cam, eye: [2.5, 1, 2] }, { cov: "scan" });
+  expect(log.splice(0)).toEqual(near);
+  engine.draw("dec", cam, { pov: 1 });
   expect(log.splice(0)).toEqual(near);
   engine.paint("dec", "scan", [0, 0, 0], { rad: [1, 1], amt: [1, 1] });
   expect(log).toEqual([[0, meta.full]]);
@@ -354,4 +360,38 @@ test("the route ribbon samples both edges of a sloping track", () => {
     const [x, y, z] = track.slice(i, i + 3);
     expect(z).toBeCloseTo(W.sim.heightAt(x, y) + 0.0225, 6);
   }
+});
+
+test.each(["dec", "sim"])("only the wide view of %s adds flat flower groups", (date) => {
+  const { meta, geometry } = mesh(date);
+  const triangles = new Uint32Array(geometry.slice(meta.verts * 10));
+  const uv = new Uint16Array(geometry, meta.verts * 6, meta.verts * 2);
+  let cards = 0;
+  for (const p of meta.parts) {
+    const head = triangles.subarray(p.start, p.start + p.count);
+    const sheet = (v) => {
+      const u = (uv[2 * v] * 2048) / 65535;
+      return (uv[2 * v + 1] * 2048) / 65535 >= 1824 && u < 1408 && Math.floor(u / 8) % 16 >= 14;
+    };
+    if (p.name === "drifts") {
+      expect(head.every(sheet)).toBe(true);
+      expect(p.distant.count).toBeGreaterThan(0);
+      cards += p.count;
+    } else expect(head.some(sheet), p.name).toBe(false);
+  }
+  expect(cards).toBeGreaterThan(0);
+  expect(meta.parts.find((p) => p.name === "flowers").count).toBeGreaterThan(cards);
+});
+
+test("the GPU keeps both detail levels while depth and area sampling use the main surface once", () => {
+  const { meta, geometry } = mesh("dec");
+  const noop = vi.fn(),
+    bufferData = vi.fn();
+  const gl = new Proxy({ bufferData }, { get: (o, key) => o[key] ?? noop });
+  const engine = Object.assign(Object.create(P.Engine.prototype), { states: {}, gl, tex: noop });
+  const state = engine.addState("dec", { ...meta, sprigs: false }, geometry, null, 2048);
+  expect(bufferData.mock.calls.at(-1)[1].length).toBe(meta.idx);
+  expect(state.meta.idx).toBe(meta.full);
+  expect(state.idxData.length).toBe(meta.full);
+  expect(state.idxData.byteLength).toBeLessThan(state.idxData.buffer.byteLength);
 });

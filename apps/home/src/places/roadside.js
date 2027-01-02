@@ -188,6 +188,7 @@ const scenery = [
   "fence",
   "meadow",
   "flowers",
+  "drifts",
   "margin",
 ];
 const crowns = ["crown01", "crown02"];
@@ -351,6 +352,7 @@ P.define({
   },
   four: { az: 0.58, el: 0.54, d: 8.3, to: [2.5, 2.3, 1.18] },
   wind: crowns,
+  farOnly: ["drifts"],
   solid: [...scenery, "water", "service", "sacks", "refuse"],
   pond: "water",
   grain: {

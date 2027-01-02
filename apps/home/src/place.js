@@ -387,6 +387,9 @@
     addState(name, meta, buf, image, size) {
       const gl = this.gl,
         s = { meta, parts: meta.parts.map((p) => Object.assign({ off: [0, 0, 0], lift: 0 }, p)) };
+      // Auxiliary depth and scan passes traverse the main mesh once.
+      // Only drawPart addresses the extra indices at the end of the GPU buffer.
+      if (meta.full) s.meta = { ...meta, idx: meta.full };
       if (name === "sim") window.Place.W?.sim.restore?.(s.parts, new Set());
       s.pos = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
@@ -402,6 +405,7 @@
       s.idx = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.idxData, gl.STATIC_DRAW);
+      if (meta.full) s.idxData = s.idxData.subarray(0, meta.full);
       s.posData = new Uint16Array(buf, 0, meta.verts * 3);
       if (meta.sprigs) {
         s.uvData = new Uint16Array(buf, meta.verts * 6, meta.verts * 2);
@@ -620,6 +624,7 @@
       // Painting and camera-coverage views always use the surveyed surfaces.
       const distant = farView && !o.cov && !o.live && !o.pov;
       const drawPart = (p) => {
+        if ((!farView || o.pov) && W.farOnly?.includes(p.name)) return;
         const { start, count } = distant && p.distant ? p.distant : p;
         gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
       };
@@ -867,7 +872,9 @@
         lo = s.lo,
         sz = s.sz;
       s.parts.forEach((p) => {
-        if (p.hidden || (skip && skip.indexOf(p.name) >= 0)) return;
+        // A distant flower mass is a visual approximation. Always pick the
+        // individual blooms and the ground or equipment between them.
+        if (p.hidden || window.Place.W?.farOnly?.includes(p.name) || skip?.includes(p.name)) return;
         let t0 = 0,
           t1 = best;
         for (let a = 0; a < 3; a++) {

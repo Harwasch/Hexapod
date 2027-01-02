@@ -14,7 +14,15 @@ def distant(m):
     owner = np.full(len(m.verts), -1)
     groups = []
     for name, faces in m.parts.items():
-        if name in ("flowers", "meadow", "margin", "stones", "crown01", "crown02"):
+        if name in (
+            "flowers",
+            "drifts",
+            "meadow",
+            "margin",
+            "stones",
+            "crown01",
+            "crown02",
+        ):
             owner[np.array(faces)] = len(groups)
             groups.append(name)
     result = {name: [] for name in groups}

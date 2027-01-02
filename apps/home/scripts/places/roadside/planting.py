@@ -603,6 +603,49 @@ def meadow(m, date):
             p = foot(x, y)
             m.site(p, "stubble")
             bunch(m, p, r(0.16, 0.33))
+        state = m.r.getstate()
+        # Cut culms catch the July sun. A few short wakes of fresh growth
+        # follow water draining from the lower half of the slope.
+        for a, b in [
+            (1.48, 7.12),
+            (4.56, 8.52),
+            (6.67, 7.46),
+            (9.41, 8.74),
+            (11.85, 9.58),
+        ]:
+            for j in range(29):
+                x = a + r(-1.04, 1.06)
+                y = b + 0.29 * sin(3.16 * x) + r(-0.37, 0.47)
+                if 9.36 < x < 12.04 and y < 8.5:
+                    continue
+                p = foot(x, y)
+                m.site(p, "new growth")
+                grass(m, p, r(0.14, 0.32), False, single=True)
+                az = [r(0, tau) for _ in range(6)]
+                m.spray(
+                    [p - 0.011 * UP] * 6,
+                    [xy(t, r(0.06, 0.174), r(0.05, 0.195)) for t in az],
+                    [xy(t + 1.57, r(0.015, 0.032)) for t in az],
+                    [
+                        color(m.r.choice(["96b447", "afbd59", "628443", "8caa52"]))
+                        * r(0.74, 1.21)
+                        for t in az
+                    ],
+                )
+        for j in range(177):
+            x, y = r(0.17, 12.81), r(6.66, 11.58)
+            if 9.36 < x < 12.04 and y < 8.5:
+                continue
+            p = foot(x, y)
+            m.site(p, "stubble")
+            az = [r(0, tau) for _ in range(7)]
+            m.spray(
+                [p + xy(t, 0.061, -0.023) for t in az],
+                [xy(t, r(0.013, 0.097), r(0.093, 0.213)) for t in az],
+                [xy(t + 1.57, 0.009) for t in az],
+                [color("d5b478") * r(0.62, 1.17) for t in az],
+            )
+        m.r.setstate(state)
     if date == "mar":
         # Mowing missed a strip beside the posts. It hides parts of the beam
         # but leaves a view of the inlet, wheel and the crushed bottles.
@@ -700,6 +743,9 @@ def meadow(m, date):
                     [xy(t + 1.56, r(0.009, 0.023)) for t in angles],
                     [color("6c9669") * r(0.83, 1.26) for _ in angles],
                 )
+        # In the full view the grouped flower heads span the gaps between
+        # the individual plants. At close range only real blooms are drawn.
+        m.part("drifts")
         # Flowering runs on the contours of the bank. Use the plants
         # themselves to carry the colour even in the smallest view.
         state = m.r.getstate()
