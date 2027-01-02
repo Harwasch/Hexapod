@@ -6,6 +6,7 @@ import numpy as np
 from geometry import X, Y, UP, xy, color
 from valley import foot, stream, section
 from sprigs import sprig
+from fieldwork import stabilize, rubbish, tube, work, kit
 
 
 def tuft(m, p, h, kind="sedge", count=24):
@@ -36,15 +37,23 @@ def tuft(m, p, h, kind="sedge", count=24):
 
 def reed(m, p, cut):
     r = m.r
-    for i in range(r.randint(15, 21)):
+    for i in range(r.randint(12, 22)):
         a = i * 2.4 + r.uniform(-0.3, 0.3)
         b = p + xy(a, r.uniform(0.05, 0.34))
         if min(b[0], b[1], X - b[0], Y - b[1]) < 0.04:
             continue
         base = foot(*b[:2]) - 0.035 * UP
-        h = r.uniform(5, 6.53)
+        h = 5.71 + 0.58 * sin(1.65 * p[0]) + r.uniform(-0.12, 0.39)
         u = xy(a, r.uniform(0.22, 1.95))
-        stalk = lambda t: base + t * h * UP + u * t**1.7
+        # A few older culms have lodged against their neighbours.
+        lodged = i == 2 and int(p[0]) % 3 == 0
+        if lodged:
+            h = 1.58
+            u = xy(-1.49 if p[1] > stream(p[0]) else 1.52, 4.21)
+
+        def stalk(t):
+            return base + t * h * UP + u * t**1.62
+
         if cut:
             end = base + UP * r.uniform(0.13, 0.28)
             m.rod(base, end, 0.021, "b49854", 6)
@@ -75,7 +84,7 @@ def reed(m, p, cut):
                 else color("c3a670"),
                 xy(phi, -0.076, 0.28),
                 xy(phi + 1.57, 1.0, r.uniform(-0.49, 0.55)),
-                steps=3,
+                steps=4 if i % 3 else 3,
             )
         if i % 4 == 1:
             for j in range(10):
@@ -192,22 +201,22 @@ def plant(m, date):
             m.part("cane" + str(j // 5) if date == "mar" else "stubble")
             m.site(p, "reed")
             reed(m, p, date == "jul")
+            if date == "mar" and j % 2:
+                m.part("wrack")
+                for l in range(7):
+                    v = xy(l * 0.32, 0.45, 0.028)
+                    m.rod(
+                        p - v + UP * 0.147,
+                        p + v + 0.207 * UP,
+                        [0.024, 0.008],
+                        "9a825d",
+                        4,
+                    )
+                rubbish(m, p + 0.2 * UP, j)
+    if date != "mar":
+        kit(m)
     if date == "jul":
-        m.part("works")
-        for p in clumps[::2]:
-            base = foot(p[0], p[1] + np.sign(p[1] - stream(p[0])) * 0.46)
-            m.rod(base - 0.08 * UP, base + 0.61 * UP, 0.087, "d1cfa4", 9)
-            m.rod(base - 0.08 * UP, base + 0.94 * UP, 0.016, "956434", 4)
-            m.box(
-                base + 0.86 * UP + xy(0.4, 0.106), [0.101, 0.003, 0.062], "df662e", 0.4
-            )
-        for sign in (1, -1):
-            pts = [
-                foot(x, stream(x) + sign * 1.88) for x in np.arange(0.33, 12.1, 0.17)
-            ]
-            m.tube(pts, 0.135, "b28c51", 9)
-            for b in pts[::4]:
-                m.rod(b - 0.16 * UP, b + 0.235 * UP, 0.028, "765036", 5)
+        stabilize(m, clumps)
     if date in ("dec", "sim"):
         for j, (x, y, h, kind) in enumerate(
             [
@@ -225,6 +234,9 @@ def plant(m, date):
             p = foot(x, y)
             m.site(p, kind)
             tree(m, p, h, kind)
+        m.part("guard")
+        tube(m, 4.12, 3.16, 1)
+        tube(m, 10.5, 4.74, 2)
         m.part("sedges")
         for i in range(212):
             x = r.uniform(0.19, X - 0.19)
@@ -305,3 +317,5 @@ def plant(m, date):
                     "mulefat",
                     color("789546") * r.uniform(0.76, 1.3),
                 )
+    if date == "sim":
+        work(m)

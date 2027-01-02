@@ -1124,6 +1124,15 @@ const time = view("c-time", ["dec", "jul", "mar", "drone"], (v, w, h, dt) => {
     E.draw(S[i], c, { cut, dir: -1 });
     E.draw(S[i + 1], c, { cut, dir: 1 });
   }
+  // Show field work on the dates when it was recorded. Leave the drone
+  // transition clear until the wipe reaches the next capture.
+  if (W.byDate && x >= 1 && Number.isInteger(x) && S.every(ready)) {
+    if (!ready("bots")) load("bots");
+    else {
+      if (!calm) v.life = (v.life || 0) + dt;
+      kit.cast(c, W.cast(v.life || 0, false, S[x]));
+    }
+  }
   // every new scan is flown: the drone keeps to the line between the old scan and the new one
   if (S.every(ready) && ready("drone")) {
     const on = f > 0.001 && f < 0.999 && cut > 0.7 && cut < 5.5;
@@ -1265,6 +1274,7 @@ control(
       const m = G.g[0];
       const dx = clamp(G.s[0][0] + b[0] - G.a[0], -m.min[0] + 0.06, 4.94 - m.max[0]),
         dy = clamp(G.s[0][1] + b[1] - G.a[1], -m.min[1] + 0.06, 4.54 - m.max[1]);
+      if (W.sim.canPlace && !W.sim.canPlace(m, dx, dy, E.states.sim.parts)) return;
       G.g.forEach((p) => {
         p.goal = [dx, dy, 0.09];
       });

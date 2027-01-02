@@ -13,3 +13,5 @@ while read -r hash file; do
     echo "$hash  $dest" | sha256sum -c -
 done < scans.sha256
 hwpy build.py "$scratch" "${CREEK_OUT:-../../../models/creek}" "$@"
+hwpy grid.py "${CREEK_GRID:-../../../src/places/creek/survey.json}"
+../../../../../node_modules/.bin/prettier --write "${CREEK_GRID:-../../../src/places/creek/survey.json}"

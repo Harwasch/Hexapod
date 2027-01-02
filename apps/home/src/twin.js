@@ -1078,6 +1078,7 @@ import { studioDraw, studioShadow } from "./studio.js";
     }
     hit(x, y, slack) {
       const r = this.r - (slack || 0);
+      if (W.sim.blocked?.(x, y, Math.max(r, 0.01))) return true;
       if (x < r || y > 4.6 - r || x > 5.25 || y < -0.42) return true;
       const q = this.boxes.find((o) => {
         const dx = Math.max(o.a[0] - x, 0, x - o.b[0]),

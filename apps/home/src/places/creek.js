@@ -1,3 +1,4 @@
+import survey from "./creek/survey.json";
 // A 13 m reach. Positions used by the page are scaled by k.
 (function () {
   "use strict";
@@ -15,8 +16,312 @@
       [42, 47, 71],
     ],
   });
-  const flat = ["rug", "section", "water", "stones", "fringe", "sedges"];
   const keep = Array.from({ length: 8 }, (_, i) => "keep_0" + (i + 1));
+  const { V, chain, T, RY, RZ, at, SK, smooth } = P,
+    period = 16,
+    pi = Math.PI;
+  const wrap = (t) => ((t % period) + period) % period;
+  const world = SK(k),
+    frame = (p, h) => chain(T(...p), RZ(h));
+  // The ankle target stays fixed during stance. During swing only that boot
+  // travels, even while the carrier pivots to return the tray to the barrow.
+  const stops = [
+    [11.22, 0],
+    [11.22, 0],
+    [11.22, pi / 2],
+    [11.22, pi],
+    [10.74, pi],
+    [10.26, pi],
+    [9.78, pi],
+    [9.3, pi],
+    [8.82, pi],
+    [8.34, pi],
+    [7.86, pi],
+    [7.38, pi],
+    [6.9, pi],
+    [6.9, pi],
+    [6.9, pi],
+    [6.9, pi],
+    [6.9, pi],
+    [6.9, pi],
+    [6.9, pi * 1.5],
+    [6.9, 2 * pi],
+    [7.38, 2 * pi],
+    [7.86, 2 * pi],
+    [8.34, 2 * pi],
+    [8.82, 2 * pi],
+    [9.3, 2 * pi],
+    [9.78, 2 * pi],
+    [10.26, 2 * pi],
+    [10.74, 2 * pi],
+    [11.22, 2 * pi],
+    [11.22, 2 * pi],
+    [11.22, 2 * pi],
+  ];
+  const stay = (i) => stops[Math.max(0, Math.min(i, stops.length - 1))];
+  function stride(t) {
+    const s = Math.max(0, t * 2 - 1),
+      i = Math.floor(s),
+      u = s - i;
+    const a = stay(i),
+      b = stay(i + 1),
+      h = a[1] + (b[1] - a[1]) * smooth(u);
+    const x = a[0] + (b[0] - a[0]) * u;
+    const boot = (j) => {
+      const index = (j === 1 ? 1 : 0) === i % 2 ? i : i - 1;
+      const start = stay(index),
+        end = stay(index + 2),
+        swing = i === index ? smooth(u) : 1;
+      const turn = start[1] + (end[1] - start[1]) * swing;
+      const foot = ([x, h]) => [x - 0.108 * j * Math.sin(h), 1.86 + 0.108 * j * Math.cos(h), 0];
+      const p = V.mix(foot(start), foot(end), swing);
+      p[2] = Math.sin(swing * pi) * Math.min(0.112, 0.15 * V.len(V.sub(foot(start), foot(end))));
+      return frame(p, turn);
+    };
+    return {
+      root: frame([x, 1.86, 0], h),
+      boot,
+      up: 0.864 + 0.022 * Math.sin(pi * u) ** 2 * Math.min(1, Math.abs(b[0] - a[0]) * 4),
+    };
+  }
+  // Aim a Z-aligned piece between two sockets. Lengths are the garment patterns in gear.py.
+  function link(a, b, length) {
+    const d = V.sub(b, a),
+      w = V.norm(d),
+      u = V.norm(V.cross(w, Math.abs(w[0]) > 0.88 ? [0, 1, 0] : [1, 0, 0]));
+    return new Float32Array([...u, 0, ...V.cross(w, u), 0, ...V.mul(d, 1 / length), 0, ...a, 1]);
+  }
+  function joint(a, b, pole, l, r) {
+    const delta = V.sub(b, a),
+      d = V.len(delta),
+      axis = V.norm(delta);
+    const direction = V.norm(V.sub(pole, V.mul(axis, V.dot(axis, pole))));
+    const x = (l * l - r * r + d * d) / (2 * d);
+    return V.add(V.add(a, V.mul(axis, x)), V.mul(direction, Math.sqrt(Math.max(0, l * l - x * x))));
+  }
+  function crew(t, put, blobs) {
+    const walk = stride(t);
+    for (const i of [0, 1]) {
+      const nm = "crew" + i;
+      const root = i ? walk.root : frame([5.28, 2.54, 0], 0.08);
+      const lift = smooth((t - 0.12) / 0.8) * (1 - smooth((t - 14.5) / 0.98));
+      const dip = 0.5 - 0.5 * Math.cos(t * pi);
+      const chest = chain(
+        root,
+        T(0, 0, i ? walk.up : 0.46),
+        RY(i ? 0.17 - 0.11 * lift : 0.82 + 0.15 * dip),
+      );
+      put(nm + "chest", chest);
+      put(
+        nm + "face",
+        chest,
+        T(0.02, 0, 0.529),
+        RZ(i ? 0.16 * Math.sin((t * pi) / 4) : -0.12),
+        RY(i ? 0.27 - 0.12 * lift : -0.24),
+      );
+      const tray = chain(root, T(0.43 - 0.043 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
+      if (i) put("seedflat", tray);
+      const dir = (p) => V.sub(at(root, p), at(root, [0, 0, 0]));
+      for (const j of [-1, 1]) {
+        const shoulder = at(chest, [0, j * 0.178, 0.409]);
+        const palm = i
+          ? at(tray, [0, j * 0.267, 0.101])
+          : at(
+              root,
+              j < 0 ? [0.618, -0.185, 0.342 - 0.114 * dip] : [0.636, 0.097, 0.221 + 0.025 * dip],
+            );
+        const elbow = joint(shoulder, palm, dir([-0.6, j * 0.68, -0.7]), 0.318, 0.294);
+        put(nm + "sleeve", link(shoulder, elbow, 0.318));
+        put(nm + "fore", link(elbow, palm, 0.294));
+        put("glove", T(...palm), RZ(i ? Math.atan2(root[1], root[0]) : 0));
+        if (!i && j < 0) put("dibble", T(...palm), RY(-0.22 + 0.25 * dip));
+        const hip = at(root, [0, j * 0.09, i ? walk.up : 0.46]);
+        const boot = i
+          ? walk.boot(j)
+          : chain(root, T(j < 0 ? -0.363 : 0.378, j * 0.171, 0), RZ(j < 0 ? pi : 0.34));
+        const ankle = at(boot, [0, 0, 0.11]);
+        const knee =
+          !i && j < 0
+            ? at(root, [0.055, -0.16, 0.092])
+            : joint(hip, ankle, dir([1, j * 0.16, 0.03]), 0.437, 0.408);
+        put(nm + "boot", boot);
+        put(nm + "thigh", link(hip, knee, 0.448));
+        put(nm + "calf", link(knee, ankle, 0.426));
+        blobs.push([
+          boot[12] * k,
+          boot[13] * k,
+          0.17 * k,
+          0.084 * k,
+          Math.atan2(boot[1], boot[0]),
+          0.36,
+        ]);
+      }
+    }
+  }
+  function wildlife(t, put) {
+    const bird = frame([7.47, 4.21, -0.44], 0.15);
+    put("wader", bird);
+    put(
+      "waderHead",
+      bird,
+      T(0.203, 0, 1.039),
+      RZ(0.35 * Math.sin((t * pi) / 4)),
+      RY(0.25 + 0.14 * Math.sin((t * pi) / 2)),
+    );
+    for (let i = 0; i < 4; i++) {
+      const a = (t * pi) / 4 + i * 1.83;
+      const insect = frame(
+        [
+          6.2 + i * 0.56 + 0.27 * Math.sin(a),
+          5.45 + 0.27 * Math.cos(a),
+          0.06 + 0.1 * Math.sin(a * 3),
+        ],
+        -a,
+      );
+      put("darner", insect);
+      for (const s of [-1, 1])
+        put("wingpair", insect, RZ(s < 0 ? pi : 0), P.RX(0.46 * Math.sin(104 * a)));
+    }
+  }
+  function cast(time, _, date = "dec") {
+    const t = wrap(time + 5),
+      L = [],
+      blobs = [];
+    const put = (name, ...parts) => L.push([name, chain(world, ...parts)]);
+    crew(t, put, blobs);
+    if (date !== "jul") wildlife(t, put);
+    return { L, blobs, move: null, all: period };
+  }
+  const bytes = (s) => Uint8Array.from(atob(s), (a) => a.charCodeAt(0));
+  // Row zero faces the viewer. Closed cells are water (1), slope (2),
+  // outside the service path (3) or a protected planting (4).
+  const width = 130,
+    height = 120,
+    step = 0.1 * k;
+  const mm = new DataView(bytes(survey.height).buffer);
+  const ground = {
+    width,
+    height,
+    step,
+    heights: Float32Array.from(
+      { length: width * height },
+      (_, i) => (mm.getInt16(i * 2, true) * k) / 1000,
+    ),
+    closed: bytes(survey.closed),
+  };
+  // Summed area table for swept footprints, including while dragging a prop.
+  const pitch = width + 1,
+    sum = new Int32Array(pitch * (height + 1));
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = (y + 1) * pitch + x + 1;
+      sum[i] =
+        sum[i - 1] +
+        sum[i - pitch] -
+        sum[i - 1 - pitch] +
+        Number(ground.closed[y * width + x] !== 0);
+    }
+  const clear = (x0, y0, x1, y1) => {
+    const l = Math.floor(x0 / step),
+      r = Math.ceil(x1 / step),
+      b = Math.floor(y0 / step),
+      t = Math.ceil(y1 / step);
+    return (
+      l >= 0 &&
+      b >= 0 &&
+      t <= height &&
+      r <= width &&
+      sum[t * pitch + r] - sum[t * pitch + l] - sum[b * pitch + r] + sum[b * pitch + l] === 0
+    );
+  };
+  const work = survey.sites.map(([x, y], i) => {
+    const id = String(i + 1).padStart(2, "0");
+    return {
+      before: (i % 2 ? "litter_" : "weed_") + id,
+      after: "native_" + id,
+      at: [k * x, k * y, 0],
+    };
+  });
+  const obstacles = ["basket", "barrow", "log", "pail", "flat"];
+  const scenery = [
+    "section",
+    "water",
+    "rug",
+    "stones",
+    "roots",
+    "fringe",
+    "guard",
+    "sedges",
+    "poppies",
+    "snag",
+    "understory",
+  ];
+  const plants = work.flatMap((o) => [o.before, o.after]);
+  const fixed = [...scenery, ...keep, ...plants];
+  function restore(parts, completed) {
+    for (const p of parts) {
+      if (p.name.startsWith("native_")) p.hidden = !completed.has(+p.name.slice(-2));
+      else if (p.name.startsWith("litter_") || p.name.startsWith("weed_"))
+        p.hidden = completed.has(+p.name.slice(-2));
+    }
+  }
+  const site = (x, y, z = 0) => [x * k, y * k, z * k];
+  const start = [...site(9.1, 1.49).slice(0, 2), pi];
+  const sim = {
+    ground,
+    work,
+    keep,
+    obstacles,
+    restore,
+    blocked: (x, y, r) => !clear(x - r, y - r, x + r, y + r),
+    canPlace(p, dx, dy, parts) {
+      const l = p.min[0] + dx,
+        r = p.max[0] + dx,
+        b = p.min[1] + dy,
+        t = p.max[1] + dy;
+      return (
+        clear(l, b, r, t) &&
+        !parts.some((q) => {
+          if (p === q || q.hidden || scenery.includes(q.name)) return false;
+          const [x, y] = q.goal || q.off;
+          return l < q.max[0] + x && r > q.min[0] + x && b < q.max[1] + y && t > q.min[1] + y;
+        })
+      );
+    },
+    flat: [...scenery, ...plants],
+    fixed,
+    group: {},
+    basket: "basket",
+    drop: 0.24,
+    rest: 0.049,
+    stand: 0.278,
+    pickup: start.slice(0, 2),
+    collection: site(3.09, 0.79),
+    toys: [
+      ["cplug", site(8.75, 1.38, 0.072)],
+      ["cplug", site(6.35, 1.87, 0.072)],
+      ["cplug", site(4.18, 1.16, 0.072)],
+    ],
+    parcel: site(9.56, 1.26, 0.143),
+    goal: site(2.16, 1.28, 0.143),
+    box: "plantbox",
+    stops: ["pail", "flat", "log", "basket"],
+    size: { carry: 1.24, look: 1.18, tidy: 1.2, clean: 1.82 },
+    start: {
+      carry: [3.17, 0.51, 0.14],
+      held: [3.84, 0.49, pi],
+      tidy: start,
+      look: start,
+      clean: start,
+    },
+    jobs: {
+      carry: "Carry a crate",
+      look: "Check supplies",
+      tidy: "Collect litter",
+      clean: "Sweep the path",
+    },
+    block: { part: "pail", by: [-1.48 * k, 0.58 * k], lift: 0.5 },
+  };
   P.define({
     name: "creek",
     dir: "creek/",
@@ -72,39 +377,11 @@
     four: { az: 0.55, el: 0.48, d: 7.9, to: [2.5, 2.22, 1.05] },
     wind: keep,
     water: "water",
-    orbitDatum: -0.53,
-    cast: () => ({ L: [], blobs: [], move: null, all: 24 }),
-    sim: {
-      flat,
-      fixed: [...flat, ...keep],
-      group: {},
-      basket: "keep_08",
-      drop: 0.3,
-      rest: 0.08,
-      stand: 0.32,
-      toys: [
-        ["cplug", [1.23, 0.72, 0.03]],
-        ["cplug", [2.34, 0.38, 0.03]],
-        ["cplug", [3.71, 1, 0.03]],
-      ],
-      parcel: [3.9, 1.1, 0.055],
-      goal: [1.32, 0.63, 0.055],
-      stops: keep.slice(4),
-      size: { carry: 1.24, look: 1.18, tidy: 1.2, clean: 1.82 },
-      start: {
-        carry: [4.13, 0.56, 2],
-        held: [4.13, 0.56, 3],
-        tidy: [3.08, 0.44, 3],
-        look: [3.98, 0.47, 2],
-        clean: [4.2, 0.71, 3],
-      },
-      jobs: {
-        carry: "Carry a crate",
-        look: "Check seedlings",
-        tidy: "Collect litter",
-        clean: "Sweep the path",
-      },
-      block: { part: "keep_08", by: [-1.9, -1.61], lift: 0.55 },
-    },
+    orbitDatum: -0.682,
+    glassFade: 0.61,
+    orbitScale: 1.055,
+    byDate: true,
+    cast,
+    sim,
   });
 })();

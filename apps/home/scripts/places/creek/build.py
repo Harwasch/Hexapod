@@ -12,6 +12,7 @@ from scipy.sparse import coo_matrix
 from atlas import atlas, W, H
 from exporter import export, normals
 from geometry import Model
+from gear import create
 from plants import plant
 from sprigs import silhouettes
 from atlas import twig_uv
@@ -26,6 +27,15 @@ def bake(m, folder, time, mode):
         [v for k, v in m.parts.items() if k not in ("rug", "section", "water")]
     )
     f = faces - first
+    loose = np.zeros(len(p), bool)
+    if time == "sim":
+        for key, tri in m.parts.items():
+            if key in ("barrow", "basket", "pail", "log", "flat") or key.startswith(
+                ("native_", "weed_", "litter_")
+            ):
+                loose[np.asarray(tri)] = True
+        p[loose, 2] -= 5
+        p[loose, 0] += 18
     uv, mask = twig_uv(m)
     local = uv[first:]
     tile = np.floor(local[:, 0] / 8) % 16
@@ -84,6 +94,7 @@ def bake(m, folder, time, mode):
     shade[first:] = np.sqrt(
         ([0.16, 0.17, 0.22] if time == "eve" else [0.39, 0.4, 0.36]) + light * 1.28
     )
+    shade[loose] = np.maximum(shade[loose], 0.82)
     shade[mask] = np.sqrt(
         light[mask[first:]] * 0.72
         + ([0.29, 0.24, 0.27] if time == "eve" else [0.73, 0.71, 0.64])
@@ -91,7 +102,7 @@ def bake(m, folder, time, mode):
     ground = np.asarray(
         Image.open(folder / "ground.png").convert("RGB").resize((W, H)), float
     )[::-1]
-    return np.sqrt(0.06 + ground / (255 * 0.46)), shade
+    return np.sqrt(0.098 + ground / (255 * 0.46)), shade
 
 
 def build(folder, out, date, mode):
@@ -122,7 +133,5 @@ if __name__ == "__main__":
     args.out.mkdir(exist_ok=True, parents=True)
     for date in args.dates or ("mar", "jul", "dec", "eve", "sim"):
         build(args.folder, args.out, date, args.mode)
-    gear = Model()
-    gear.part("cplug")
-    gear.ball(np.zeros(3), [0.067, 0.067, 0.067], "866137")
+    gear = create()
     export(gear, args.out / "gear.mesh", normals=normals(gear))

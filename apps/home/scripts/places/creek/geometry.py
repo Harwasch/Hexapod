@@ -120,6 +120,7 @@ class Model:
     def leaf(self, p, tip, w, c, bend, axis, mat="leaf", steps=3):
         """A twisted ribbon with a narrow attachment and real pointed outlines."""
         q = color(c)
+        tip, bend = np.array(tip), np.array(bend)
         rings, rgb = [], []
         for i in range(steps):
             s = i / (steps - 1)

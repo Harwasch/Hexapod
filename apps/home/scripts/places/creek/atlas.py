@@ -93,6 +93,17 @@ def dirt(folder, date, light):
             tile(folder, "wood_chips", 621, shape) * [1.66, 1.86, 2.3],
             smooth(2.98 - d + v) * smooth(d * 2 - 0.35),
         )
+        # Frayed open weave on the graded banks. The strands follow the
+        # terrain exactly, so there is no second coplanar skin to z-fight.
+        u = (x + 0.017 * v) * 21
+        w = (s + 0.014 * v) * 17
+        yarn = np.minimum(abs(u - np.round(u)), abs(w - np.round(w)))
+        cover = (
+            smooth((d - 0.4) * 7)
+            * smooth((1.59 - d + 0.09 * v) * 7)
+            * smooth((0.45 - np.cos(1.96 * x)) * 6)
+        )
+        c = mix(c, [182, 146, 93], cover * 0.84 * smooth((0.22 - yarn) * 7))
     damp = smooth(1.26 - (z - WATER) * 2.3 + v * 0.62)
     a, b = np.gradient(z)
     grade = smooth((np.hypot(a, b) * 110 - 0.15) * 1.28)
@@ -111,9 +122,13 @@ def dirt(folder, date, light):
     band = np.sin(58 * s + 3 * v + 1.5 * flicker)
     reflected = smooth((0.5 + 0.35 * band + 0.25 * v) * 1.4)
     sky = [217, 128, 75] if date == "eve" else [151, 185, 196]
-    return mix(
-        c * light, sky, (0.065 + 0.136 * reflected) * smooth((WATER + 0.01 - z) * 45)
+    pool = smooth((WATER + 0.01 - z) * 45)
+    sky = mix(
+        np.asarray(sky),
+        np.array([68, 91, 47]),
+        smooth(0.44 + 0.49 * s + v + 0.2 * flicker) * 0.72,
     )
+    return mix(c * light, sky, (0.09 + 0.18 * reflected) * pool)
 
 
 def twig_uv(m):

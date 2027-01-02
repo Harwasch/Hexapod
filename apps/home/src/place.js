@@ -134,8 +134,8 @@
       vec3 r=w*4.;
       vec2 a=abs(fract((r.xy+r.z*vec2(.28,.81))*.5)*2.-1.);
       vec2 b=abs(fract((r.zy-r.x*vec2(.37,.25))*.5)*2.-1.);
-      float rock=texture2D(tex,vec2(.875,.625)+.125*a).g;
-      float dust=texture2D(tex,vec2(.875,.625)+.125*b).g;
+      float rock=texture2D(tex,vec2(.882,.632)+.111*a).g;
+      float dust=texture2D(tex,vec2(.882,.632)+.111*b).g;
       float fleck=(rock+.65*dust-.68);
       c*=clamp(1.+fleck*(flow.x>2.5?1.92:1.22),.56,1.52);
       if(flow.x>2.5){
@@ -149,7 +149,10 @@
       float across=y-.446*x-1.42*sin(.57*x-.22)-.12*sin(1.43*x);
       vec3 r=vec3(x-t*.48,across+.08*sin(x*3.4-t),t*.22);
       float a=n3(r*vec3(4.,13.,1.)), b=n3(r*vec3(9.,25.,2.)+a*.5);
-      float ripple=.59*a+.41*b;
+      float edge=smoothstep(.45,1.37,abs(across));
+      float riffle=max(edge,.62+.38*sin(x*3.+across));
+      float ripple=(.59*a+.41*b)*(.82+.18*riffle);
+      c=mix(c,vec3(.18,.23,.12),edge*(.1+.27*b));
       float grazing=pow(1.-abs(normalize(eye-w).z),3.);
       vec3 sky=mix(vec3(.73,.86,.94),vec3(.96,.52,.27),eve);
       c=mix(c,sky,grazing*.57+.18*smoothstep(.57,.83,ripple));
@@ -264,6 +267,7 @@
     addState(name, meta, buf, image, size) {
       const gl = this.gl,
         s = { meta, parts: meta.parts.map((p) => Object.assign({ off: [0, 0, 0], lift: 0 }, p)) };
+      if (name === "sim") window.Place.W?.sim.restore?.(s.parts, new Set());
       s.pos = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
       gl.bufferData(gl.ARRAY_BUFFER, new Uint16Array(buf, 0, meta.verts * 3), gl.STATIC_DRAW);
@@ -458,7 +462,7 @@
       };
       const tall = Math.min(1.2, 1.7 * (W.k || 1)),
         glass = (p) =>
-          !any || isWall(p) || p.max[2] + p.off[2] < tall
+          p.hidden || !any || isWall(p) || p.max[2] + p.off[2] < tall
             ? 0
             : Math.max(p.min[0] + p.off[0] < 0.8 ? K[0] : 0, p.max[1] + p.off[1] > 3.85 ? K[1] : 0);
       if (o.glass) {
@@ -473,7 +477,7 @@
           gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
           gl.colorMask(true, true, true, true);
           gl.depthFunc(gl.LEQUAL);
-          gl.uniform1f(P.u.ghost, 1 - 0.86 * g);
+          gl.uniform1f(P.u.ghost, 1 - (W.glassFade ?? 0.86) * g);
           gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
           gl.depthFunc(gl.LESS);
         });
@@ -488,7 +492,7 @@
         gl.uniform3f(P.u.off, 0, 0, 0);
         gl.uniform1f(P.u.lift, 0);
         const wall = s.parts.filter((p) => p.name === "shell" || p.name === "pane");
-        const rest = s.parts.filter((p) => wall.indexOf(p) < 0 && !clear(p));
+        const rest = s.parts.filter((p) => !p.hidden && wall.indexOf(p) < 0 && !clear(p));
         if (any) gl.disable(gl.CULL_FACE);
         else gl.enable(gl.CULL_FACE);
         wall.forEach((p) => {
@@ -512,7 +516,7 @@
           gl.uniform1f(P.u.lift, p.lift || 0);
           gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
         });
-        this.shadows(s, cam, o.shade);
+        this.shadows(s, cam, o.shade || W.sim?.obstacles);
         if (o.over) o.over();
         this.bind(s, P);
         gl.disable(gl.CULL_FACE);
@@ -521,7 +525,8 @@
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, s.tex);
         s.parts.forEach((p) => {
-          if (p.name === "shell" || p.name === "pane" || p.name === "rug" || clear(p)) return;
+          if (p.hidden || p.name === "shell" || p.name === "pane" || p.name === "rug" || clear(p))
+            return;
           side(p);
           this.blow(P, p);
           gl.uniform3fv(P.u.off, p.off);
@@ -584,7 +589,7 @@
       gl.enableVertexAttribArray(P.a.q);
       gl.depthMask(false);
       s.parts.forEach((p) => {
-        if (some && some.indexOf(p.name) < 0) return;
+        if (p.hidden || (some && some.indexOf(p.name) < 0)) return;
         if ((window.Place.W ? window.Place.W.sim.flat : ["shell", "pane"]).indexOf(p.name) >= 0)
           return;
         const g = 0.16 + p.off[2] * 0.5,
@@ -699,7 +704,7 @@
         lo = s.lo,
         sz = s.sz;
       s.parts.forEach((p) => {
-        if (skip && skip.indexOf(p.name) >= 0) return;
+        if (p.hidden || (skip && skip.indexOf(p.name) >= 0)) return;
         let t0 = 0,
           t1 = best;
         for (let a = 0; a < 3; a++) {
@@ -842,7 +847,7 @@
       this.td = clamp(this.td * f, this.lim.d[0], this.lim.d[1]);
     }
     cam(aspect, shift, fit) {
-      const d = this.d * (fit || 1),
+      const d = this.d * (fit || 1) * (api.W?.orbitScale || 1),
         c = Math.cos(this.el);
       // Allow a deep cutaway to use part of the space above the usual floor.
       const dz = api.W?.orbitDatum || 0;
