@@ -110,8 +110,8 @@ async function open(
     }
     return route.fulfill({ json: path.endsWith(scene.id) ? scene : [] });
   });
+  // Once: a second load would count its reads too.
   await page.goto("/scene.html#" + scene.id);
-  await page.reload();
   return { reads, file, canvas: page.locator(".stage canvas") };
 }
 /** Share of a piece of the picture that is the floor, of any level. */
