@@ -14,7 +14,7 @@ import rescore
 def run(binary, n, folder=None, room=False):
     data = {
         "seed": n,
-        "layout": n,
+        "layout": n % 8,
         "launch": [0, 0.06, 0],
         "thresholdZ": losses.room_boundary(n, n),
         "doorX": {1: 0, 2: -1.2, 3: 0, 5: 0, 6: 1.1}.get(n),
@@ -38,10 +38,14 @@ def run(binary, n, folder=None, room=False):
 
 def check(binary, n, room=False):
     expected = run(binary, n, room=room)
-    assert json.loads(expected)["flight"]["room"]["surface"]["seen"] > 0
-    folder = Path.cwd() / f"homes-{n}"
+    flight = json.loads(expected)["flight"]
+    assert flight["room"]["surface"]["seen"] > 0
+    assert ("home" not in flight) == room
+    folder = Path.cwd() / ("room" if room else "home") / f"homes-{n}"
+    folder.parent.mkdir(exist_ok=True)
     assert run(binary, n, folder, room) == expected
     (saved,) = folder.glob("*.mask")
+    assert saved.name.startswith("reachable-v1-room-") == room
     modified = saved.stat().st_mtime_ns
     assert run(binary, n, folder, room) == expected
     assert modified == saved.stat().st_mtime_ns
@@ -61,5 +65,5 @@ if __name__ == "__main__":
     for plan in (1, 4):
         check(replay, plan)
     if args.clipped:
-        for plan in (2, 6):
+        for plan in range(1, 9):
             check(replay, plan, room=True)
