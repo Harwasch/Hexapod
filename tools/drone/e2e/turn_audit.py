@@ -18,23 +18,28 @@ import rescore
 
 
 def turn(source, degrees):
-    """Synthetic vertical lead-in and yaw sweep with the source receipt schedule."""
-    if len(source) < 130:
-        raise ValueError("Need 130 frames from a 10 Hz home recording")
-    for i, original in enumerate(source[:130]):
+    """Keep the recorded launch, then yaw at a fixed point with the source receipt schedule."""
+    if len(source) < 140:
+        raise ValueError("Need 140 frames from a 10 Hz home recording")
+    point = source[40]["body"]["position"]
+    _, qy, _, qw = source[40]["body"]["rotation"]
+    yaw = -2 * math.atan2(qy, qw)
+    for i, original in enumerate(source[:140]):
         frame = dict(original)
         t = .25 + i / 10
         if frame["n"] != i or abs(frame["time"] - t) > 1e-7:
             raise ValueError("Unexpected exposure cadence")
-        angle = math.radians(max(0, i - 30) * degrees)
-        point = [0, .06 + min(1.19, max(0, (i - 8) * .055)), 0]
+        if i <= 40:
+            yield frame
+            continue
+        angle = yaw + math.radians((i - 40) * degrees)
         pose = rescore.pose(point, angle, 0)
         frame.update(time=t, body=pose, camera=pose)
         for key in ("telemetry", "rawTelemetry"):
             if key in frame:
                 frame[key] = frame[key] | dict(
                     attitude=[0, math.atan2(math.sin(angle), math.cos(angle)), 0],
-                    velocity=[0, .55 if 8 < i <= 30 else 0, 0],
+                    velocity=[0, 0, 0],
                     height=point[1] - .06,
                 )
         yield frame
@@ -56,12 +61,12 @@ def run(pilot, trace, degrees, old):
             env=env, timeout=100,
         )
         rows = [json.loads(line) for line in output.splitlines()]
-        if len(rows) != 130:
+        if len(rows) != 140:
             raise ValueError("Incomplete tracker control")
-        submitted = [r for r in rows[31:] if r["submitted"]]
-        images = np.fromfile(gray, "u1").reshape(130, *picture_audit.SHAPE)
-        measures = list(picture_audit.measure(picture_audit.codec(images)))[31:]
-        return dict(degrees=degrees, legacy=old, submitted=len(submitted),
+        submitted = [r for r in rows[41:] if r["submitted"]]
+        images = np.fromfile(gray, "u1").reshape(140, *picture_audit.SHAPE)
+        measures = list(picture_audit.measure(picture_audit.codec(images)))[41:]
+        return dict(degrees=degrees, legacy=old, initial=rows[40]["lock"], submitted=len(submitted),
                     locks=sum(r["lock"] for r in submitted), optics=picture_audit.summary(measures))
 
 

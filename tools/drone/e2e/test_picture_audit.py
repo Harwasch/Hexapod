@@ -18,12 +18,14 @@ def test_retention_uses_pooled_matches_and_a_strict_flat_threshold():
 
 
 def test_turn_control_keeps_the_source_delivery_schedule():
+    from rescore import pose
     from turn_audit import turn
 
-    sample = [{"time": .25 + i / 10, "n": i, "rawTelemetry": {}, "fix": i % 3}
-              for i in range(130)]
+    base = pose([0, 1.25, 0], .04, 0)
+    sample = [{"body": base, "camera": base, "time": .25 + i / 10, "n": i, "rawTelemetry": {}, "fix": i % 3}
+              for i in range(140)]
     a = list(turn(sample, 6))
     assert [s["fix"] for s in a] == [s["fix"] for s in sample]
-    assert a[30]["camera"]["position"] == [0, 1.25, 0]
-    assert a[31]["camera"] != a[30]["camera"]
-    assert sample[31]["rawTelemetry"] == {}
+    assert a[:41] == sample[:41]
+    assert a[41]["camera"] != a[40]["camera"]
+    assert sample[41]["rawTelemetry"] == {}
