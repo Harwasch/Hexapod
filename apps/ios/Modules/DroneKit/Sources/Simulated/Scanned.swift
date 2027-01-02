@@ -117,6 +117,32 @@ public struct ScannedRoom: Sendable {
     return (low.x + (Double(k % size.x) + 0.5) * step, low.z + (Double(k / size.x) + 0.5) * step, reach[k] * step)
   }
 
+  /// Where the room around a spot ends: west, east, north, south. Looked for above the doors, so an
+  /// open door doesn't make it larger. Nil where the scan shows no wall.
+  public func walls(x: Double, z: Double, heights: [Double]) -> [Double?] {
+    [(0, -1.0), (0, 1.0), (2, -1.0), (2, 1.0)].map { axis, side in
+      var ends = [Double]()
+      for y in heights {
+        for i in -44...44 {
+          let angle = Double(i) * .pi / 180
+          var ray = V.zero
+          ray[axis] = side * cos(angle)
+          ray[2 - axis] = sin(angle)
+          guard let hit = hit(from: V(x, y, z), along: ray) else {
+            ends.append(.infinity)
+            continue
+          }
+          // A wall alongside says nothing about the one ahead.
+          if hit.axis == axis { ends.append(hit.t * cos(angle)) }
+        }
+      }
+      guard !ends.isEmpty else { return nil }
+      // Past a lamp, and not out through a gap.
+      let far = ends.sorted()[ends.count * 7 / 10]
+      return far.isFinite ? (axis == 0 ? x : z) + side * far : nil
+    }
+  }
+
   /// How far along `ray` from `origin` the first block is, which side was hit, and its colour.
   func hit(from origin: V, along ray: V, beyond start: Double = 0) -> (t: Double, axis: Int, colour: UInt32)? {
     let high = low + V(size) * step

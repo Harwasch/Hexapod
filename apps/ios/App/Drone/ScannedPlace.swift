@@ -98,11 +98,15 @@ extension SimulatedWorld {
     room.finish()
     guard let spot = room.widestSpot() else { throw ScannedPlaceError.tight(0) }
     guard spot.reach >= needed else { throw ScannedPlaceError.tight(spot.reach) }
+    // One room at a time: the next one is asked about at its door.
+    let walls = room.walls(x: spot.x, z: spot.z, heights: [0.15, 0.25, 0.35].map { ceiling - $0 })
+    let (left, right) = (max(west, walls[0] ?? west), min(east, walls[1] ?? east))
+    let (back, front) = (max(north, walls[2] ?? north), min(south, walls[3] ?? south))
     room.move(by: World(-spot.x, 0, -spot.z))
     self.init(
       scanned: room,
       space: ScanSpace(
-        outline: [(west, north), (east, north), (east, south), (west, south)].map {
+        outline: [(left, back), (right, back), (right, front), (left, front)].map {
           PlanPoint($0.0 - spot.x, $0.1 - spot.z)
         }, floor: 0, ceiling: ceiling, throughDoorways: false),
       ceiling: roof != nil)

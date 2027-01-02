@@ -81,3 +81,17 @@ func rehearsal(_ home: Int, file: String?) throws -> Rehearsal {
   #expect(throws: ScannedPlaceError.self) { try SimulatedWorld(scanned(SimulatedWorld(home: 0)), reach: 5) }
   #expect(throws: ScannedPlaceError.empty) { try SimulatedWorld(ScannedSurface(corners: []) { _, _, _ in 0 }) }
 }
+
+@Test(arguments: [2, 3]) func theNextRoomIsNotPartOfThisOne(home id: Int) throws {
+  let home = SimulatedWorld(home: id)
+  let door = try #require(home.doorway)
+  let outline = try SimulatedWorld(scanned(home)).space.outline
+  let walls = home.boxes.map { ($0.low, $0.high) }
+  let wide = walls.map { $0.1.x }.max()! - walls.map { $0.0.x }.min()! - 0.24
+  let (near, far) = (walls.map { $0.1.z }.max()! - 0.12, walls.map { $0.0.z }.min()! + 0.12)
+  let size = [outline[2].x - outline[0].x, outline[2].y - outline[0].y].sorted()
+  let fits = [near - door.z, door.z - far].contains { depth in
+    zip(size, [wide, depth].sorted()).allSatisfy { abs($0 - $1) < 0.3 }
+  }
+  #expect(fits, "\(size) of \(wide) x \(near - door.z), \(door.z - far)")
+}
