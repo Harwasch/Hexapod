@@ -27,6 +27,7 @@ def paint(p,obj,new):
     g=.55+.18*np.sin(p[:,0]*23+p[:,1]*17)*np.sin(p[:,2]*21+p[:,1]*13)+.1*np.sin(p[:,0]*3+p[:,2]*2)
     c=np.c_[g,g*.95,g*.85]
     board=(p[:,2]<.02)&(p[:,0]>3)&(p[:,0]<4.5)&(p[:,1]>1)&(p[:,1]<2)   # a whiteboard, written on anew
+    c[(p[:,0]>4.98)&(p[:,2]>1)&(p[:,2]<1.7)]=.7   # blank part of the wall seen closely
     c[board]=.85; ink=board&(np.sin(p[:,0]*(60 if new else 35))*np.sin(p[:,1]*(40 if new else 70))>.45); c[ink]=.15
     return np.clip(c*(1.25 if new else 1)*255,0,255)
 def look(at,to):
@@ -71,16 +72,18 @@ def warp(p,s):  # a bent scan: the error grows across the room
     return p+s*np.c_[.02*np.sin(p[:,0]*1.2),.0*p[:,1],.03*np.sin(p[:,2]*.9+p[:,0])]
 for s in map(float,sys.argv[1:] or ['1']):
     old=dict(v=warp(biased(ov)+rng.normal(0,.007,ov.shape),s),f=of[ok],**olds); new=dict(v=nv+rng.normal(0,.007,nv.shape),f=nf[nk],**news)
+    sv,sf=box((1.5,1.0,3.2),(2.5,1.8,3.204)); sf=sf[L.triangles(sv,sf)[1][:,2]>.9]; n_real=len(old['f']); old['f']=np.vstack([old['f'],sf+len(old['v'])]); old['v']=np.vstack([old['v'],sv+rng.normal(0,.003,sv.shape)])
     p=L.triangles(nv,nf)[0]; i=rng.choice(np.flatnonzero((no==0)|(no==2)),6000); p=p[i]; spots=(p+rng.normal(0,.008,p.shape),warp(p,s)+rng.normal(0,.008,p.shape))
     if 1: (np.savez('/tmp/ls/new.npz',**new),np.savez('/tmp/ls/old.npz',**old),np.savez('/tmp/ls/spots.npz',a=spots[0],b=spots[1]))
     r=L.latest(new,old,spots); lab,rep=r[0],r[-1]; fine=r[2] if len(r)==4 else None
     import json; print('warp',s,json.dumps(L.rounded({k:rep[k] for k in rep}),indent=None))
     # truth
-    c,_,ar=L.triangles(ov,of[ok]); o=oo[ok]
+    made_up=lab[n_real:]; lab=lab[:n_real]; c,_,ar=L.triangles(ov,of[ok]); o=oo[ok]
+    print('  loose sheet: unfilmed %.0f%%, kept %.0f%%; real surface called unfilmed %.2f%%'%(100*(made_up==4).mean(),100*np.isin(made_up,L.KEPT).mean(),100*ar[lab==4].sum()/ar.sum()))
     d=L.nearest(L.scene(nv,nf),None,c)[0]; real_gone=d>.02; wall=~real_gone&(c[:,0]>4.98)&(c[:,2]>1)&(c[:,2]<2.8)&(c[:,1]>.9)&(c[:,1]<1.5); board=(c[:,2]<.02)&(c[:,0]>3.05)&(c[:,0]<4.45)&(c[:,1]>1.05)&(c[:,1]<1.95); true_scene=L.scene(nv,nf)
     for nme,m in (('unchanged',~real_gone),('sharper old wall',wall),('rewritten board',board),('moved box',(o==1)&real_gone),('taken box',(o==2)&real_gone),('unfilmed corner box',(o==4)&real_gone)):
         print(f"  {nme:20s} {ar[m].sum():6.2f} m2 ",' '.join(f"{n} {100*ar[m&(lab==k)].sum()/ar[m].sum():5.1f}%" for k,n in enumerate(L.NAMES)))
 
     if fine is not None:
         c,_,ar=L.triangles(nv,nf[nk]); w=(c[:,0]>4.98)&(c[:,2]>1)&(c[:,2]<2.8)&(c[:,1]>.9)&(c[:,1]<1.5); bd=(c[:,2]<.02)&(c[:,0]>3.05)&(c[:,0]<4.45)&(c[:,1]>1.05)&(c[:,1]<1.95)
-        print(f"  painted from older photos: sharper old wall {100*ar[w&fine].sum()/ar[w].sum():.1f}% of {ar[w].sum():.2f} m2, rewritten board {100*ar[bd&fine].sum()/ar[bd].sum():.1f}% of {ar[bd].sum():.2f} m2, all {100*ar[fine].sum()/ar.sum():.1f}%")
+        print(f"  painted from older photos: marked old wall {100*ar[w&fine&(c[:,2]>1.8)].sum()/ar[w&(c[:,2]>1.8)].sum():.1f}%, blank old wall {100*ar[w&fine&(c[:,2]<1.6)].sum()/ar[w&(c[:,2]<1.6)].sum():.1f}%, rewritten board {100*ar[bd&fine].sum()/ar[bd].sum():.1f}% of {ar[bd].sum():.2f} m2, all {100*ar[fine].sum()/ar.sum():.1f}%")

@@ -16,6 +16,7 @@ Every older triangle gets one answer:
   confirmed  the newer photos still measure it there, but its model lost it: kept
   gone       several newer photos measure clearly past it: to history
   unseen     no evidence either way: kept, with the older date
+  unfilmed   the older model made it up: its own photos never saw it from the front: dropped
 So a part has two dates: when it was captured, and when it was last confirmed there.
 The older scan is bent to meet the newer one: by the matched spots, then by the surfaces
 both built. The newer one is never bent.
@@ -37,8 +38,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-REPLACED, CONFIRMED, GONE, UNSEEN = range(4)
-NAMES = ["replaced", "confirmed", "gone", "unseen"]
+REPLACED, CONFIRMED, GONE, UNSEEN, UNFILMED = range(5)
+NAMES = ["replaced", "confirmed", "gone", "unseen"]  # Unfilmed is taken out before these.
 KEPT = (CONFIRMED, UNSEEN)
 SAME_M = 0.03  # This close to the newer surface is the newer surface.
 SHADOW_M = 0.10  # A layer this close to it, facing alike, is the same wall again.
@@ -46,8 +47,10 @@ VIEWS = 3  # Photos that must measure past a piece before it is gone.
 APART_M = 0.10  # ... from places at least this far apart.
 CELL_M = 0.05  # Answers are given per 5 cm of surface, not per triangle.
 SPECK_M2 = 0.01
+SHEET_M2 = 0.02  # Smaller surface its own photos never saw is left in.
+CRUMB_M2 = 0.05  # Unseen leftovers this small beside replaced surface are its border.
 SHARPER_X = 1.5  # Times the pixels per cm before the older surface is worth keeping.
-PATCH_M2 = 0.1  # ... and only in patches this large, or the room becomes a quilt.
+PATCH_M2 = 0.03  # ... and only in patches this large, or the room becomes a quilt.
 LOOK_M = 0.10  # The look is compared per patch of this size.
 
 
@@ -163,6 +166,52 @@ def looks(scan, points, normal, own):
     return best[:, 2], middle
 
 
+def filmed(scan, v, f):
+    """Triangles a scan's own photos saw from the front. The rest is a model's guess: a loose
+    sheet, or a lid over a place nobody filmed."""
+    centre, normal, area = triangles(v, f)
+    own, times, smooth = scene(v, f), np.zeros(len(f), int), calm(centre, normal, area)
+    h, w = scan["photo"].shape[1:3]
+    for k, pose in zip(scan["k"], scan["pose"]):
+        ray = centre - pose[:3, 3]
+        local = ray @ pose[:3, :3]
+        far = np.linalg.norm(ray, axis=1)
+        ray /= far[:, None]
+        z = np.where(local[:, 2] > 0.1, local[:, 2], np.nan)
+        with np.errstate(invalid="ignore"):
+            x = local[:, 0] / z * k[0, 0] + k[0, 2]
+            y = local[:, 1] / z * k[1, 1] + k[1, 2]
+            i = np.flatnonzero((x >= 0) & (x < w) & (y >= 0) & (y < h) & (z < 8))
+        i = i[((ray[i] * smooth[i]).sum(1) < -0.05) & (times[i] < 2)]
+        start, clear = np.zeros(len(i)), np.zeros(len(i), bool)
+        near = far[i] - np.maximum(0.03, 0.01 * far[i])
+        left = np.arange(len(i))
+        # A sheet met from behind is itself made up and hides nothing: look on past it.
+        for _ in range(3):
+            if not len(left):
+                break
+            at = pose[:3, 3] + start[left, None] * ray[i[left]]
+            hit = own.cast_rays(np.hstack([at, ray[i[left]]]).astype(np.float32), nthreads=4)
+            t = hit["t_hit"].numpy() + start[left]
+            done = t > near[left]
+            clear[left[done]] = True
+            face = hit["primitive_ids"].numpy()[~done].astype(int)
+            left, t = left[~done], t[~done]
+            behind = (ray[i[left]] * smooth[face]).sum(1) > 0.1
+            left = left[behind]
+            start[left] = t[behind] + 0.002
+        times[i] += clear
+    key = np.column_stack([np.floor(centre / CELL_M).astype(int), facing_of(normal)])
+    cell = np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    share = np.bincount(cell, area * (times >= 2)) / (np.bincount(cell, area) + 1e-12)
+    seen = share[cell] > 0.2
+    # Small unseen bits are creases and edges of real things, not sheets.
+    a, b, _ = neighbours(f)
+    which = pieces(~seen, a, b, len(f))
+    size = np.bincount(which[~seen], area[~seen], len(f))
+    return seen | (size[which] < SHEET_M2)
+
+
 def same_look(points, facing, area, mine, theirs):
     """Whether two pictures of the same surface agree, per 10 cm patch. Light differs between
     scans: each colour may be brighter or darker by one factor, as the metre round it is."""
@@ -198,7 +247,8 @@ def same_look(points, facing, area, mine, theirs):
     marked = np.maximum(va, vb) > 0.08
     alike = both > 0.5 * va * vb
     faded = np.minimum(va, vb) < 0.35 * np.maximum(va, vb)
-    return (ok & (off < 0.25) & ~(marked & (~alike | faded)))[cell], ok[cell]
+    # Blank wall gains nothing from a sharper photo, and the other light would show on it.
+    return (ok & (off < 0.25) & marked & alike & ~faded)[cell]
 
 
 def neighbours(f):
@@ -329,6 +379,13 @@ def classify(new, old_v, old_f):
     which = pieces(kept, a, b, len(old_f))
     size = np.bincount(which[kept], area[kept], len(old_f))
     label[kept & (size[which] < SPECK_M2)] = REPLACED
+    rest = label == UNSEEN
+    which = pieces(rest, a, b, len(old_f))
+    side = np.concatenate([a[rest[a] & ~rest[b]], b[rest[b] & ~rest[a]]])
+    beyond = np.concatenate([b[rest[a] & ~rest[b]], a[rest[b] & ~rest[a]]])
+    touch = np.bincount(which[side], label[beyond] == REPLACED, len(old_f)) > 0
+    size = np.bincount(which[rest], area[rest], len(old_f))
+    label[rest & (touch[which] & (size[which] < CRUMB_M2))] = REPLACED
     return label, (agree, past, gap)
 
 
@@ -352,8 +409,9 @@ def doubled(v, f, other_v, other_f):
     return float(area[found & (gap > 0.015)].sum())
 
 
-def seams(v, f, label, new_scene, new_normal):
-    """Distance from the edge of what is kept to the newer surface that takes over there."""
+def seams(v, f, label, new_scene, new_normal, on=False):
+    """Distance from the edge of what is kept to the newer surface that takes over there.
+    With `on`, only where the newer one goes on the same way, not where it meets at an angle."""
     a, b, edge = neighbours(f)
     kept = np.isin(label, KEPT)
     border = kept[a] != kept[b]
@@ -363,10 +421,19 @@ def seams(v, f, label, new_scene, new_normal):
         return None
     middle = v[edge].mean(1)
     gap, face, at = nearest(new_scene, new_normal, middle)
+    metres = np.linalg.norm(v[edge[:, 0]] - v[edge[:, 1]], axis=1).sum()
+    if on:
+        own = calm(*triangles(v, f))[np.where(kept[a], a, b)[border & (beside == REPLACED)]]
+        keep = (own * new_normal[face]).sum(1) > 0.7
+        if not keep.any():
+            return None
+        metres = np.linalg.norm(v[edge[keep, 0]] - v[edge[keep, 1]], axis=1).sum()
+        edge, middle, gap, face, at = edge[keep], middle[keep], gap[keep], face[keep], at[keep]
     step = np.abs(((at - middle) * new_normal[face]).sum(1))
     open_ = np.sqrt(np.maximum(gap**2 - step**2, 0))
     return {
         "edges": len(edge),
+        "metres": metres,
         **{
             f"{n}{q}Cm": 100 * np.quantile(x, q / 100)
             for n, x in (("step", step), ("open", open_))
@@ -416,7 +483,7 @@ def sharper(new, old, old_v, old_f):
         return ((np.bincount(cell, area * x) / total) > 0.5)[cell]
 
     good = most(gap < SAME_M) & most((fine_old > SHARPER_X * np.maximum(fine_new, 1e-6)))
-    good &= same_look(centre, facing, area, colour_new, colour_old)[0]
+    good &= same_look(centre, facing, area, colour_new, colour_old)
     a, b, _ = neighbours(new["f"])
     which = pieces(good, a, b, len(new["f"]))
     size = np.bincount(which[good], area[good], len(new["f"]))
@@ -426,7 +493,14 @@ def sharper(new, old, old_v, old_f):
 def latest(new, old, spots=None):
     """Labels for the older triangles, the older vertices as bent, and the numbers."""
     report = {}
-    new_scene, new_normal = scene(new["v"], new["f"]), triangles(new["v"], new["f"])[1]
+    new_scene = scene(new["v"], new["f"])
+    new_normal = calm(*triangles(new["v"], new["f"]))
+    everything = np.full(len(old["f"]), UNFILMED)
+    real = filmed(old, old["v"], old["f"]) if "photo" in old else np.ones(len(old["f"]), bool)
+    size = triangles(old["v"], old["f"])[2]
+    report["olderUnfilmedM2"] = size[~real].sum()
+    report["olderUnfilmedPercent"] = 100 * size[~real].sum() / size.sum()
+    old = {**old, "f": old["f"][real]}
     bent = bend(old["v"], spots) if spots is not None and len(spots[0]) > 50 else old["v"]
     met = snap(new, bent, old["f"])
     report["snapMovedCm"] = {
@@ -450,6 +524,7 @@ def latest(new, old, spots=None):
             "doubledBothShownM2": doubled(v, old["f"], new["v"], new["f"]),
             "doubledLatestM2": doubled(v, old["f"][kept], new["v"], new["f"]),
             "seam": seams(v, old["f"], label, new_scene, new_normal),
+            "seamWhereItGoesOn": seams(v, old["f"], label, new_scene, new_normal, True),
         }
     size = triangles(new["v"], new["f"])[2].sum()
     rest = area[kept].sum()
@@ -469,7 +544,8 @@ def latest(new, old, spots=None):
     report["latest"]["newerPaintedFromOlderPercent"] = (
         100 * triangles(new["v"], new["f"])[2][fine].sum() / size
     )
-    return label, met, fine, report
+    everything[real] = label
+    return everything, met, fine, report
 
 
 def rounded(x):
