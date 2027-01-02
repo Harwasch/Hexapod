@@ -49,13 +49,14 @@ on:
           - repaint-models
           - cut-models
           - realign-scan
+          - rebuild-scan
           - fill-photos
           - offload-previews
           - photo-poses
           - delete-request
           - sync-organizations
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, cut-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated. Empty for sync-organizations
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, rebuild-scan, fill-photos), place ids (repaint-models, cut-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated. Empty for sync-organizations
         type: string
         required: false
         default: ""
@@ -114,6 +115,8 @@ jobs:
             cut-models) module=app.scripts.cut_models; flag=--place ;;
             # A scan its build could not line up in time: compares again, then moves it.
             realign-scan) module=app.scripts.realign_scan; flag=--scan ;;
+            # A finished scan's model again, with today's recipe. Apply queues a paid build.
+            rebuild-scan) module=app.scripts.rebuild_scan; flag=--scan ;;
             # A scan whose photos never arrived live: queues the CPU pass that adds them.
             fill-photos) module=app.scripts.fill_photos; flag=--scan ;;
             # Finished models out of the database and into object storage, each read back and

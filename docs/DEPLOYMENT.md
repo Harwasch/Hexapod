@@ -1964,6 +1964,11 @@ those a build made.
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
 
+`rebuild-scan` (`ids`: scans) builds a finished scan's model again with the recipe as it is
+live, as a new version in its place. With `apply` it queues a paid build (about $1.50 for a
+scan of 280 photos). The model shown stays until the new one is done, and stays for good when
+the new one covers much less of the room.
+
 `fill-photos` (`ids`: scans) adds the photos a scan lost while it was recorded, from its upload,
 then lines it up again. Builds do this by themselves since 2026-12-30; this is for older scans.
 CPU only. `python -m app.scripts.fullres_photo --undo` takes the photos out again.
