@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# From repository root. One bounded queue slot per invocation.
+set -euo pipefail
+export D="$HOME/.cache/drone-scan" P="$(dirname "$0")"
+export A="$D/out/place-proof" PY="$D/real-env/bin/python"
+export C=apps/ios/Modules/DroneTrack/Sources/CTracking
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 HEAVY_CPUS=4
+export PYTHONPATH="$A/bench" TMPDIR="$D/tmp"
+mkdir -p "$PYTHONPATH"
+for file in phone tum; do
+  git show "74e7bade8:tools/drone/real/$file.py" > "$PYTHONPATH/$file.py"
+done
+case "$1" in
+  rotation) exec "$D/bin/compile" timeout 450 bash "$P/rotation" "$A" "$PYTHONPATH" ;;
+  dev) exec "$D/bin/compile" timeout 650 bash -euc '
+    clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$P/../Propose.cpp" -o "$A/proposal"
+    (cd "$P"; "$PY" -B -m unittest test_proof.py)
+    "$PY" -B "$P/collect.py" "$A" dev
+    "$PY" -B "$P/report.py" "$A" dev
+  ' ;;
+  check) exec "$D/bin/compile" timeout 1100 bash -euc '
+    "$PY" -B "$P/collect.py" "$A" check
+    "$PY" -B "$P/report.py" "$A" check
+  ' ;;
+  [0-9]*) exec "$D/bin/compile" timeout 1100 "$PY" -B "$P/collect.py" "$A" "$@" ;;
+  score) shift; exec "$D/bin/compile" timeout 420 "$PY" -B "$P/report.py" "$A" "$@" ;;
+  *) exit 2 ;;
+esac

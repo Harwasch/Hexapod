@@ -1,0 +1,146 @@
+import unittest
+
+import evidence as ev
+import numpy as np
+import rules
+from scipy.spatial.transform import Rotation as R
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.t = np.arange(11) / 10
+        self.p = np.zeros((11, 8))
+        self.p[:, 0] = 0.5 * self.t
+        self.p[:, 6] = 1
+        self.p[:, 7] = 0.06
+        self.w = np.c_[self.p[:, :7], np.tile([0.05, 0.03, 30, 8, 2], (11, 1))]
+        self.h = np.zeros((11, 9))
+        self.h[:, 0] = self.t + 0.04
+        self.h[:, 1] = 0.5
+
+    def accepted(self):
+        rows = rules.evaluate(
+            self.t, rules.motion(self.t, self.h), self.p, self.w, "attack"
+        )
+        return {
+            key: np.flatnonzero(np.isfinite(span)).tolist() for key, span, _, _ in rows
+        }
+
+    def test_split(self):
+        img = np.ones((1, 270, 480), np.uint8)
+        self.assertTrue(
+            np.all((ev.partition(img, True) == 1) ^ (ev.partition(img, False) == 1))
+        )
+        k = bytes(64) + bytes([1]) * (640 * 480) + np.ones(640 * 480, "<f4").tobytes()
+        a, b = [ev.key_part(k, i) for i in (True, False)]
+        for dtype, count, offset in [
+            ("B", 640 * 480, 64),
+            ("<f4", 640 * 480, 64 + 640 * 480),
+        ]:
+            self.assertTrue(
+                np.all(
+                    (np.frombuffer(a, dtype, count, offset) == 1)
+                    ^ (np.frombuffer(b, dtype, count, offset) == 1)
+                )
+            )
+
+    def test_moving(self):
+        self.assertEqual(self.accepted()["3-1-1.5"], list(range(6, 11)))
+
+    def test_equal_shelf(self):
+        self.w[:, 10] = 30
+        self.assertFalse(any(self.accepted().values()))
+
+    def test_only_one_view(self):
+        self.w[:, 11] = 1
+        self.assertFalse(any(self.accepted().values()))
+
+    def test_consistent_wrong_place(self):
+        self.p[:, 0] += 0.16
+        self.assertFalse(any(self.accepted().values()))
+        self.assertTrue(self.graph()[-1])
+
+    def graph(self):
+        return next(rules.edges(self.t, self.p, rules.motion(self.t, self.h)))
+
+    def test_still(self):
+        self.h[:, 1] = 0
+        self.assertFalse(any(self.graph()))
+
+    def test_bad_packet(self):
+        self.h[5, 1] = np.nan
+        self.assertFalse(self.graph()[6])
+
+    def test_wrong_turn(self):
+        self.p[-1, 3:7] = R.from_euler("y", 0.3).as_quat()
+        self.assertFalse(self.graph()[-1])
+
+    def test_all_pairs(self):
+        self.assertFalse(
+            np.isfinite(
+                rules.agreement(self.t[:3], [set(), {0}, {1}], np.ones(3, bool), 3)
+            ).any()
+        )
+
+    def test_searches_alias(self):
+        poses = list(ev.aliases(np.zeros(3), np.eye(3), []))
+        self.assertTrue(any(np.allclose(p, [0.2, 0, 0]) for p, _ in poses))
+        self.assertTrue(
+            any(
+                np.allclose(r, R.from_euler("y", 90, degrees=True).as_matrix())
+                for _, r in poses
+            )
+        )
+
+    def test_nonplanar_witness(self):
+        # Exercise AP3P, many-to-many scoring and the Jacobian on a
+        # small known cloud, including the 8-neighbour cap.
+        rng = np.random.default_rng(17)
+        x = rng.uniform(-1, 1, (40, 3))
+        x[:, 2] -= 3
+        k = ev.lens((0.8, 1.4, 0.5, 0.5), 480, 270)
+        u = (x * ev.FLIP) @ k.T
+        u = u[:, :2] / u[:, 2:]
+        desc = rng.uniform(0, 120, (40, 128)).astype(np.float32)
+        clean, allpairs = ev.matches((x, desc, None, None), u, desc)
+        a, b = next(ev.hypotheses(*clean, k))
+        self.assertLess(np.linalg.norm(a), 1e-4)
+        self.assertGreater(ev.support(a, b, k, allpairs), 30)
+        self.assertIsNotNone(ev.uncertainty(a, b, k, clean))
+
+    def test_scoring(self):
+        import report
+
+        self.p[1, 0] += 0.16
+        self.p[2, 3:7] = R.from_euler("y", 0.02).as_quat()
+        issued = np.zeros(len(self.t))
+        issued[3] = np.nan
+        valid = np.ones(len(self.t), bool)
+        valid[4] = False
+        out = report.outcomes(
+            self.p,
+            self.w[:, :7],
+            valid,
+            issued,
+            self.p[:, 7],
+            np.full(len(valid), 0.01),
+        )
+        total = report.Scores()
+        total.add(
+            self.t,
+            np.ones(len(self.t), bool),
+            out,
+            issued,
+            self.p[:, 7],
+            np.zeros(len(valid)),
+            valid,
+            4,
+            0.16,
+        )
+        row = total.row()
+        self.assertEqual(
+            (row["right"], row["silent"], row["wrong"], row["unknown"], row["over"]),
+            (7, 1, 2, 1, 2),
+        )
+        self.assertEqual(row["gap"], 0.4)
+        self.assertEqual(row["nearStep"], 1)
