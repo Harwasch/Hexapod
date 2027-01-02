@@ -14,6 +14,7 @@ from tests.test_place_migration import load
 def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
     migration = load("alembic/versions/0077_organizations.py")
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        load("alembic/versions/0083_shared_guard.py").downgrade()
         load("alembic/versions/0081_staff.py").downgrade()
         rights = load("alembic/versions/0079_data_rights.py")
         rights.downgrade()
@@ -77,7 +78,9 @@ def test_single_organization_head() -> None:
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0082_tenant_scope"]
+    assert graph.get_heads() == ["0083_shared_guard"]
+    guard = graph.get_revision("0083_shared_guard")
+    assert guard and guard.down_revision == "0082_tenant_scope"
     scope = graph.get_revision("0082_tenant_scope")
     assert scope and scope.down_revision == "0081_staff"
     staff = graph.get_revision("0081_staff")
@@ -125,7 +128,7 @@ def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> N
     finally:
         command.upgrade(alembic_config, "head")
     with engine.begin() as db:
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0082_tenant_scope"
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0083_shared_guard"
         assert (
             db.scalar(
                 text("""SELECT m.role FROM memberships m JOIN people p ON p.id=m.person_id
@@ -300,13 +303,13 @@ def test_release_ddl(engine: Engine, alembic_config: Config) -> None:
 
     statements = [sql for batch in batches for sql in batch]
     locks = [sql for sql in statements if sql.startswith("LOCK TABLE ")]
-    assert len(locks) == 7 and all(sql.endswith(" MODE NOWAIT") for sql in locks)
+    assert len(locks) == 8 and all(sql.endswith(" MODE NOWAIT") for sql in locks)
     assert locks[0].startswith(
         "LOCK TABLE scenes, captures, usage_events, place_keys, scan_requests, accounts, "
         "agent_runs, deletion_receipts IN ACCESS EXCLUSIVE"
     )
     locked = [batch for batch in batches if any(q in locks for q in batch)]
-    assert len(locked) == 5
+    assert len(locked) == 6
     for batch in locked:
         first_lock = next(i for i, q in enumerate(batch) if q in locks)
         assert "SET LOCAL lock_timeout = '50ms'" in batch[:first_lock]
@@ -348,5 +351,23 @@ def test_index_reader_retry(
     finally:
         command.upgrade(alembic_config, "head")
     with engine.connect() as check:
-        assert check.scalar(text("SELECT version_num FROM alembic_version")) == "0082_tenant_scope"
+        assert check.scalar(text("SELECT version_num FROM alembic_version")) == "0083_shared_guard"
         assert not check.scalar(text("SELECT count(*) FROM pg_index WHERE NOT indisvalid"))
+
+
+def test_guard_reinstallation(engine: Engine) -> None:
+    migration = load("alembic/versions/0083_shared_guard.py")
+    with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        digest = uuid4().bytes
+        db.execute(text("INSERT INTO spent_signins VALUES(:d,now())"), {"d": digest})
+        db.execute(text("DROP TRIGGER guard_organization ON scenes"))
+        migration.upgrade()
+        migration.upgrade()
+        assert db.scalar(text("SELECT 1 FROM spent_signins WHERE digest=:d"), {"d": digest})
+        assert (
+            db.scalar(text("SELECT count(*) FROM pg_trigger WHERE tgname='guard_organization'"))
+            == 4
+        )
+        migration.downgrade()
+        migration.downgrade()
+        assert not db.scalar(text("SELECT to_regclass('spent_signins')"))

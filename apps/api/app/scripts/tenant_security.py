@@ -193,6 +193,7 @@ def install(c: Connection) -> None:
     install_totals(c)
     install_forecast(c)
     install_keys(c)
+    c.exec_driver_sql("GRANT INSERT ON public.spent_signins TO teloverse_tenant")
     sequences(c, grant=True)
     # Only the ids already present in a movement event of the pinned source.
     c.execute(
@@ -222,6 +223,7 @@ def uninstall(c: Connection) -> None:
         c.exec_driver_sql(f"REVOKE ALL ON public.{table} FROM teloverse_tenant")
     c.exec_driver_sql("DROP POLICY IF EXISTS append_event ON public.audit_events")
     c.exec_driver_sql("DROP POLICY IF EXISTS retain_events ON public.audit_events")
+    c.exec_driver_sql("REVOKE INSERT ON public.spent_signins FROM teloverse_tenant")
     sequences(c, grant=False)
     c.exec_driver_sql("DROP FUNCTION IF EXISTS public.teloverse_run_key(uuid,boolean)")
     c.exec_driver_sql("DROP FUNCTION IF EXISTS public.teloverse_camera(uuid,text)")

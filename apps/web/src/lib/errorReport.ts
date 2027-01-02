@@ -43,6 +43,13 @@ export function parseDsn(dsn: string | undefined): Dsn | null {
 
 /** Credentials out of any text: query strings, fragments, bearer tokens. */
 export function scrub(text: string): string {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true")
+    text = text
+      .replace(/\b\d+\.r1\.[0-9a-f]{32}\.[0-9a-f]{64}/g, "[redacted]")
+      .replace(
+        /\b(?:otp|token|proof|x-sign-in-proof|(?:set-)?cookies?)\b["']?\s*[:=][^\r\n]*/gi,
+        "[redacted]",
+      );
   return text
     .replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/g, "$1")
     .replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")

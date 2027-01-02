@@ -2394,6 +2394,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify */
+        post: operations["verify_api_v1_me_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/memberships": {
         parameters: {
             query?: never;
@@ -10816,6 +10833,19 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** EmailCode */
+        EmailCode: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "new_team" | "transfer" | "delete_team" | "member_change" | "delete_account";
+            /**
+             * Otp
+             * Format: password
+             */
+            otp: string;
+        };
         /** Entitlements */
         Entitlements: {
             /** Activitylog */
@@ -15794,6 +15824,29 @@ export interface components {
             /** Scenes */
             scenes: components["schemas"]["PlaceSceneRead"][];
         };
+        /** PlaceShareDelivery */
+        PlaceShareDelivery: {
+            /**
+             * Delivery
+             * @default unconfigured
+             * @enum {string}
+             */
+            delivery?: "sent" | "unknown" | "unconfigured";
+            /** Email */
+            email: string | null;
+            /** Expiresat */
+            expiresAt: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "editor";
+        };
         /** PlaceShareRead */
         PlaceShareRead: {
             /** Email */
@@ -18586,6 +18639,11 @@ export interface components {
              */
             threshold?: number;
         };
+        /** SignInProof */
+        SignInProof: {
+            /** Proof */
+            proof: string;
+        };
         /** SimBox */
         SimBox: {
             /** Pos */
@@ -21125,6 +21183,7 @@ export type SchemaDrawStatus = components['schemas']['DrawStatus'];
 export type SchemaEcologyRequest = components['schemas']['EcologyRequest'];
 export type SchemaElementCreate = components['schemas']['ElementCreate'];
 export type SchemaElementRead = components['schemas']['ElementRead'];
+export type SchemaEmailCode = components['schemas']['EmailCode'];
 export type SchemaEntitlements = components['schemas']['Entitlements'];
 export type SchemaEntity = components['schemas']['Entity'];
 export type SchemaEntityEvent = components['schemas']['EntityEvent'];
@@ -21390,6 +21449,7 @@ export type SchemaPlacementStep = components['schemas']['PlacementStep'];
 export type SchemaPlaceObservation = components['schemas']['PlaceObservation'];
 export type SchemaPlaceSceneRead = components['schemas']['PlaceSceneRead'];
 export type SchemaPlaceScenes = components['schemas']['PlaceScenes'];
+export type SchemaPlaceShareDelivery = components['schemas']['PlaceShareDelivery'];
 export type SchemaPlaceShareRead = components['schemas']['PlaceShareRead'];
 export type SchemaPlaceUpdate = components['schemas']['PlaceUpdate'];
 export type SchemaPlanArea = components['schemas']['PlanArea'];
@@ -21534,6 +21594,7 @@ export type SchemaSignatureSimilarityRead = components['schemas']['SignatureSimi
 export type SchemaSignatureZone = components['schemas']['SignatureZone'];
 export type SchemaSignatureZonesRead = components['schemas']['SignatureZonesRead'];
 export type SchemaSignatureZonesRequest = components['schemas']['SignatureZonesRequest'];
+export type SchemaSignInProof = components['schemas']['SignInProof'];
 export type SchemaSimBox = components['schemas']['SimBox'];
 export type SchemaSimGround = components['schemas']['SimGround'];
 export type SchemaSimManifest = components['schemas']['SimManifest'];
@@ -31554,6 +31615,66 @@ export interface operations {
             };
         };
     };
+    verify_api_v1_me_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailCode"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInProof"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     members_api_v1_memberships_get: {
         parameters: {
             query?: never;
@@ -33423,7 +33544,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlaceShareRead"];
+                    "application/json": components["schemas"]["PlaceShareDelivery"];
                 };
             };
             /** @description Validation Error */

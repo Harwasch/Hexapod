@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
@@ -35,7 +35,42 @@ from app.services import audit, billing, invite_mail, organizations, place_reten
 from app.services.errors import ConflictError, ForbiddenError, GoneError, NotFoundError
 
 
-def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> datetime:
+def authorize_team_deletion(db: Session, account_id: uuid.UUID) -> None:
+    """One account decision may include several teams in this transaction."""
+    db.execute(
+        text("""
+        SELECT set_config('teloverse.owner_deletions',
+            concat_ws(',', nullif(current_setting('teloverse.owner_deletions', true), ''),
+                      CAST(:id AS text)), true)
+    """),
+        {"id": account_id},
+    )
+
+
+def protected(db: Session, account: Account) -> bool:
+    """Check under the account lock before scheduling or carrying out an erasure."""
+    if account.kind == "team" and account.deleted_at:
+        if account.settings.get("ownerDeletion"):
+            return False
+        # A scheduled single-Owner team can predate the explicit deletion marker.
+        roles = list(
+            db.scalars(select(Membership.role).where(Membership.account_id == account.id).limit(2))
+        )
+        if roles == ["owner"]:
+            return False
+    live = (
+        select(Membership.person_id)
+        .join(Person)
+        .where(Membership.account_id == account.id, Person.deleted_at.is_(None))
+    )
+    if account.kind == "personal":
+        live = live.where(Person.principal_id.is_distinct_from(account.principal_id))
+    return db.scalar(live.limit(1)) is not None
+
+
+def request(
+    db: Session, account_id: uuid.UUID, now: datetime | None = None, *, explicit_team: bool = False
+) -> datetime:
     """Mark the account and its places deleted. Returns when the purge may run."""
     if account_id == FOUNDER_ACCOUNT_ID:
         raise ForbiddenError("The founder account can't be deleted.")
@@ -43,6 +78,11 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     account = db.get(Account, account_id, with_for_update=True)
     if account is None:
         raise ForbiddenError("No such account.")
+    if explicit_team and account.kind == "team":
+        authorize_team_deletion(db, account_id)
+        account.settings = {**account.settings, "ownerDeletion": True}
+    elif protected(db, account):
+        raise ConflictError("Choose a new Owner or delete the team.", code="shared_organization")
     policy = db.info.get("rights_settings")
     if account.kind == "team" and policy and policy.rights:
         account.sweep_requested = True
@@ -55,6 +95,8 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
         .with_for_update()
     ):
         place_retention.delete_place(db, place, now)
+    if explicit_team and account.kind == "team":
+        place_retention.hold_team(db, account_id, hold=True)
     audit.record(db, account_id, "account.deleted", account_id)
     if audit.enabled(db):
         for invite in db.scalars(
@@ -257,6 +299,8 @@ def plan_exit(
     home_id: uuid.UUID,
     person_id: uuid.UUID,
     value: schema.DeletePerson,
+    *,
+    personal_only: bool = False,
 ) -> schema.DecisionsRequired | tuple[Account, list[uuid.UUID]]:
     person, orgs, members = lock_exit(db, person_id, value)
     home = orgs.get(home_id)
@@ -271,6 +315,10 @@ def plan_exit(
             continue
         row = members[org.id]
         others = other_members(db, org, person_id)
+        if personal_only and others:
+            raise ForbiddenError(
+                "Open your account on the web to sign in again.", code="delete_on_web"
+            )
         if org.id == home.id and not others:
             continue
         exits.append((org, row))
@@ -298,7 +346,7 @@ def plan_exit(
             audit.record(db, org.id, "organization.converted", org.id)
         choice = choices.get(org.id)
         if isinstance(choice, schema.CloseTeam):
-            request(db, org.id)
+            request(db, org.id, explicit_team=True)
         elif isinstance(choice, schema.HandOver):
             if choice.person_id == person.id:
                 raise ConflictError("Choose another team member.")
@@ -357,6 +405,39 @@ def retire_memberships(db: Session, person: Person, home_id: uuid.UUID) -> None:
         remove_involuntary(db, org_id, person.id)
 
 
+def legacy_request(db: Session, account_id: uuid.UUID) -> datetime:
+    """Use the membership ledger when the personal sign-in has a person binding."""
+    person_id = db.scalar(
+        select(Person.id)
+        .join(Account, Account.principal_id == Person.principal_id)
+        .where(Account.id == account_id)
+    )
+    if person_id is None:
+        return request(db, account_id)
+    person, orgs, _ = lock_exit(db, person_id)
+    home = orgs.get(account_id)
+    if (
+        not home
+        or home.kind != "personal"
+        or home.deleted_at
+        or person.deleted_at
+        or person.legacy_account_id != home.id
+        or home.principal_id != person.principal_id
+    ):
+        raise ConflictError("Personal account unavailable.")
+    home = depart(db, person, home)
+    return request(db, home.id, person.deleted_at)
+
+
+def depart(db: Session, person: Person, home: Account) -> Account:
+    retire_memberships(db, person, home.id)
+    if other_members(db, home, person.id):
+        remove_involuntary(db, home.id, person.id)
+        home = db.get_one(Account, person.legacy_account_id)
+    person.deleted_at = utcnow()
+    return home
+
+
 def request_involuntary(
     db: Session,
     settings: Settings,
@@ -399,11 +480,7 @@ def request_involuntary(
             issuer = settings.customer_auth_issuer or customer_auth.origin(settings)
             if not subject or identity.principal_id(issuer, subject) != person.principal_id:
                 raise ConflictError("Verified sign-in subject required.")
-    retire_memberships(db, person, home.id)
-    if other_members(db, home, person.id):
-        remove_involuntary(db, home.id, person.id)
-        home = db.get_one(Account, person.legacy_account_id)
-    person.deleted_at = utcnow()
+    home = depart(db, person, home)
     audit.record(db, home.id, "person.deleted", person.id, recovery=(staff, reason))
     if settings.rights and subject:
         return register(db, home.id, person.id, subject, person.email)
@@ -530,12 +607,7 @@ def deliver(
         if send:
             send(row.email, message)
         elif settings.invite_smtp_host and settings.invite_from:
-            relay = invite_mail.SMTP(
-                settings.invite_smtp_host,
-                settings.invite_smtp_port,
-                settings.invite_from,
-                settings.public_web_base,
-            )
+            relay = invite_mail.SMTP(settings)
             relay.deliver(row.email, "Teloverse account deletion", message)
         else:
             raise ConflictError("Configure the mail relay.")

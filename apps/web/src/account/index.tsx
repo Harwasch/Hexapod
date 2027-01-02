@@ -1,3 +1,4 @@
+import { choose, selected, resumeSelection } from "./selection";
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {
   Building2,
@@ -176,8 +177,38 @@ export function AccountRoot({
   changed: () => void;
 }) {
   if (!enabled().organizations) return children;
+  if (import.meta.env.VITE_ORGANIZATIONS === "true")
+    return (
+      <>
+        <Membership changed={changed} />
+        <Boundary changed={changed}>{children}</Boundary>
+      </>
+    );
   return <Boundary changed={changed}>{children}</Boundary>;
 }
+function Membership({ changed }: Pick<Props, "changed">) {
+  const session = useSyncExternalStore(onAccountChange, customerToken);
+  useEffect(() => {
+    if (!session) return;
+    function ended() {
+      forgetPrefetched();
+      void forgetCards();
+      if (location.hash) location.hash = "";
+      changed();
+    }
+    const check = () => {
+      if (selected() && !document.hidden) void resumeSelection(session).catch(() => undefined);
+    };
+    window.addEventListener("organization-ended", ended);
+    window.addEventListener("focus", check);
+    return () => {
+      window.removeEventListener("organization-ended", ended);
+      window.removeEventListener("focus", check);
+    };
+  }, [session, changed]);
+  return null;
+}
+
 function Boundary({ children, changed }: { children: React.ReactNode; changed: () => void }) {
   const session = useSyncExternalStore(onAccountChange, customerToken);
   const receipt = useSyncExternalStore(subscribe, current);
@@ -227,7 +258,17 @@ function Entry(props: Props) {
 function Logout({ changed }: Pick<Props, "changed">) {
   const act = useAction();
   return (
-    <button className="tv-logout" onClick={() => act({ run: signOut, after: changed })}>
+    <button
+      className="tv-logout"
+      onClick={() =>
+        act(
+          // Signing out unmounts this menu. The places view still needs to refresh.
+          import.meta.env.VITE_ORGANIZATIONS === "true"
+            ? { run: () => signOut().then(changed) }
+            : { run: signOut, after: changed },
+        )
+      }
+    >
       <LogOut aria-hidden />
       Sign out
     </button>
@@ -251,7 +292,11 @@ function Session({
     void Promise.resolve(signOut()).then(props.signIn, props.changed);
   }
   async function select(id?: string) {
-    if (id) checkPolicy(await client(session, id).profile());
+    if (import.meta.env.VITE_ORGANIZATIONS === "true") {
+      const profile = id ? await client(session, id).profile() : undefined;
+      if (profile) checkPolicy(profile);
+      choose(profile);
+    } else if (id) checkPolicy(await client(session, id).profile());
     tenant.current = id;
     forgetPrefetched();
     await forgetCards();
@@ -329,9 +374,10 @@ function Session({
                       ) : screen === "Account" ? (
                         <>
                           <Account workspace={workspace} choose={() => go("Choose organization")} />
-                          {flags.security && !flags.privacy && (
-                            <DeleteAccount workspace={workspace} signIn={signInAgain} />
-                          )}
+                          {(import.meta.env.VITE_ORGANIZATIONS === "true" || flags.security) &&
+                            !flags.privacy && (
+                              <DeleteAccount workspace={workspace} signIn={signInAgain} />
+                            )}
                         </>
                       ) : screen === "Team" ? (
                         <Team workspace={workspace} signIn={signInAgain} />

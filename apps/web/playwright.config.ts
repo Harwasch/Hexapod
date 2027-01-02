@@ -3,6 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 const chromiumPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 /** Overridable so two checkouts can run their suites side by side. */
 const port = process.env.E2E_PORT ?? "5173";
+const baseURL = `http://127.0.0.1:${port}`;
 /** The same app built as production builds it, with customer sign-in (scene-sign-in.spec.ts). */
 const signInPort = String(Number(port) + 1000);
 process.env.E2E_SIGN_IN_URL ??= `http://127.0.0.1:${signInPort}`;
@@ -79,7 +80,24 @@ export default defineConfig({
       : [["list"], ["html", { open: "never" }]]
     : "list",
   use: {
-    baseURL: `http://127.0.0.1:${port}`,
+    baseURL,
+    storageState:
+      process.env.VITE_ORGANIZATIONS === "true"
+        ? {
+            cookies: [],
+            origins: [
+              {
+                origin: baseURL,
+                localStorage: [
+                  {
+                    name: "twin.settings.v1",
+                    value: JSON.stringify({ state: { writeToken: "saved" }, version: 3 }),
+                  },
+                ],
+              },
+            ],
+          }
+        : undefined,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     ignoreHTTPSErrors: true,

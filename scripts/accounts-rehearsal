@@ -25,7 +25,7 @@ import psycopg
 from psycopg import sql
 from sqlalchemy.engine import URL, make_url
 
-JOIN = "f5bbc30db0aa7dda7a8fe11d03bc31769b147f02"
+JOIN_BASE = "f5bbc30db0aa7dda7a8fe11d03bc31769b147f02"
 BACK = "352d14516d0245c5179452a35ec36b338e32e7c5"
 START = "0091_photo_poses"
 HEAD = "0082_tenant_scope"
@@ -116,8 +116,8 @@ def address():
     )
 
 
-def sources(join, back, folder):
-    for source, pin, label in ((join, JOIN, "joined"), (back, BACK, "previous")):
+def sources(join, back, release, folder):
+    for source, pin, label in ((join, release, "joined"), (back, BACK, "previous")):
 
         def git(*args, source=source):
             return subprocess.check_output(
@@ -126,13 +126,12 @@ def sources(join, back, folder):
 
         require(not git("rev-parse", "--show-prefix").strip())
         ref = git("rev-parse", "HEAD").decode().strip()
+        require(re.fullmatch("[0-9a-f]{40}", pin) and ref == pin)
         files = list(FILES)
-        if pin == BACK:
-            require(ref == pin)
-        else:
-            files.append(GUARD)
-            git("merge-base", "--is-ancestor", pin, ref)
-            git("diff", "--quiet", pin, ref, "--", *files)
+        if label == "joined":
+            git("merge-base", "--is-ancestor", JOIN_BASE, ref)
+            files.extend([GUARD, "scripts/accounts-rehearsal"])
+        require(not git("status", "--porcelain", "--untracked-files=all", "--", *files))
         # Run the pinned files only. Exclude checkout configuration and local edits.
         dest = folder / label
         dest.mkdir()
@@ -634,14 +633,19 @@ def drill(args, folder, report):
     checks, steps, facts = report["checks"], report["steps"], report["facts"]
     with step(report, "address"):
         checks["address"] = False
-        require(len(args) == 3 or (len(args) == 4 and args[3] == "--resume"))
-        join, back, state = map(Path, args[:3])
-        resume = len(args) == 4
+        require(len(args) == 4 or (len(args) == 5 and args[4] == "--resume"))
+        join, back, release, state = (
+            Path(args[0]),
+            Path(args[1]),
+            args[2],
+            Path(args[3]),
+        )
+        resume = len(args) == 5
         url = address()
         checks["address"] = True
     with step(report, "sources"):
         checks["sources"] = False
-        sources(join, back, folder)
+        sources(join, back, release, folder)
         checks["sources"] = True
     new, old = (folder / d / "apps/api" for d in ("joined", "previous"))
     with contextlib.ExitStack() as stack:
@@ -654,7 +658,7 @@ def drill(args, folder, report):
             identity = hashlib.sha256(
                 json.dumps(
                     [
-                        JOIN,
+                        release,
                         BACK,
                         url.host,
                         url.port,

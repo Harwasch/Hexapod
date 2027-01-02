@@ -310,7 +310,7 @@ def resolve(
     admit: Callable[[], None],
     *,
     personal: bool = False,
-    deleting: bool = False,
+    object_owner: UUID | None = None,
     allow_deleted: bool = False,
 ) -> tuple[Person, Account, str, str | None, str, str | None]:
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
@@ -329,6 +329,12 @@ def resolve(
     join = Membership.person_id == Person.id
     if requested:
         join = join & (Membership.account_id == requested)
+    else:
+        home_id = func.coalesce(Person.legacy_account_id, FOUNDER_ACCOUNT_ID)
+        target = Membership.account_id == home_id
+        if object_owner:
+            target |= Membership.account_id == object_owner
+        join &= target
     active = Account.id == Membership.account_id
     if not allow_deleted:
         active = active & Account.deleted_at.is_(None)
@@ -354,9 +360,6 @@ def resolve(
             SigninSession.method if hosted else literal("legacy"),
             email,
         )
-        if deleting and not requested:
-            query = query.order_by((Account.kind == "personal").desc().nulls_last())
-        query = query.order_by(Account.id.is_(None), missing.is_not(None))
         subject = select(literal(principal).label("principal")).subquery()
         moved = aliased(SigninLink)
         method = SigninSession.method if hosted else literal("legacy")
@@ -396,9 +399,7 @@ def resolve(
         .outerjoin_from(Membership, Account, active)
         .order_by(
             Account.id.is_(None),
-            (Account.id == Person.last_account_id).desc(),
-            Membership.joined_at,
-            Account.id,
+            (Account.id == object_owner).desc(),
         )
         .limit(1)
         .execution_options(populate_existing=True)
@@ -454,7 +455,7 @@ def resolve(
     bind = settings.auth_self_hosted and link is None
     if bind:
         signin.bind(db, principal, person.id, claims)
-    if not allow_deleted and not requirement and person.last_account_id != org.id:
+    if requested and not allow_deleted and not requirement and person.last_account_id != org.id:
         person.last_account_id = org.id
     if email and person.email != email:
         person.email = email

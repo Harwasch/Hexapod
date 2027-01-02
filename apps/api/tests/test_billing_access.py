@@ -51,6 +51,7 @@ def test_gate(api: TestClient, db: Session, engine: Engine, sent: list[str]) -> 
     invite = sent[-1]
     issue(api, a, "b")
     assert accept(api, b, sent[-1]).is_success
+    b["X-Organization"] = a["X-Organization"]
     p = place(db, org.id)
     db.add(PlaceShare(account_id=org.id, scene_id=p.id, email="c@example.com", role="editor"))
     db.info["audit"] = {"actor_kind": "system"}

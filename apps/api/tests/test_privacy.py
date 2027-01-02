@@ -521,6 +521,9 @@ def test_provider_scope(
     from app.models.account import Account
 
     account = db.get_one(Account, org)
+    # A home with another member cannot close.
+    db.delete(db.get_one(Membership, (org, other_id)))
+    db.flush()
     for obj, field in [(account, "deleted_at"), (account, "suspended_at"), (place, "deleted_at")]:
         setattr(obj, field, utcnow())
         db.flush()

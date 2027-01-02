@@ -1,3 +1,4 @@
+import { LeaveHome } from "./LeaveHome";
 import { useState } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { canManage, type Access, type Role, type Schema } from "./access";
@@ -42,6 +43,7 @@ export function Account({ workspace, choose }: { workspace: Workspace; choose: (
         <span className="tv-muted">{org.suspended ? "Suspended" : title(org.role)}</span>
         <ChevronRight aria-hidden />
       </button>
+      <LeaveHome workspace={workspace} />
       {org.kind === "team" && allowed.write && !allowed.team && (
         <button
           onClick={() =>
@@ -378,6 +380,7 @@ export function Team({ workspace, signIn }: { workspace: Workspace; signIn: () =
                 )}
               </>
             )}
+            <LeaveHome workspace={workspace} owners={owners} />
             {org.kind === "team" && canManage(allowed, org.role, owners) && (
               <button
                 onClick={() =>

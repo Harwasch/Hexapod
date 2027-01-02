@@ -483,6 +483,11 @@ def retire_billing(
                 entitlements.serialize(tenant, key)
                 account = tenant.get(Account, key)
                 if account and account.deleted_at and account.deleted_at <= cutoff:
+                    from app.services.account_deletion import protected
+
+                    if protected(tenant, account):
+                        blocked.add(key)
+                        continue
                     entitlements.erase(tenant, account)
                     tenant.commit()
         except billing.PROVIDER_ERRORS:
@@ -1122,7 +1127,7 @@ def finish_accounts(
     now = now or utcnow()
     done = 0
     from app.config import get_settings
-    from app.services import place_retention, signin
+    from app.services import account_deletion, place_retention, signin
 
     if blocked is None:
         blocked = retire_billing(db, now - place_retention.RETENTION)
@@ -1157,7 +1162,11 @@ def finish_accounts(
         .with_for_update()
     )
     for account in db.scalars(pending.execution_options(populate_existing=True)):
-        if account.id in blocked or account.billing_state:
+        if (
+            account.id in blocked
+            or account.billing_state
+            or account_deletion.protected(db, account)
+        ):
             continue
         if (
             account.deleted_at

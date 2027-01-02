@@ -45,6 +45,7 @@ def test_customer_submission(
     for name, h in (("editor", editor), ("viewer", viewer)):
         issue(inbox, owner, name, name)
         assert accept(inbox, h, sent[-1]).is_success
+        h["X-Organization"] = owner["X-Organization"]
     assert inbox.get(URL, headers=owner).status_code == 403
     assert inbox.post(URL, headers=viewer, json=FORM).status_code == 403
     submitted = inbox.post(URL, headers=editor, json=FORM)

@@ -706,6 +706,7 @@ def test_team_recovery_and_directory_boundaries(api: TestClient, db: Session) ->
     db.execute(text("INSERT INTO signin_recovery VALUES(:sub)"), dict(sub=uid))
     db.commit()
     assert transfer() == 200
+    b["X-Organization"] = org
     assert api.delete("/api/v1/organization", headers=b).status_code == 202
 
 

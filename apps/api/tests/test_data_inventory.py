@@ -107,6 +107,7 @@ NON_BUCKET = set(
         "invoices",
         "stripe",
         "subscriptions",
+        "teloverse",  # Signed invitation message
         "agent",
         "analysis",
         "application",

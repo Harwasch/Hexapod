@@ -463,7 +463,7 @@ def test_surface(paid: TestClient, api: TestClient, db: Session, stripe: Stripe)
 
     baseline = {(m, p) for m, p, _ in routes(api)}
     enabled = {(m, p) for m, p, _ in routes(paid)}
-    assert len(enabled) == 500
+    assert len(enabled) == 501
     assert enabled - baseline == {
         ("GET", PATH),
         ("POST", PATH + "/open"),

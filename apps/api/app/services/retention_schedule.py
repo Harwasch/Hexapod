@@ -83,6 +83,9 @@ def sweep(
     if not write:
         db.rollback()
         return counts
+    from app.services import recent_signin
+
+    recent_signin.expire(db)
     counts.update(full_delete.expire_raw(db, get_settings(), buckets, utcnow()))
     draw.expire(db, utcnow())
     counts["liveRounds"] = full_delete.purge_rounds(db, buckets, failures=counts)

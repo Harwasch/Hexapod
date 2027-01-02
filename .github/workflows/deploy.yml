@@ -614,6 +614,9 @@ jobs:
           fi
           # Customer sign-in goes through functions/neon-auth/ on this site, which forwards to
           # the Neon Auth the API trusts (pinned below).
+          # Teams: the API and this build read the same line of fly.toml.
+          unset VITE_ORGANIZATIONS
+          grep -q '^ *ORGANIZATIONS *= *"true"' fly.toml && export VITE_ORGANIZATIONS=true
           grep -q '^ *CUSTOMER_AUTH_BASE_URL *= *"https://' fly.toml && export VITE_NEON_AUTH_URL=/neon-auth
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.

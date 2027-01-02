@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ScanLine } from "lucide-react";
-import { sceneBase, sceneHeaders } from "./api";
+import { readPlace, sceneBase, sceneHeaders } from "./api";
 import { cardRequest, discardPicture, drawOnce } from "./cardCache";
 import { renderCard } from "./cardModel";
 import { rememberCover, remembered } from "./remembered";
@@ -101,10 +101,13 @@ function Cover({ scene, fallback, live: recording }: CoverProps) {
     async function photo() {
       const cached = remembered.covers.get(key);
       if (!key || cached) return cached;
-      const response = await fetch(sceneBase(id) + "/thumbnail/" + String(thumbnailVersion), {
-        signal,
-        headers: sceneHeaders(),
-      });
+      const response =
+        import.meta.env.VITE_ORGANIZATIONS === "true"
+          ? await readPlace(id, sceneBase(id) + "/thumbnail/" + String(thumbnailVersion), signal)
+          : await fetch(sceneBase(id) + "/thumbnail/" + String(thumbnailVersion), {
+              signal,
+              headers: sceneHeaders(),
+            });
       const data = response.ok ? await response.blob() : null;
       if (data && !signal.aborted) return rememberCover(key, data);
     }

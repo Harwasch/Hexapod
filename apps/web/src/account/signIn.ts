@@ -1,3 +1,4 @@
+import { checkedChallenge, googleTrip } from "./returnTrip";
 /** Optional transport for the account screens. The scene owns the in-memory
  * bearer, /me age check and challenge UI. Never persist either credential. */
 interface Binding {
@@ -148,6 +149,7 @@ function transport(binding: Binding) {
     if (path === "get-session" && r.status === 401) return null;
     if (!r.ok && record(data).code === "EMAIL_NOT_VERIFIED") throw new Error("EMAIL_NOT_VERIFIED");
     check(r.ok);
+    if (path === "challenge") checkedChallenge(record(data).required === true);
     return data;
   }
   async function resume() {
@@ -251,15 +253,18 @@ function transport(binding: Binding) {
       await request("sign-out", {});
     },
     async social(provider: "google" | "apple") {
+      const callback = new URL("/scene.html", location.origin);
+      const save = provider === "google" ? googleTrip(callback) : undefined;
       const reply = record(
         await request("sign-in/social", {
           provider,
-          callbackURL: location.origin + "/scene.html",
+          callbackURL: callback.href,
           disableRedirect: true,
         }),
       );
       const url = new URL(str(reply.url));
       check(url.origin === SOCIAL[provider] && !url.username && !url.password);
+      save?.();
       location.assign(url.href);
     },
     challenge: {

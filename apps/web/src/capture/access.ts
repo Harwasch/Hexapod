@@ -10,7 +10,16 @@
  * - Anyone at `/scan` with nothing after it: `openPlace` makes them a place to scan into.
  */
 import { restore } from "@/scene/account";
-import { accountHeaders, SceneError, sceneHeaders } from "@/scene/api";
+import {
+  accountHeaders,
+  cameraPath,
+  failure,
+  opening,
+  placeHeaders,
+  readPlace,
+  SceneError,
+  sceneHeaders,
+} from "@/scene/api";
 import { startGuest } from "@/scene/guest";
 import { pairing, PairingError } from "@/scene/pairing";
 
@@ -48,6 +57,8 @@ export function takeAccess(): Access {
 }
 
 export function accessHeaders(access: Access): Record<string, string> {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true" && !access.key)
+    return placeHeaders(access.placeId);
   return access.key ? { Authorization: "Bearer " + access.key } : sceneHeaders();
 }
 
@@ -58,6 +69,8 @@ let restored: Promise<unknown> | undefined;
  * is found out first. Rejects with Error("token") when nobody is, and with Error("offline")
  * when nobody could say. */
 export async function knownPlace(access: Access, signal: AbortSignal): Promise<Access> {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true" && !access.key && signedIn())
+    return cameraAccess(access, signal);
   if (access.key || signedIn()) return access;
   let timer = 0;
   try {
@@ -75,6 +88,16 @@ export async function knownPlace(access: Access, signal: AbortSignal): Promise<A
   }
   signal.throwIfAborted();
   if (!signedIn()) throw Error("token");
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") return cameraAccess(access, signal);
+  return access;
+}
+
+async function cameraAccess(access: Access, signal: AbortSignal) {
+  opening(access.placeId);
+  if (accessHeaders(access)["X-Organization"]) {
+    const response = await readPlace(access.placeId, cameraPath(access.placeId), signal);
+    if (!response.ok) throw Error(failure(new SceneError(response.status)));
+  }
   return access;
 }
 

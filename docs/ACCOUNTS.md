@@ -13,8 +13,15 @@ behind its own switch, off by default, and is released separately.
   principal gets one person who is its Owner. A new sign-in makes a person and an
   organization of one, in the same transaction.
 - `accounts` gains name, kind (`personal`, `team`), suspended fields, settings, plan.
-- A person can be in several organizations. The request names one with `X-Organization`
-  (id); without it, the person's last used one. A person who is not a member gets 404.
+- The website names the selected team with `X-Organization` on each request. The choice
+  belongs to one person in one tab. A request without a selection uses the person's home
+  for lists and new places. For an existing object the API checks the caller's role in
+  its organization. A mismatched selection or missing membership returns 404, subject
+  to the separate single-place grants below. A place link can open through a direct
+  membership or email grant while the list stays on the selected team.
+- The home is `homeOrganizationId`, the person's legacy account or the founder account
+  for a founder with no separate binding. When a shared home becomes a team the departing
+  principal receives a new personal home. The team's places stay together.
 - Roles, checked in `gate.py` once for every route, deny by default, as a table a test walks:
 
   | Can                                            | Owner | Admin | Editor | Viewer |
@@ -26,8 +33,10 @@ behind its own switch, off by default, and is released separately.
   | Billing                                        | yes   | yes   | no     | no     |
   | Company login, retention, transfer, delete org | yes   | no    | no     | no     |
 
-- An organization always has an Owner: the last one can't leave, be demoted or be removed.
-  An Admin can't touch an Owner or make one.
+- An Admin cannot change ownership. The last Owner of an active shared organization
+  must arrange succession or explicitly delete the team. If membership ends without
+  that choice, including while Teams is disabled, the organization keeps its data and
+  is marked for Owner recovery. The purge worker checks membership before erasure.
 - Invites: by email, role, hashed single-use token, 7 days, resend, revoke. Accepting needs a
   sign-in whose **verified** address matches. Never reveal whether an address has an account.
 - Sharing one place: with a person by email (Viewer or Editor), or a view-only link (random
@@ -38,6 +47,11 @@ behind its own switch, off by default, and is released separately.
   Existing gate tests must pass unedited except where a test asserts the old one-person model.
 
 ## 2. Sign-in service
+
+With Teams alone the website can confirm a recent sign-in in place. The API verifies a
+one-use code for the bearer’s verified email and checks that the sign-in returns the
+same subject. It ends the extra session and issues a single-use five-minute proof for the chosen
+account action. The website keeps this proof in memory. See [the API](ACCOUNTS_API.md).
 
 Neon's hosted auth can't do two-step login, passkeys, SAML or SCIM, so we run Better Auth
 ourselves. Our own tables, schema `auth`, same database, its own database role.

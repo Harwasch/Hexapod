@@ -10,9 +10,15 @@ These are release procedures. Keep approvals, configuration values, evidence and
 4. In a test environment exercise the configured sign-in redirect, scanner, viewer, Cesium workers and WebAssembly, room, maps, payment and signed uploads. Verify the 503 dialog on mobile and desktop without losing the underlying form. Observe a complete traffic cycle with the report counter and no unexplained violations. Resolve any violations before selecting `enforce` for the corresponding setting. Inline scripts require an audited hash. Keep new origins specific. Return to `report` on regressions.
 5. To roll back, rebuild from clean outputs with the packaging settings unset and set `DOCS_CSP=off`. Disable collection after old headers drain. Unset `DATABASE_OUTAGES` separately to return to legacy API behavior.
 
+## Shared organization retention
+
+Count memberships in every role whose person has no deletion date. A suspended person still counts. For two or more members the database requires an explicit Owner decision to delete the team. Membership admission and deletion serialize on the account row. A single place can still be deleted from an active organization.
+
+The API names each team in a transaction-local setting for an Owner’s team deletion, including the matching choice during account deletion, and again for its retention pass. The account date determines the seven-day window. Pending team places and visits have their deletion dates advanced together by 365000 days to exclude them from personal retention on the return runtime. The current worker reverses this offset under lock for the pass and reinstates it for deferred work. Cancellation reverses it before restoring matching places and visits. Keep the account, places and visits together on restore.
+
 ## Tenant isolation
 
-0082 adds an invoker function. It leaves policy activation to an operator. Upgrade 0091 through 0077, 0078, 0079, 0080, 0081 and 0082 on a direct connection. Use the [prepared return](ACCOUNTS_GO_LIVE.md) for the previous runtime. Before starting, close outside reporting sessions that prepare `SELECT *` against tables gaining columns. PostgreSQL requires a fresh plan for a changed result shape. Reconnect them afterwards. Test the previous runtime’s reads, writes and workers on an upgraded copy.
+0082 adds an invoker function. It leaves policy activation to an operator. Upgrade 0091 through 0077, 0078, 0079, 0080, 0081, 0082 and 0083 on a direct connection. Include 0083 in the return installer before upgrading. Leave the guard installed even when Teams is off. Use the [prepared return](ACCOUNTS_GO_LIVE.md) for the previous runtime. Before starting, close outside reporting sessions that prepare `SELECT *` against tables gaining columns. PostgreSQL requires a fresh plan for a changed result shape. Reconnect them afterwards. Test the previous runtime’s reads, writes and workers on an upgraded copy.
 
 The installer takes the required table locks without waiting in a queue. If a long reader prevents the initial step, finish the query or backup first. Retry with the same command after any interruption. A completed metadata step, batch or index can remain in place before its revision number advances. Do not stamp the database manually. Validate ownership again before enabling teams.
 

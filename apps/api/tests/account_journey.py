@@ -109,6 +109,9 @@ def main() -> None:
         def send(self, email: str, secret: str) -> None:
             send(email, secret)
 
+        def share(self, email: str, scene_id: UUID) -> None:
+            send(email, str(scene_id))
+
         def ownership(self, email: str, team_id: UUID) -> None:
             send(email, "handover")
 
