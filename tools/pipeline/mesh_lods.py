@@ -15,7 +15,7 @@ surface, refinement and texture, then publishes levels the web can draw at once:
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
 
-With `detail_blocks: true` (off in every recipe) the finest level is also cut into blocks a
+With `detail_blocks: true` the finest level is also cut into blocks a
 viewer loads bit by bit, one file named under `blocks` in `real.json`.
 
 Surfaces no photo saw are coloured from the surfaces around them (`paint_gaps`).

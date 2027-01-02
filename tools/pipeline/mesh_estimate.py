@@ -51,6 +51,10 @@ L4_PER_FRAME: dict[str, Range] = {
 FULL_RESOLUTION = {"densify": 3.5, "reconstruct": 2.5, "refine": 3.0}
 TEXTURE_8K = 1.4
 SPACED = 0.55
+#: The finer model's own steps and the detail blocks, which a focus build leaves out: 14
+#: minutes more on the L4 and 3.5 on cpu4 for a scan of 282 photos (2027-01-02).
+FINER_L4: Range = (2.0, 4.0)
+FINER_POSE: Range = (0.5, 1.0)
 REUSED_FOCUS = 0.25
 L4_FIXED: Range = (190.0, 600.0)
 #: The quick build before the full one: 186 s for 81 photos, 101 of them painting.
@@ -114,6 +118,9 @@ OPTIONS: tuple[Option, ...] = (
                 "max_texture_size": 8192,
                 "fine_texture": None,
                 "focus_lod": 2,
+                # Measured on whole scans only.
+                "more_partners": False,
+                "even_paint": False,
             },
         },
         needs_focus=True,
@@ -203,6 +210,9 @@ def estimate(option: str, scan_seconds: float) -> Estimate:
         gpu = L4_FIXED[bound] + sum(
             per[bound] * scale[stage] * count for stage, per in L4_PER_FRAME.items()
         )
+        if not chosen.needs_focus:
+            pose += FINER_POSE[bound] * count
+            gpu += FINER_L4[bound] * count
         if chosen is AUTO:
             gpu += QUICK_FIXED[bound] + QUICK_PER_FRAME[bound] * count
         if chosen.needs_focus and bound == 0:

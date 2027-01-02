@@ -37,7 +37,8 @@ def test_automatic_build_of_a_four_minute_scan_costs_cents_not_dollars() -> None
     # 360-720 kept frames before the 350 cap.
     assert auto.frames == (350, 350)
     low, high = auto.usd
-    assert 0.3 < low < high < 2.0
+    # Two dollars before the finer steps (`FINER_L4`), which cost about 30 cents here.
+    assert 0.3 < low < high < 2.5
     # The timed 350-photo scan: 41 min on the L4 and 13 for its cameras.
     assert 45 < auto.minutes < 90
 
@@ -55,3 +56,17 @@ def test_options_cost_more_than_the_automatic_build_and_rank_sensibly() -> None:
     # A short scan keeps fewer frames than the cap and costs less.
     short = mesh_estimate.estimate("auto", 30)
     assert short.frames == (45, 90) and short.usd[1] < auto.usd[1]
+
+
+def test_the_finer_steps_are_for_whole_scans() -> None:
+    """Nobody has looked at a focus build made with them."""
+    steps = ("more_partners", "fill_guess", "even_paint", "detail_blocks")
+    recipe = load_recipe("photo-mesh")
+    mesh = next(stage for stage in recipe.stages if stage.id == "mesh")
+    assert all(mesh.params[step] is True for step in steps)
+    focus = {"center": [0.0, 0.0, -1.0], "radiusM": 0.5}
+    area = recipe.with_params(mesh_estimate.params("area", focus))
+    mesh = next(stage for stage in area.stages if stage.id == "mesh")
+    # The other two skip a focus by themselves.
+    assert not mesh.params["more_partners"] and not mesh.params["even_paint"]
+    assert mesh_estimate.estimate("auto", 104).minutes > 45
