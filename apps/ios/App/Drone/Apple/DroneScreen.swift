@@ -722,11 +722,12 @@
       // The outline of this very drawing goes with the slide, not whatever is newest by then.
       let shown = console.display.area
       return TakeoffSlider(
+        open: console.canSlide && !console.busy,
         slide: { fraction in
           impact(.medium)
           console.action(slide: fraction, shown: shown)
         }, activate: { console.action(shown: shown) }
-      ).disabled(!console.canSlide || console.busy).opacity(console.canSlide ? 1 : 0.55)
+      ).opacity(console.canSlide ? 1 : 0.55)
     }
   }
 
@@ -773,6 +774,9 @@
   }
 
   struct TakeoffSlider: View {
+    /// Not ready for a moment doesn't take the handle out of the person's hand: the slide itself is
+    /// checked when they let go.
+    var open = true
     let slide: (Double) -> Void
     let activate: () -> Void
     @GestureState private var sliding: Double = 0
@@ -807,6 +811,7 @@
         .accessibilityElement(children: .ignore).accessibilityLabel("Take off")
         .accessibilityIdentifier("drone.takeoff").accessibilityAddTraits(.isButton)
         .accessibilityAction { activate() }
+        .disabled(!open && sliding == 0)
     }
   }
 

@@ -84,7 +84,8 @@ import UIKit
         }
       }.frame(maxWidth: .infinity).buttonStyle(.plain)
     }
-    .task(id: modelLoad, priority: .utility) { await loadModels(modelLoad) }
+    // The person is looking at these tiles. As background work they never came on a busy machine.
+    .task(id: modelLoad, priority: .userInitiated) { await loadModels(modelLoad) }
     .task(id: loaded && !offline && !unavailable && !needsSignIn ? places.map(\.id) : nil) {
       guard loaded, !offline, !unavailable, !needsSignIn, !LaunchMode.current.isUITest else { return }
       let scenes = Set(places.compactMap { place -> UUID? in
@@ -93,7 +94,7 @@ import UIKit
       })
       await PlaceModelStore.shared.keep(scenes)
     }
-    .task(id: requests, priority: .utility) {
+    .task(id: requests, priority: .userInitiated) {
       guard phase == .active, !Task.isCancelled else { return }
       let needed = Set(requests.rooms)
       pictures = pictures.filter { needed.contains($0.key) }
