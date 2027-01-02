@@ -124,6 +124,7 @@ public actor SimulatedDrone: Drone {
   private var connected = false
   private var events: DroneEventBuffer?
   private var pictures: AsyncStream<CameraFrame>.Continuation?
+  private var moments: AsyncStream<Exposure>.Continuation?
   private var flight = Telemetry.Flight.grounded
   private var battery = 100.0
   private var recording = false
@@ -160,6 +161,7 @@ public actor SimulatedDrone: Drone {
     task?.cancel()
     events?.finish()
     pictures?.finish()
+    moments?.finish()
   }
 
   public func connect() -> AsyncStream<DroneEvent> {
@@ -195,6 +197,15 @@ public actor SimulatedDrone: Drone {
     return stream
   }
 
+  /// Each picture before it is drawn, when it arrives. Drawing it takes longer than a tick, so
+  /// whoever shows it does that away from the aircraft.
+  public func watch() -> AsyncStream<Exposure> {
+    moments?.finish()
+    let (stream, sink) = AsyncStream<Exposure>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    moments = sink
+    return stream
+  }
+
   public func disconnect() throws {
     guard flight == .grounded else { throw DroneFailure.refused("Airborne") }
     connected = false
@@ -204,6 +215,8 @@ public actor SimulatedDrone: Drone {
     events?.finish()
     pictures?.finish()
     pictures = nil
+    moments?.finish()
+    moments = nil
     readings.disconnect()
     exposures.removeAll()
     video = nil
@@ -424,6 +437,7 @@ public actor SimulatedDrone: Drone {
       while let first = exposures.first, now - first.time >= 0.10 {
         video = exposures.removeFirst()
         if let pictures { pictures.yield(first.picture().picture) }
+        moments?.yield(first)
       }
     }
   }

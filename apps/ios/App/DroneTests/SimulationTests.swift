@@ -1,0 +1,101 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Synchronization
+import Testing
+
+@testable import DroneSupport
+
+/// Flies in real time, because the app's own guard reads the phone's clock. `SIM_SECONDS` and
+/// `SIM_HOMES` make it longer; `SIM_OUT` writes down what happened.
+@Test func simulatedHomesCanBeFlown() async throws {
+  let env = ProcessInfo.processInfo.environment
+  let seconds = Double(env["SIM_SECONDS"] ?? "") ?? 12
+  let homes = (env["SIM_HOMES"] ?? "0").split(separator: ",").compactMap { Int($0) }
+  for home in homes {
+    let place = try SimulatedPlace(SimulatedWorld(home: home))
+    func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+    note("room \(place.room.floor) \(place.room.ceiling) \(place.room.limits) \(place.launch)")
+    let scan = try place.room.scan(launch: place.launch)
+    var flow = DroneFlow()
+    flow.start()
+    flow.mapped()
+    let watched = Mutex<FlightGuard?>(nil)
+    let mission = place.mission(flow: flow) { drone, controls in
+      let made = FlightGuard.app(drone: drone, controls: controls)
+      watched.withLock { $0 = made }
+      return made
+    }
+    let safety = try #require(watched.withLock { $0 })
+    var lastReason = ""
+    var said = [String]()
+    func say(_ text: String) {
+      said.append(text)
+      note(text)
+    }
+    let start = ProcessInfo.processInfo.systemUptime
+    let clock = { ProcessInfo.processInfo.systemUptime - start }
+    var last = MissionDisplay(flow: DroneFlow())
+    var cloud = DroneCloud()
+    await mission.connect()
+    let limit = Task {
+      try await Task.sleep(for: .seconds(seconds + 100))
+      note("out of time")
+      await mission.leave()
+    }
+    defer { limit.cancel() }
+    var slid = false, placed = false, landed = false, came = false
+    var answered: String?
+    var moved = 0.0, at: World?
+    for await shot in mission.displays {
+      let now = shot.display
+      if now.title != last.title { say("\(Int(clock())) \(now.title)") }
+      last = now
+      if let depth = now.depth, let frame = now.picture { cloud.add(depth, frame: frame) }
+      if let p = now.body?.position {
+        if let at { moved += sqrt(dot(p - at, p - at)) }
+        at = p
+      }
+      let reason = "\(String(describing: await safety.decision?.reason)) \(now.canLaunch) \(now.area != nil)"
+      if reason != lastReason { note("\(clock()) \(reason) \(now.progress.coverage) \(at ?? .zero)") }
+      lastReason = reason
+      if now.flow.stage == .place, !placed {
+        placed = true
+        try await mission.place(
+          scan: scan, space: place.room.space, plan: FlightPlan(.room(place.room)))
+      }
+      if now.flow.stage == .ready, now.canLaunch, !slid, let area = now.area {
+        slid = await mission.slide(1, shown: area)
+        say("\(Int(clock())) slide \(slid) \(String(describing: await safety.decision))")
+      }
+      if let offer = now.offer, offer.question.id != answered {
+        answered = offer.question.id
+        say("\(Int(clock())) ? \(offer.text)")
+        _ = await mission.answer(
+          MissionAnswer(questionID: offer.question.id, choice: .scan),
+          seen: offer.question.target.area, pictureMs: offer.door?.pictureMs)
+      }
+      if let clear = now.clear {
+        say("\(Int(clock())) clear \(clear.id)")
+        try await Task.sleep(for: .milliseconds(700))
+        _ = await mission.clearToLand(clear, pressed: ProcessInfo.processInfo.systemUptime)
+      }
+      if clock() > seconds, !came {
+        came = true
+        _ = await mission.comeHome()
+      }
+      if now.flow.stage == .swap { landed = true; break }
+      if clock() > seconds + 90 { break }
+    }
+    mission.stop()
+    let text =
+      "home \(home) coverage \(last.progress.coverage) points \(cloud.points.count) moved \(moved) "
+      + "battery \(last.flow.telemetry?.batteryPercent ?? -1) landed \(landed)\n"
+      + said.joined(separator: "\n") + "\n\n"
+    if let out = env["SIM_OUT"] {
+      try text.write(toFile: out + "/home-\(home).txt", atomically: true, encoding: .utf8)
+    } else { print(text) }
+    #expect(slid)
+    #expect(landed)
+  }
+}
