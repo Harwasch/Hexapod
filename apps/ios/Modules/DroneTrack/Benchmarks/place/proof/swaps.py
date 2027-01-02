@@ -12,10 +12,9 @@ import cv2
 import numpy as np
 import phone
 import tum
-from scipy.spatial.transform import Rotation
-
 from collect import BASE, CHECK, DEV
 from report import outcomes
+from scipy.spatial.transform import Rotation
 
 
 def components(keys):

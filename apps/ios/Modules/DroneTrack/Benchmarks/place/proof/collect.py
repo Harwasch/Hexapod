@@ -5,11 +5,10 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import cv2
-import numpy as np
-
 import attacks
+import cv2
 import evidence
+import numpy as np
 
 DEV = ("1_xyz", "1_rpy", "1_desk")
 CHECK = (

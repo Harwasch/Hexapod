@@ -1,10 +1,9 @@
 import unittest
 
-import numpy as np
-from scipy.spatial.transform import Rotation as R
-
 import evidence as ev
+import numpy as np
 import rules
+from scipy.spatial.transform import Rotation as R
 
 
 class Tests(unittest.TestCase):
