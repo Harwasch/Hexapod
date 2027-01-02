@@ -137,3 +137,30 @@ def check() -> None:
     ):
         if shutil.which(tool) is None:
             raise RuntimeError(tool)
+
+
+# Only BASE is used here (Apache-2.0). Large and Giant bar commercial use. Never use them.
+GUESS_REPO = "depth-anything/DA3-BASE"
+GUESS_REVISION = "f4a6c9b3c95e41c82048423d3493a81ec3fa810e"
+DA3_COMMIT = "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
+GUESS_PYTHON = "/opt/guess/bin/python"
+GUESS_WEIGHTS = "/opt/guess/weights"
+
+
+def with_guess(image: modal.Image) -> modal.Image:
+    """Only the L4 runs the model. Its torch differs from the mesh tools' own."""
+    return (
+        image.pip_install("scipy==1.18.1", "open3d==0.19.0")
+        .run_commands(
+            "python -m venv /opt/guess",
+            f"{GUESS_PYTHON} -m pip install torch==2.5.1 torchvision==0.20.1 xformers==0.0.28.post3 "
+            f"git+https://github.com/ByteDance-Seed/Depth-Anything-3@{DA3_COMMIT} "
+            "'huggingface_hub>=0.25' 'pillow>=10' 'numpy>=1.26' addict",
+            f'{GUESS_PYTHON} -c "from huggingface_hub import snapshot_download; '
+            f"snapshot_download('{GUESS_REPO}', revision='{GUESS_REVISION}', local_dir='{GUESS_WEIGHTS}')\"",
+            f'HF_HUB_OFFLINE=1 {GUESS_PYTHON} -c "import torch, torchvision, xformers, addict; '
+            "from depth_anything_3.api import DepthAnything3; "
+            f"DepthAnything3.from_pretrained('{GUESS_WEIGHTS}')\"",
+        )
+        .env({"GUESS_PYTHON": GUESS_PYTHON, "GUESS_WEIGHTS": GUESS_WEIGHTS})
+    )

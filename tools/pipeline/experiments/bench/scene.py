@@ -146,5 +146,8 @@ def prepare_pool(root: Path, inputs: Path, split: dict[str, Any]) -> None:
             images=[image.to_dict() for image in subset.images],
         )
         corrections = summary["refinement"]["corrections"]
+        if summary["refinement"]["status"] == "photos":
+            # Coverage and surface evidence belong to the original, complete solve.
+            summary["refinement"]["heldOut"] = sorted(corrections.keys() - set(split["pool"]))
         summary["refinement"]["corrections"] = {name: corrections[name] for name in split["pool"]}
         write_json(poses / "poses.json", summary)

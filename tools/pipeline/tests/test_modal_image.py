@@ -86,7 +86,7 @@ def test_the_mesh_image_has_the_tested_scipy() -> None:
     """detail_blocks.py imports it late, so the list of imports above does not see it."""
     locked = tomllib.loads((PIPELINE / "uv.lock").read_text())
     (version,) = {package["version"] for package in locked["package"] if package["name"] == "scipy"}
-    assert f'mesh_base.pip_install(*IMAGE_PACKAGES, "scipy=={version}")' in APP.read_text()
+    assert f'base.pip_install(*IMAGE_PACKAGES, "scipy=={version}")' in APP.read_text()
     assert f'"scipy=={version}", *PINS)' in APP.with_name("mesh_bench.py").read_text()
 
 
@@ -395,3 +395,37 @@ def test_only_the_machine_without_a_gpu_gets_the_stand_in_driver() -> None:
     # The cutter asks for no GPU either.
     assert "cut_model = app.function(\n    image=mesh_cpu_image, cpu=" in source
     assert source.count("image=mesh_cpu_image") == 2
+
+
+def test_only_the_mesh_l4_gets_the_offline_depth_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    # Record what the image builder actually hands to pip and the shell.
+    monkeypatch.setitem(sys.modules, "modal", MagicMock())
+    mesh = runpy.run_path(str(APP.with_name("mesh_image.py")))
+    base = MagicMock()
+    mesh["with_guess"](base)
+    base.pip_install.assert_called_once_with("scipy==1.18.1", "open3d==0.19.0")
+    commands = base.pip_install.return_value.run_commands
+    shell = "\n".join(commands.call_args.args)
+    assert "python -m venv /opt/guess" in shell
+    assert "/opt/guess/bin/python -m pip install torch==2.5.1 torchvision==0.20.1" in shell
+    assert "xformers==0.0.28.post3" in shell and " addict" in shell
+    assert mesh["DA3_COMMIT"] == "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
+    assert f"Depth-Anything-3@{mesh['DA3_COMMIT']}" in shell
+    assert f'DA3_COMMIT = "{mesh["DA3_COMMIT"]}"' in APP.with_name("live_vision.py").read_text()
+    assert mesh["GUESS_REPO"] == "depth-anything/DA3-BASE"
+    assert mesh["GUESS_REVISION"] == "f4a6c9b3c95e41c82048423d3493a81ec3fa810e"
+    assert f"snapshot_download('{mesh['GUESS_REPO']}', revision='{mesh['GUESS_REVISION']}'" in shell
+    assert "HF_HUB_OFFLINE=1 /opt/guess/bin/python" in shell
+    assert "DepthAnything3.from_pretrained('/opt/guess/weights')" in shell
+    commands.return_value.env.assert_called_once_with(
+        {"GUESS_PYTHON": "/opt/guess/bin/python", "GUESS_WEIGHTS": "/opt/guess/weights"}
+    )
+    source = APP.read_text()
+    assert "mesh_cpu_image = without_gpu(mesh_tools(mesh_base))" in source
+    assert "mesh_image = mesh_tools(with_guess(mesh_base))" in source
+    assert "import scipy.sparse.linalg, open3d, cv2" in source
+    assert source.count("with_guess(") == 1
+    assert source.count("image=mesh_image,") == 1
+    assert not any(s.split("=")[0] in {"scipy", "open3d"} for s in _image_specs())

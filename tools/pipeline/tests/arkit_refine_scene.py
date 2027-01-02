@@ -22,6 +22,7 @@ def scene(
     short_baseline: bool = False,
     seed: int = 120,
     glitch: int | None = None,
+    turn: bool = False,
 ) -> tuple[Path, Path, Path, list[dict[str, Any]], np.ndarray]:
     rng = np.random.default_rng(seed)
     frames, source = root / "frames", root / "fixed"
@@ -45,6 +46,12 @@ def scene(
         else:
             noisy = centre + (rng.normal(0, 0.006, 3) if index > 1 else 0)
         rotation = pycolmap.Rotation3d(np.array([0, 0.02 * np.sin(theta), 0])).matrix()
+        # A lens solved without pose priors needs more than parallel viewing rays.
+        if turn:
+            aim = pycolmap.Rotation3d(
+                np.array([-centre[1], centre[0], 0.4 * np.sin(3 * theta)]) / 4
+            ).matrix()
+            rotation = rotation @ aim
         if index == glitch:  # ARKit's own orientation is 8 degrees off for one frame
             tilt = pycolmap.Rotation3d(np.array([np.radians(8), 0, 0])).matrix()
             rotation = tilt @ rotation
@@ -62,6 +69,8 @@ def scene(
         )
         cameras.append(f"{index + 1} PINHOLE 640 480 {k[0, 0]} 500 320 240")
         xyz = points - centre
+        if turn:
+            xyz = xyz @ aim.T
         xy = xyz[:, :2] / xyz[:, 2:] * 500 + [320, 240]
         observations.append(xy)
         name = f"frame_{index:08d}.png"

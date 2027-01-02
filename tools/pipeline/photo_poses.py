@@ -46,14 +46,16 @@ def document(
     images = {i["name"]: i for i in solved["images"]} if solved else {}
     lenses = {c["id"]: c for c in solved["cameras"]} if solved else {}
     report = solved["refinement"] if solved else {}
-    dropped = set(report.get("dropped", [])) if report.get("status") == "accepted" else set()
+    dropped = (
+        set(report.get("dropped", [])) if report.get("status") in ("accepted", "photos") else set()
+    )
     rows = []
     for frame, record in zip(meta["frames"], meta["arkit"], strict=True):
         if record["trackingState"] != "normal":
             continue
         name = frame["name"]
         t = round((clock["origin"] + record["timestamp"]) * 1e6)
-        if name in dropped:
+        if name in dropped or (report.get("status") == "photos" and name not in images):
             rows.append({"us": t, "status": "rejected"})
             continue
         if solved is None:

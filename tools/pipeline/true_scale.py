@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ Lidar = Mapping[str, npt.NDArray[Any]]
 MIN_ANGLE_DEG = 3.0
 MIN_POINTS = 500
 MIN_PAIRS = 50
+#: Below this many pairs the surface comparison says too little to refuse a model.
+JUDGED_PAIRS = 30
 #: The two comparisons must give the same factor to within this.
 AGREE = 0.015
 #: Further off than this is a failed solve, not a short path.
@@ -125,15 +128,20 @@ def _widest(points: sfm.Points3D, centres: Mapping[int, F64]) -> F64:
 
 
 def observed(
-    points: sfm.Points3D, images: list[sfm.Image], cameras: Mapping[int, sfm.Camera], lidar: Lidar
+    points: sfm.Points3D,
+    images: list[sfm.Image],
+    cameras: Mapping[int, sfm.Camera],
+    lidar: Lidar,
+    *,
+    threads: int = 1,
 ) -> tuple[F64, npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """(photo depth, LiDAR depth) rows, with each row's point and image index."""
     point_of = np.repeat(np.arange(len(points)), np.diff(points.track_offsets))
-    rows, which, whose = [], [], []
-    for number, image in enumerate(images):
+
+    def frame(image: sfm.Image) -> tuple[F64, npt.NDArray[np.int64]] | None:
         stem = Path(image.name).stem
         if f"{stem}.depth" not in lidar:
-            continue
+            return None
         mine = np.unique(point_of[points.track[:, 0] == image.id])
         local = points.xyz[mine] @ image.rotation.T + np.asarray(image.tvec)
         mine, local = mine[local[:, 2] > 0.1], local[local[:, 2] > 0.1]
@@ -145,27 +153,36 @@ def observed(
         v = np.floor(y * depth.shape[0] / camera.height).astype(int)
         on = (u >= 0) & (v >= 0) & (u < depth.shape[1]) & (v < depth.shape[0])
         on[on] = good[v[on], u[on]]
-        rows.append(np.stack([local[on, 2], depth[v[on], u[on]]], 1))
-        which.append(mine[on])
-        whose.append(np.full(np.count_nonzero(on), number))
+        return np.stack([local[on, 2], depth[v[on], u[on]]], 1), mine[on]
+
+    rows, which, whose = [], [], []
+    with ThreadPoolExecutor(threads) as pool:
+        results = pool.map(frame, images) if threads > 1 else map(frame, images)
+        for number, result in enumerate(results):
+            if result is not None:
+                rows.append(result[0])
+                which.append(result[1])
+                whose.append(np.full(len(result[1]), number))
     if not rows:
         return np.zeros((0, 2)), np.zeros(0, np.int64), np.zeros(0, np.int64)
     return np.concatenate(rows), np.concatenate(which), np.concatenate(whose)
 
 
-def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
+def measure(poses: Path, lidar: Lidar, *, threads: int = 1) -> dict[str, Any]:
     """`factor` to grow the mesh by about `centre`, and the evidence for it.
 
     `surfaces`: how well the frames' LiDAR lies on each other once grown by it."""
     model = sfm.read_model(poses)
     images = list(model.images)
     cameras = {c.id: c for c in model.cameras}
-    views = [
-        _view(i, cameras[i.camera_id], lidar)
-        for i in images
-        if f"{Path(i.name).stem}.depth" in lidar
-    ]
-    report = _measure(poses, model, views, lidar)
+    seen = [i for i in images if f"{Path(i.name).stem}.depth" in lidar]
+
+    def view(image: sfm.Image) -> View:
+        return _view(image, cameras[image.camera_id], lidar)
+
+    with ThreadPoolExecutor(threads) as pool:
+        views = list(pool.map(view, seen) if threads > 1 else map(view, seen))
+    report = _measure(poses, model, views, lidar, threads)
     if len(views) > 1:
         report["surfaces"] = true_path.surfaces(
             views,
@@ -175,7 +192,9 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     return report
 
 
-def _measure(poses: Path, model: sfm.Model, views: list[View], lidar: Lidar) -> dict[str, Any]:
+def _measure(
+    poses: Path, model: sfm.Model, views: list[View], lidar: Lidar, threads: int
+) -> dict[str, Any]:
     images = list(model.images)
     cameras = {c.id: c for c in model.cameras}
     centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
@@ -187,7 +206,7 @@ def _measure(poses: Path, model: sfm.Model, views: list[View], lidar: Lidar) -> 
     if len(points) == 0:
         # Cameras straight from the phone's tracking come without points.
         return {**report, "pointCount": 0, "reason": "too few matched points with LiDAR"}
-    rows, which, whose = observed(points, images, cameras, lidar)
+    rows, which, whose = observed(points, images, cameras, lidar, threads=threads)
     wide = _widest(points, {i.id: i.centre for i in images})[which] >= MIN_ANGLE_DEG
     rows, whose = rows[wide], whose[wide]
     report["pointCount"] = len(rows)

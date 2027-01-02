@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ import capture_bundle as bundle
 import colmap4
 import fill_depth
 import frame_meta
+import photo_cameras
 import sfm
 import tracked_pairs
 import true_path
@@ -490,7 +492,11 @@ def phone_cameras(frames_meta: Path, output: Path) -> None:
 
 
 def _solve(
-    ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
+    ctx: StageContext,
+    tracked: list[dict[str, Any]],
+    out: Path,
+    suffix: str,
+    photos: photo_cameras.Attempt | None = None,
 ) -> tuple[sfm.Model, dict[str, Any]]:
     """Points matched between the photos, then the cameras refined with them."""
     threads = int(ctx.param("threads", 4))
@@ -515,7 +521,10 @@ def _solve(
     seed_model(database, tracked, seed, suffix)
     # Known metric poses remove the need for incremental/backbone pose estimation.
     # Only normal-tracking images entered the database, so matching cannot include others.
-    if ctx.param("pairs") == "tracked":
+    use_track = ctx.param("pairs") == "tracked"
+    if use_track:
+        if photos is not None:
+            photos.start(database, out, match=True)
         listed = ctx.work_dir / "arkit-pairs.txt"
         names = [bundle.frame_name(r["index"], suffix) for r in tracked]
         pairs = tracked_pairs.tracked_pairs(tracked)
@@ -542,6 +551,8 @@ def _solve(
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
+    if photos is not None and not use_track:
+        photos.start(database, out)
     told = [{**r, "transform": r.get("phoneTransform", r["transform"])} for r in tracked]
     if told == tracked or not ctx.has_input(fill_depth.LIDAR):
         return _refined(ctx, tracked, out, suffix, database, seed)
@@ -778,42 +789,49 @@ def pose(ctx: StageContext) -> StageOutcome:
     # Normalize chose the extension from the frame size; the names it wrote are the truth.
     suffix = Path(metadata["frames"][0]["name"]).suffix if metadata.get("frames") else ".png"
     out = ctx.output("poses")
-    if bool(ctx.param("solve", True)):
-        model, refinement = _solve(ctx, tracked, out, suffix)
-    else:
-        # A build while the scan still records: the phone's tracking is good to a few
-        # centimetres at once, and solving takes longer than the texture.
-        tracked_model(tracked, out, suffix)
-        model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
-        if model.registered != len(tracked):
-            raise ValueError("the tracked cameras did not all reach the model")
-    path = refinement.pop("truePath", None)
-    if refinement.get("reprojectionBeforePx") is None:
-        refinement["reprojectionBeforePx"] = model.mean_reprojection_error
-    (out / "poses.json").write_text(
-        json.dumps(
-            {
-                "source": metadata["format"],
-                "registered": model.registered,
-                "tracking": tracking,
-                "refinement": refinement,
-                "points3D": model.points3d,
-                "cameras": [camera.to_dict() for camera in model.cameras],
-                "images": [image.to_dict() for image in model.images],
-                "scale": {
-                    "metric": True,
-                    "source": "arkit",
-                    "note": "ARKit metres; device accuracy unverified",
-                },
-                "upEstimate": {"up": [0, 1, 0], "source": "arkit-gravity"},
-            }
+    solve = bool(ctx.param("solve", True))
+    with ExitStack() as stack:
+        photos = (
+            photo_cameras.Attempt(ctx, stack)
+            if solve and ctx.param("photo_cameras", False)
+            else None
         )
-        + "\n"
-    )
+        if solve:
+            model, refinement = _solve(ctx, tracked, out, suffix, photos)
+        else:
+            # A build while the scan still records: the phone's tracking is good to a few
+            # centimetres at once, and solving takes longer than the texture.
+            tracked_model(tracked, out, suffix)
+            model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
+            if model.registered != len(tracked):
+                raise ValueError("the tracked cameras did not all reach the model")
+        path = refinement.pop("truePath", None)
+        if refinement.get("reprojectionBeforePx") is None:
+            refinement["reprojectionBeforePx"] = model.mean_reprojection_error
+        document: dict[str, Any] = {
+            "source": metadata["format"],
+            "registered": model.registered,
+            "tracking": tracking,
+            "refinement": refinement,
+            "points3D": model.points3d,
+            "cameras": [camera.to_dict() for camera in model.cameras],
+            "images": [image.to_dict() for image in model.images],
+            "scale": {
+                "metric": True,
+                "source": "arkit",
+                "note": "ARKit metres; device accuracy unverified",
+            },
+            "upEstimate": {"up": [0, 1, 0], "source": "arkit-gravity"},
+        }
+        if photos is not None:
+            document = photos.choose(out, document)
+            refinement = document["refinement"]
+        if refinement["status"] != "photos":
+            (out / "poses.json").write_text(json.dumps(document) + "\n")
     return StageOutcome(
         metrics={
-            "registered": model.registered,
-            "points3D": model.points3d,
+            "registered": document["registered"],
+            "points3D": document["points3D"],
             "excluded": len(records) - len(tracked),
             # The last word on the scan's path: later passes over the scan follow it.
             **({} if path is None else {"truePath": json.dumps(path, sort_keys=True)}),

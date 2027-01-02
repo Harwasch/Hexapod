@@ -312,18 +312,23 @@ app = modal.App("twin-pipeline")
 # to import the build definition, including when the worker loads this module.
 if modal.is_local():
     from mesh_image import base as mesh_base
-    from mesh_image import without_gpu
+    from mesh_image import with_guess, without_gpu
 
-    mesh_image = (
-        # scipy only here: detail_blocks.py needs it, and the trainer image would build again.
-        mesh_base.pip_install(*IMAGE_PACKAGES, "scipy==1.18.1")
-        .env({"QT_QPA_PLATFORM": "offscreen", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_XET": "1"})
-        .add_local_file(HERE / "gsplat_build.py", "/root/gsplat_build.py", copy=True)
-        .add_local_dir(LOCAL_CAPTURES, CAPTURES_DIR, ignore=_IGNORE, copy=True)
-        .add_local_dir(LOCAL_PIPELINE, PIPELINE_DIR, ignore=_IGNORE, copy=True)
-        .add_local_dir(REPO_ROOT / "tools/scan-to-scene", "/opt/scan-to-scene", ignore=_IGNORE, copy=True)
+    def mesh_tools(base: modal.Image) -> modal.Image:
+        return (
+            # scipy only here: detail_blocks.py needs it, and the trainer image would build again.
+            base.pip_install(*IMAGE_PACKAGES, "scipy==1.18.1")
+            .env({"QT_QPA_PLATFORM": "offscreen", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_XET": "1"})
+            .add_local_file(HERE / "gsplat_build.py", "/root/gsplat_build.py", copy=True)
+            .add_local_dir(LOCAL_CAPTURES, CAPTURES_DIR, ignore=_IGNORE, copy=True)
+            .add_local_dir(LOCAL_PIPELINE, PIPELINE_DIR, ignore=_IGNORE, copy=True)
+            .add_local_dir(REPO_ROOT / "tools/scan-to-scene", "/opt/scan-to-scene", ignore=_IGNORE, copy=True)
+        )
+
+    mesh_cpu_image = without_gpu(mesh_tools(mesh_base))
+    mesh_image = mesh_tools(with_guess(mesh_base)).run_commands(
+        "python -c 'import scipy.sparse.linalg, open3d, cv2'",
     )
-    mesh_cpu_image = without_gpu(mesh_image)
 else:
     mesh_image = mesh_cpu_image = image
 

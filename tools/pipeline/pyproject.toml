@@ -15,7 +15,7 @@ dependencies = [
   "imageio-ffmpeg>=0.5",
   "pillow>=10",
   # detail_blocks.py finds the color nearest to a point of a simplified surface.
-  "scipy>=1.14",
+  "scipy>=1.18,<1.19",
 ]
 
 [dependency-groups]
@@ -24,6 +24,7 @@ dev = [
   "ruff>=0.13",
   "mypy>=1.18",
   "types-pyyaml>=6.0",
+  "opencv-python-headless==4.10.0.84",
 ]
 
 [tool.uv]
@@ -139,7 +140,7 @@ module = [
 follow_imports = "silent"
 
 [[tool.mypy.overrides]]
-module = ["imageio_ffmpeg.*", "scipy.*"]
+module = ["imageio_ffmpeg.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -173,3 +174,10 @@ ignore_missing_imports = true
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[[tool.mypy.overrides]]
+# Tests install them, a stage imports them only on the machine that has them. Treated as
+# untyped either way, so the check says the same with and without them.
+module = ["cv2.*", "scipy.*", "open3d.*", "pycolmap.*"]
+follow_imports = "skip"
+ignore_missing_imports = true

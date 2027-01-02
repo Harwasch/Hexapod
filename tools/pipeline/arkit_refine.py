@@ -158,12 +158,33 @@ def verified_summary(poses: dict[str, Any]) -> bool:
     report = poses.get("refinement")
     if report is not None and not isinstance(report, dict):
         return False
-    if report is None or report.get("status") in {"disabled", "fallback"}:
+    if report is None or report.get("status") in ("disabled", "fallback"):
         return True  # legacy/disabled/fallback producer performed the strict check
-    if report.get("status") != "accepted" or guard(report):
+    photos = report.get("status") == "photos"
+    if not photos and (report.get("status") != "accepted" or guard(report)):
         return False
     try:
         images = poses["images"]
+        if photos:
+            import photo_cameras
+
+            evidence = report["photoCameras"]
+            if photo_cameras.check(evidence):
+                return False
+            candidate = evidence["candidate"]
+            held = set(report.get("heldOut", []))
+            if (
+                not report["lensEnabled"]
+                or not 0 <= evidence["solveSeconds"] <= evidence["seconds"] < float("inf")
+                or held.intersection(report["corrections"])
+                or poses["cameras"] != [candidate["lens"]]
+                or any(i["cameraId"] != candidate["lens"]["id"] for i in images)
+                or poses["registered"] != len(images)
+                or candidate["registered"] != len(images) + len(held)
+                or len(report["corrections"]) != len(images)
+                or not 0 < report["sim3"]["scale"] < float("inf")
+            ):
+                return False
         corrections = report["corrections"]
         similarity = report["sim3"]
         rotation = np.asarray(similarity["rotation"], dtype=float)
@@ -188,12 +209,20 @@ def verified_summary(poses: dict[str, Any]) -> bool:
                 r, np.asarray(item["rawRotation"]) @ rotation.T, atol=1e-5, rtol=0
             ):
                 return False
-            if (
+            if photos:
+                # A photo solve may correct drift well beyond the prior-based bounds.
+                if (
+                    centre.shape != (3,)
+                    or not np.isfinite(centre).all()
+                    or not np.allclose(centre, image["centre"], atol=1e-5, rtol=0)
+                ):
+                    return False
+            elif (
                 np.linalg.norm(centre - item["arkitCentre"]) * 100 > MAX_CM
                 or angle(r @ np.asarray(item["arkitRotation"]).T) > MAX_DEG
             ):
                 return False
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         return False
     return True
 
@@ -310,6 +339,29 @@ def shared_camera(pycolmap: Any, original: Any, work: Path) -> Any:
     return pycolmap.Reconstruction(text)
 
 
+def one_camera(pycolmap: Any, source: Path, target: Path, camera: Any) -> None:
+    """Keep all keypoints and checked matches, rebuilding rig data IDs for one lens."""
+    old_db = pycolmap.Database.open(source)
+    new_db = pycolmap.Database.open(target)
+    try:
+        new_db.write_camera(camera, use_camera_id=True)
+        for image in old_db.read_all_images():
+            new_db.write_image(
+                pycolmap.Image(
+                    image_id=image.image_id, name=image.name, camera_id=camera.camera_id
+                ),
+                use_image_id=True,
+            )
+            new_db.write_keypoints(image.image_id, old_db.read_keypoints(image.image_id))
+        pair_ids, geometries = old_db.read_two_view_geometries()
+        for pair_id, geometry in zip(pair_ids, geometries, strict=True):
+            a, b = pycolmap.pair_id_to_image_pair(pair_id)
+            new_db.write_two_view_geometry(a, b, geometry)
+    finally:
+        new_db.close()
+        old_db.close()
+
+
 def refine(
     pycolmap: Any,
     source: Path,
@@ -358,24 +410,8 @@ def refine(
     if lens:
         # Rebuild the database's trivial rigs/frames too. Merely changing image
         # camera_id leaves COLMAP 4's sensor data IDs referring to old cameras.
-        old_db = pycolmap.Database.open(db_path)
         shared_db = work / "shared.db"
-        new_db = pycolmap.Database.open(shared_db)
-        try:
-            new_db.write_camera(model.cameras[1], use_camera_id=True)
-            for image in old_db.read_all_images():
-                new_db.write_image(
-                    pycolmap.Image(image_id=image.image_id, name=image.name, camera_id=1),
-                    use_image_id=True,
-                )
-                new_db.write_keypoints(image.image_id, old_db.read_keypoints(image.image_id))
-            pair_ids, geometries = old_db.read_two_view_geometries()
-            for pair_id, geometry in zip(pair_ids, geometries, strict=True):
-                a, b = pycolmap.pair_id_to_image_pair(pair_id)
-                new_db.write_two_view_geometry(a, b, geometry)
-        finally:
-            new_db.close()
-            old_db.close()
+        one_camera(pycolmap, db_path, shared_db, model.cameras[1])
         db_path = shared_db
     options = pycolmap.IncrementalPipelineOptions()
     options.num_threads = 4
