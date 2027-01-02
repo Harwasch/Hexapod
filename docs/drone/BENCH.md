@@ -28,6 +28,17 @@ Needed before a flight by itself leaves a roof. Same rule: a person beside it, o
 | `wires`    | A slack rope between two poles, several colours and backgrounds, flown by hand nearby | Written down at what distance each is seen, or that it isn't |
 | `sections` | Two launch spots, one scan                                                            | The two parts line up within 20 cm                           |
 
+## Checks the older guard had and this one has not
+
+The newest guard was taken whole, with its simpler margins. The bench run must show that its own
+limits cover these, or they come back:
+
+- **Strong draught stop:** the older guard landed on one strong reading. This one lands on its
+  12 cm/s limit, which the drone has to measure while it also flies.
+- **Speed against position:** the older guard stopped when the two disagreed.
+- **Drift nobody commanded:** the older guard ended a hover that slid by itself.
+- **Extra room for wind near walls:** the margins no longer grow with the measured air.
+
 ## Required evidence for `link-loss`
 
 Repeat independently during climb, translation, protected hover and landing confirmation. Test
