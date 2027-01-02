@@ -486,6 +486,9 @@
           p.name === "shell" || p.name === "pane" || (W.walls && W.walls.indexOf(p.name) >= 0),
         any = K[0] > 0.01 || K[1] > 0.01;
       const side = (p) => {
+        // The exposed cross-section isn't a surface the two cameras observe.
+        // Leave its baked light intact while the land and water show coverage.
+        if (o.live && W.section) gl.uniform1f(P.u.live, p.name === W.section ? 0 : o.live.mix);
         if (water)
           gl.uniform2f(
             P.u.flow,

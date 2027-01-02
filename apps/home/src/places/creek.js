@@ -9,7 +9,7 @@ import survey from "./creek/survey.json";
     n,
     eye,
     to,
-    fov: 1.28,
+    fov: 1.43,
     asp: 1.5,
     under: [
       [174, 199, 211],
@@ -120,7 +120,7 @@ import survey from "./creek/survey.json";
       const chest = chain(
         root,
         T(0, 0, i ? walk.up : 0.512),
-        RY(i ? 0.369 - 0.185 * lift : 0.97 + 0.14 * dip),
+        RY(i ? 0.413 - 0.232 * lift + 0.026 * walk.sway : 0.97 + 0.14 * dip),
         RZ(i ? -0.064 * walk.sway : -0.067 * dip),
         P.RX(i ? 0.03 * walk.sway : 0.03),
       );
@@ -129,8 +129,8 @@ import survey from "./creek/survey.json";
         nm + "face",
         chest,
         T(0.02, 0, 0.529),
-        RZ(i ? 0.16 * Math.sin((t * pi) / 4) : -0.12),
-        RY(i ? 0.05 - 0.082 * lift : -0.24),
+        RZ(i ? 0.29 * Math.sin((t * pi) / 4) : -0.26 + 0.16 * dip),
+        RY(i ? 0.14 - 0.145 * lift + 0.153 * dip : -0.37 + 0.15 * dip),
       );
       const tray = chain(root, T(0.54 - 0.153 * lift, 0, 0.785 + lift * (walk.up + 0.062 - 0.785)));
       if (i) put("seedflat", tray);
@@ -148,7 +148,12 @@ import survey from "./creek/survey.json";
         const elbow = joint(shoulder, palm, dir([-0.6, j * 0.68, -0.7]), 0.318, 0.294);
         put(nm + "sleeve", link(shoulder, elbow, 0.318, side));
         put(nm + "fore", link(elbow, palm, 0.294, side));
-        put("glove", T(...palm), RZ(i ? Math.atan2(root[1], root[0]) : 0));
+        put(
+          j > 0 ? "glove" : "gloveR",
+          T(...palm),
+          RZ(Math.atan2(root[1], root[0])),
+          RY(i ? 0 : j < 0 ? 1.57 - 0.22 + 0.25 * dip : 1.57),
+        );
         if (!i && j < 0) put("dibble", T(...palm), RY(-0.22 + 0.25 * dip));
         const hip = at(root, [0, j * 0.09, i ? walk.up : 0.512]);
         const boot = i
@@ -201,7 +206,7 @@ import survey from "./creek/survey.json";
     }
   }
   function cast(time, _, date = "dec") {
-    const t = wrap(time + 5),
+    const t = wrap(time + (date === "jul" ? 0.41 : 5)),
       L = [],
       blobs = [];
     const put = (name, ...parts) => L.push([name, chain(world, ...parts)]);
@@ -349,10 +354,10 @@ import survey from "./creek/survey.json";
     sun: [1.34, -1.24],
     room: [0, 0, 5, 4.6],
     eyes: [
-      camera("Bank camera", [0.27, 0.35, 1.53], [2.56, 2.45, 0.28]),
-      camera("Bend camera", [4.71, 2.23, 1.41], [1.86, 2.31, 0.18]),
+      camera("Bank camera", [0.29, 0.35, 2.18], [2.39, 2.71, 0.22]),
+      camera("Bend camera", [5.21, 0.04, 2.22], [3.54, 1.83, 0.07]),
     ],
-    sense: [{ at: [1.4, 1.49, 0.07] }, { at: [4.71, 2.23, 0.82] }, { at: [0.27, 0.35, 0.91] }],
+    sense: [{ at: [1.4, 1.49, 0.07] }, { at: [4.94, 0.31, 0.82] }, { at: [0.29, 0.35, 0.91] }],
     read(t, e) {
       return [
         (35.3 + 0.5 * e + 0.06 * Math.sin(0.3 * t)).toFixed(1) + "% moisture",
@@ -397,6 +402,7 @@ import survey from "./creek/survey.json";
     wind: keep,
     solid: [...scenery, "works", "stubble"],
     water: "water",
+    section: "section",
     orbitDatum: -0.682,
     glassFade: 0.52,
     orbitScale: 1.078,

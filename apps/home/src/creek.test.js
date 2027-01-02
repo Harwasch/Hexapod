@@ -21,6 +21,35 @@ beforeAll(async () => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
+test("the cut soil is outside camera coverage even when the surface is live", () => {
+  const parts = load("dec").meta.parts.map((p) => ({ ...p, off: [0, 0, 0] }));
+  const drawn = {};
+  let mix;
+  const gl = new Proxy(
+    {
+      uniform1f(name, value) {
+        if (name === "live") mix = value;
+      },
+      drawElements(_mode, _count, _type, offset) {
+        drawn[parts.find((p) => p.start * 4 === offset).name] = mix;
+      },
+    },
+    { get: (o, n) => o[n] ?? (() => {}) },
+  );
+  const engine = Object.assign(Object.create(P.Engine.prototype), {
+    states: { dec: { parts, mask: true } },
+    gl,
+    trees: { u: { live: "live" } },
+    bind() {},
+    eyes() {},
+    blow() {},
+  });
+  engine.draw("dec", { eye: [2.5, -1, 3] }, { live: { mix: 1 } });
+  expect(drawn.section).toBe(0);
+  expect(drawn.rug).toBe(1);
+  expect(drawn.water).toBe(1);
+});
+
 test("the survey keeps water, slopes and the two planted guards off the route", () => {
   const { height, width, step, heights, closed } = W.sim.ground;
   expect(heights.length).toBe(height * width);
@@ -164,10 +193,17 @@ test("both handles stay in the gloves and the planted foot stays still", () => {
   for (let i = 0; i < 16 * 30; i++) {
     const c = W.cast(i / 30);
     const tray = c.L.find((q) => q[0] === "seedflat")[1];
-    const hands = c.L.filter((q) => q[0] === "glove").slice(-2);
+    const hands = c.L.filter((q) => q[0].startsWith("glove")).slice(-2);
     hands.forEach(([, m], j) => {
       const handle = P.at(tray, [0, j ? 0.268 : -0.268, 0.101]);
       if (P.V.len(P.V.sub(handle, P.at(m, [0, 0, 0]))) > bin) throw Error("tray " + i);
+    });
+    const forearms = c.L.filter(([name]) => name.endsWith("fore"));
+    c.L.filter(([name]) => name.startsWith("glove")).forEach(([, hand], j) => {
+      const cuff = P.at(forearms[j][1], [0, 0, 0.254]);
+      const leather = P.at(hand, [-0.038, j % 2 ? 0.019 : -0.019, 0.019]);
+      // The gauntlet at 254 mm and the palm each have a 34 mm radius.
+      if (P.V.len(P.V.sub(cuff, leather)) > 0.068 * W.k) throw Error("glove " + j + " at " + i);
     });
     const a = c.L.filter((q) => q[0] === "crew1boot");
     const b = poses((i + 1) / 30, "crew1boot");
@@ -205,6 +241,8 @@ test("dates, work mesh and full gear fit the page and share the water datum", ()
 test("the crew work in both open reaches and wildlife returns today", () => {
   const names = (date) => W.cast(0, false, date).L.map(([name]) => name);
   expect(names("jul")).toContain("seedling");
+  const flat = (date) => W.cast(0, false, date).L.find(([n]) => n === "seedflat")[1];
+  expect(flat("jul")[12]).toBeGreaterThan(flat("dec")[12] + W.k);
   expect(names("jul")).not.toContain("wader");
   const today = names("dec");
   expect(today).toContain("wader");
@@ -253,7 +291,7 @@ test("the carrier moves over the supporting foot", () => {
 });
 
 test("the carrier clears both soles even in the two turns", () => {
-  // Sample the centre lines of two 122 mm wide soles and check from
+  // Sample the centre lines of two conservative 122 mm wide envelopes and check from
   // heel to toe. They never touch, even while crossing the step midpoint.
   let closest = Infinity,
     low = Infinity;

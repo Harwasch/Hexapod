@@ -90,12 +90,12 @@ def bake(m, folder, time, mode):
     # A thin leaf passes skylight from the other side. Keep a little of
     # that light on back-facing normals instead of baking black silhouettes.
     shade[first:] = np.sqrt(
-        ([0.16, 0.17, 0.22] if time == "eve" else [0.39, 0.4, 0.36]) + light * 1.28
+        ([0.24, 0.26, 0.34] if time == "eve" else [0.39, 0.4, 0.36]) + light * 1.28
     )
     shade[loose] = np.maximum(shade[loose], 0.82)
     shade[mask] = np.sqrt(
         light[mask[first:]] * 0.72
-        + ([0.29, 0.24, 0.27] if time == "eve" else [0.73, 0.71, 0.64])
+        + ([0.37, 0.34, 0.39] if time == "eve" else [0.73, 0.71, 0.64])
     )
     ground = np.asarray(
         Image.open(folder / "ground.png").convert("RGB").resize((W, H)), float

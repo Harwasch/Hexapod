@@ -47,8 +47,8 @@ def garment(m, kind, length, c):
             (0.28, 0.046),
             (0.46, 0.047),
             (0.63, 0.038),
-            (0.88, 0.031),
-            (1.03, 0.026),
+            (0.85, 0.031),
+            (0.898, 0.023),
         ],
         "thigh": [
             (-0.12, 0.072),
@@ -163,7 +163,7 @@ def head(m, i, skin, hair):
                     z,
                 ]
             )
-            value = 0.8 + 0.23 * front - 0.17 * eye - 0.09 * max(0, (z - 0.09) / 0.056)
+            value = 0.78 + 0.19 * front - 0.18 * eye - 0.2 * max(0, (z - 0.072) / 0.071)
             hue.append(
                 color(skin)
                 * value
@@ -228,7 +228,7 @@ def head(m, i, skin, hair):
                     [
                         -0.126 - 0.033 * t - 0.049 * t * t,
                         0.018 * sin(a + 2 * t),
-                        0.125 - 0.235 * t,
+                        0.125 - 0.262 * t,
                     ]
                 )
                 + xy(a, 0.02 * (1 - 0.49 * t))
@@ -288,11 +288,165 @@ def head(m, i, skin, hair):
         m.tube(pts, 0.0012, hat * 0.76, 3)
 
 
+def workshirt(m, profile, c, phase):
+    # Bias folds collect over the belt and run diagonally from the armholes.
+    # Carry the same relief through the placket and back seam.
+    rows, colors = [], []
+    for z in sorted({row[0] for row in profile} | set(np.linspace(0.1, 0.47, 32))):
+        x, _, u, v = [
+            np.interp(z, np.array(profile)[:, 0], col)
+            for col in np.array(profile).T[1:]
+        ]
+        ring, hues = [], []
+        for a in np.arange(56) * tau / 56:
+            side = abs(sin(a))
+            b = z + 0.028 * sin(a * 2 + phase) - 0.016 * sin(a * 3)
+            bias = cos(131 * b + sin(4 * a)) * np.exp(-(((z - 0.184) / 0.087) ** 2))
+            tension = sin(69 * z + 5 * cos(a) + phase) * side
+            fold = 0.86 * bias + 0.49 * tension + 0.31 * sin(8 * a + 12 * z)
+            d = 0.013 * fold
+            seam = 0.345 + 0.038 * cos(2 * a)
+            flap = abs(a) < 0.061 and z > 0.134
+            if flap:
+                d += 0.005
+            ring.append([x + (u + d) * cos(a), (v + d) * sin(a), z + 0.003 * fold])
+            value = 0.926 + 0.171 * fold + 0.054 * cos(7 * a) + 0.07 * flap
+            if z < 0.14:
+                value *= 0.68
+            if z > seam and cos(a) < 0:
+                value *= 1.066
+            if abs(z - seam) < 0.006 and cos(a) < 0:
+                value *= 0.79
+            hues.append(c * value)
+        rows.append(ring)
+        colors.append(hues)
+    m.chart(rows, colors, "cloth", True, True)
+    # Web belt, buckle and loops.
+    loft(m, [(0.085, 0, 0, 0.134, 0.185), (0.12, 0, 0, 0.132, 0.176)], "46362a", 28)
+    m.box([0.135, 0, 0.104], [0.005, 0.026, 0.016], "987953")
+    for a in (0.55, 1.4, 2.46, 3.8, 4.75, 5.8):
+        m.box(
+            [0.132 * cos(a), 0.182 * sin(a), 0.101], [0.005, 0.009, 0.022], "625348", a
+        )
+
+
+def boot(m, worker):
+    # Shaped welt, rand and a broken-in instep over a thin rubber sole.
+    leather = color(["70513c", "604634"][worker])
+    profile = [
+        (0, 0.045, 0.129, 0.049),
+        (0.014, 0.045, 0.136, 0.055),
+        (0.026, 0.046, 0.136, 0.055),
+        (0.031, 0.046, 0.133, 0.053),
+        (0.038, 0.047, 0.132, 0.052),
+        (0.055, 0.045, 0.132, 0.052),
+        (0.073, 0.039, 0.122, 0.049),
+        (0.084, 0.023, 0.099, 0.048),
+        (0.105, 0.012, 0.080, 0.047),
+        (0.129, 0.001, 0.063, 0.048),
+        (0.143, -0.004, 0.06, 0.049),
+        (0.163, -0.005, 0.06, 0.051),
+    ]
+    rows, colors = [], []
+    for j, (z, x, u, v) in enumerate(profile):
+        ring, hue = [], []
+        for a in np.arange(28) * tau / 28:
+            toe = max(0, cos(a))
+            q = x + u * cos(a)
+            # The heel and ball touch down. Round the toe and narrow the waist.
+            ring.append(
+                [
+                    q,
+                    v
+                    * sin(a)
+                    * (
+                        1
+                        + 0.077 * cos(a)
+                        - 0.096 * np.exp(-(((q - 0.021) / 0.028) ** 2))
+                    ),
+                    z + 0.013 * toe**6,
+                ]
+            )
+            base = (
+                color("282321")
+                if j < 3
+                else leather
+                * ([1.48, 0.73, 1.25, 1.09, 1, 0.91, 0.84, 0.74, 1.04][j - 3])
+            )
+            hue.append(base * (1 + 0.097 * sin(5 * a + 64 * z) + 0.068 * toe))
+        rows.append(ring)
+        colors.append(hue)
+    m.chart(rows, colors, "leather", True, True)
+    for s in (-1, 1):
+        m.tube(
+            [
+                [0.149, s * 0.035, 0.05],
+                [0.111, s * 0.046, 0.064],
+                [0.053, s * 0.04, 0.081],
+                [0.004, s * 0.044, 0.112],
+                [-0.051, s * 0.034, 0.084],
+            ],
+            0.0023,
+            leather * 1.5,
+            5,
+        )
+        for j in range(4):
+            a = [0.105 - j * 0.016, s * 0.021, 0.092 + j * 0.013]
+            m.ball(a, [0.006, 0.006, 0.005], "362a23", 7, 4)
+            m.rod(
+                a, [0.093 - j * 0.015, -s * 0.021, 0.1 + j * 0.013], 0.0028, "a88f67", 6
+            )
+
+
+def glove(m, s):
+    # Origin is the centre of the handle. The far thumb opposes four curled
+    # fingers, the suede reinforcement turns under the knuckles.
+    leather = color("9c845b")
+    m.tube(
+        [
+            [-0.064, s * 0.009, 0.008],
+            [-0.038, s * 0.019, 0.019],
+            [-0.012, s * 0.023, 0.025],
+            [0.018, s * 0.022, 0.019],
+        ],
+        [0.03, 0.034, 0.031, 0.025],
+        [leather * 0.68, leather * 0.94, leather * 1.13, leather],
+        12,
+    )
+    m.ball([-0.017, s * 0.034, 0.035], [0.035, 0.015, 0.014], "67553d", 14, 7)
+    for j in range(4):
+        x = (j - 1.5) * 0.019
+        d = 0.004 * abs(j - 1.52)
+        m.tube(
+            [
+                [x, s * 0.026, 0.024],
+                [x, s * 0.033, 0.006],
+                [x, s * 0.03, -0.015],
+                [x, s * 0.016, -0.027 + d],
+                [x, s * 0.002, -0.025 + d],
+            ],
+            [0.012, 0.011, 0.01, 0.009, 0.006],
+            [leather * 1.12, leather, leather * 0.81, leather * 0.56, leather * 0.48],
+            9,
+        )
+    m.tube(
+        [
+            [-0.041, s * 0.011, 0.027],
+            [-0.017, -s * 0.011, 0.029],
+            [0.014, -s * 0.019, 0.021],
+            [0.029, -s * 0.021, 0.008],
+        ],
+        [0.017, 0.015, 0.013, 0.008],
+        leather * 1.07,
+        10,
+    )
+
+
 def crew(m):
     for i in (0, 1):
         skin = ["a56545", "ce8f6b"][i]
         hair = ["312822", "483325"][i]
-        shirt = color(["bb703d", "457582"][i])
+        shirt = color(["a76b43", "526d71"][i])
         pants = color(["475055", "695f51"][i])
 
         def part(s, i=i):
@@ -310,13 +464,9 @@ def crew(m):
             (0.456, 0, 0, 0.103, 0.157),
             (0.49, 0, 0, 0.079, 0.086),
         ]
-        loft(
-            m,
-            rows,
-            [shirt * q for q in (0.6, 0.72, 0.68, 1.05, 0.96, 1, 1.04, 1.1, 0.88)],
-        )
-        m.rod([0, 0, 0.464], [0.019, 0, 0.57], [0.061, 0.047], skin, 14)
-        m.rod([0, 0, 0.465], [0, 0, 0.507], [0.102, 0.08], shirt * 0.71, 14)
+        workshirt(m, rows, shirt, i)
+        m.rod([0, 0, 0.464], [0.019, 0, 0.57], [0.067, 0.056], color(skin) * 0.77, 18)
+        m.rod([0, 0, 0.465], [0, 0, 0.512], [0.102, 0.078], shirt * 0.62, 18)
         for s in [-1, 1]:
             m.box(
                 [0.134, 0.073 * s, 0.347], [0.011, 0.045, 0.059], shirt * 0.84, 0.3 * s
@@ -332,7 +482,6 @@ def crew(m):
                 "765344",
             )
         m.ball([-0.017, 0, 0.035], [0.125, 0.166, 0.118], pants, 14, 8)
-        m.rod([0, 0, 0.081], [0, 0, 0.117], 0.135, "57352a", 14)
         part("face")
         head(m, i, skin, hair)
         for limb, length, hue in [
@@ -346,27 +495,12 @@ def crew(m):
             if limb == "fore":
                 m.rod([0, 0, 0], [0, 0, 0.081], [0.066, 0.061], shirt, 18)
                 m.rod([0, 0, 0.065], [0, 0, 0.102], [0.066, 0.064], shirt * 1.12, 18)
-                m.rod([0, 0, 0.232], [0, 0, 0.279], [0.046, 0.037], "917449", 14)
+                m.rod([0, 0, 0.223], [0, 0, 0.259], [0.041, 0.034], "746448", 14)
         part("boot")
-        loft(
-            m,
-            [
-                (0, 0.043, 0, 0.143, 0.053),
-                (0.018, 0.045, 0, 0.157, 0.061),
-                (0.043, 0.046, 0, 0.155, 0.059),
-                (0.067, 0.041, 0, 0.136, 0.053),
-            ],
-            "302820",
-            16,
-        )
-        m.ball([0.06, 0, 0.082], [0.142, 0.058, 0.053], "795437", 14, 6)
-        m.rod([0, 0, 0.067], [0, 0, 0.177], [0.072, 0.064], "71513c", 12)
-        for z in (0.12, 0.135, 0.15):
-            m.rod([0.064, -0.033, z], [0.064, 0.033, z], 0.004, "bb9063", 5)
-    m.part("glove")
-    m.ball([0, 0, 0], [0.06, 0.046, 0.049], "c0a36e", 10, 7)
-    for i in range(4):
-        m.ball([0.036, (i - 1.5) * 0.019, -0.018], [0.031, 0.012, 0.028], "a38859")
+        boot(m, i)
+    for s in (-1, 1):
+        m.part("glove" if s > 0 else "gloveR")
+        glove(m, s)
     m.part("seedling")
     m.rod([0, 0, 0], [0, 0, 0.306], [0.012, 0.004], "757644", 6)
     m.ball([0, 0, 0.017], [0.084, 0.064, 0.031], "513b27", 9, 6)
@@ -395,8 +529,12 @@ def tray(m):
     m.box([0, 0, 0.014], [0.165, 0.264, 0.014], "3d3a30")
     for s in (-1, 1):
         m.box([s * 0.156, 0, 0.066], [0.009, 0.263, 0.047], "534435")
-        m.box([0, s * 0.252, 0.066], [0.158, 0.011, 0.047], "604d32")
-        m.box([0, s * 0.268, 0.101], [0.101, 0.018, 0.014], "856844")
+        m.box([0, s * 0.238, 0.058], [0.158, 0.006, 0.039], "604d32")
+        for x in (-0.097, 0.097):
+            m.box([x, s * 0.254, 0.098], [0.012, 0.026, 0.014], "645034")
+        m.rod(
+            [-0.097, s * 0.268, 0.101], [0.097, s * 0.268, 0.101], 0.014, "856844", 10
+        )
     for i in range(3):
         for j in range(5):
             p = np.array([0.098 * (i - 1), 0.094 * (j - 2), 0.028])
@@ -432,7 +570,27 @@ def heron(m):
     m.ball([-0.046, 0, 0.54], [0.32, 0.118, 0.13], "b1bebf", 20, 12)
     for s in (-1, 1):
         m.ball([-0.094, 0.061 * s, 0.579], [0.281, 0.081, 0.128], "8296a4", 19, 12)
-        m.ball([0.076, 0.102 * s, 0.592], [0.079, 0.031, 0.069], "975238")
+        m.ball([0.076, 0.102 * s, 0.592], [0.067, 0.026, 0.053], "88492f")
+        # Fine coverts slope back over the longer, darker flight feathers.
+        for row in range(3):
+            for j in range(10):
+                u = 0.5 + 0.5 * sin(2.84 * j + row)
+                p = np.array(
+                    [
+                        0.088 - j * 0.023,
+                        s * (0.115 + 0.02 * sin(j * 0.28)),
+                        0.62 - row * 0.025 + 0.045 * sin(j * 0.3),
+                    ]
+                )
+                m.leaf(
+                    p,
+                    [-0.104 - u * 0.037, s * 0.013, -0.03 - u * 0.026],
+                    0.013,
+                    color(["8b9fac", "738a99", "506573"][row]) * (0.84 + 0.29 * u),
+                    [0, s * 0.007, 0.013],
+                    UP,
+                    steps=5,
+                )
         for i in range(12):
             p = np.array(
                 [

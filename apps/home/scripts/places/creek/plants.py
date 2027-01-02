@@ -39,6 +39,16 @@ def tuft(m, p, h, kind="sedge", count=24):
 def reed(m, p, cut):
     r = m.r
     anchors = []
+    # A single rhizome patch shares age and lean. Scour presses whole groups
+    # downstream, exposing tangled stems along the flood break.
+    x, y = p[:2]
+    near = y < stream(x)
+    pressed = (near and (2.76 < x < 3.94 or 8.6 < x < 9.8)) or (
+        not near and 4.6 < x < 5.1
+    )
+    bearing = 0.39 + 0.56 * sin(0.74 * x + y) + (0 if near else -0.83)
+    drift = xy(bearing, 1.39 * sin(x * 0.62 + y * 0.33))
+    green = 0.5 + 0.5 * sin(1.3 * x - y)
     for i in range(r.randint(12, 22)):
         a = i * 2.4 + r.uniform(-0.3, 0.3)
         b = p + xy(a, r.uniform(0.05, 0.34))
@@ -46,17 +56,28 @@ def reed(m, p, cut):
             continue
         base = foot(*b[:2]) - 0.035 * UP
         h = 5.91 + 0.68 * sin(1.91 * p[0] + p[1]) + r.uniform(-0.21, 0.34)
-        u = xy(a, r.uniform(0.19, 1.64))
-        if p[1] < stream(p[0]):
-            u += xy(0.61, 0.87 * np.sign(p[0] - 7.72))
+        u = drift + xy(a, r.uniform(0.15, 0.88))
+        if near:
+            u += xy(0.61, 0.71 * np.sign(x - 7.72))
         # A few older culms have lodged against their neighbours.
-        lodged = i == 2 and int(p[0]) % 3 == 0
+        lodged = not cut and (pressed or r.random() < 0.073)
         if lodged:
-            h = 1.58
-            u = xy(-1.49 if p[1] > stream(p[0]) else 1.52, 4.21)
+            h = r.uniform(1.16, 3.48)
+            u = xy(
+                (2.72 if near else -0.41) + r.uniform(-0.48, 0.32),
+                r.uniform(2.66, 4.16),
+            )
+        elif not cut and r.random() < 0.17:
+            h *= r.uniform(0.6, 0.86)
 
-        def stalk(t, base=base, h=h, u=u):
-            return base + t * h * UP + u * t**1.62
+        # Bend back into the stand at the cut edge. Wind and the weight of the
+        # seed head give the long cane a shallow reverse curve near its tip.
+        if not -0.26 < b[0] + u[0] < X + 0.26:
+            u[0] *= -0.56
+        bow = xy(a + 0.88, 0.27 * sin(2.79 * i + x))
+
+        def stalk(t, base=base, h=h, u=u, bow=bow):
+            return base + t * h * UP + u * t**1.47 + bow * sin(t * 5.19)
 
         if cut:
             end = base + UP * r.uniform(0.13, 0.28)
@@ -65,39 +86,47 @@ def reed(m, p, cut):
             continue
         c = color(
             r.choice(["6d9048", "708955", "6f9162", "91a467", "95a054", "c7b273"])
-        )
+        ) * [1.15 - 0.35 * green, 1 - 0.018 * green, 0.84 + 0.2 * green]
+        if lodged:
+            c = 0.6 * color("b08b58") + 0.4 * c
         m.tube(
             [stalk(t) for t in (0, 0.18, 0.39, 0.59, 0.77, 0.91, 1)],
             [0.027, 0.025, 0.021, 0.019, 0.014, 0.011, 0.007],
-            "c6ac64",
+            [color("594633"), color("897042"), color("ae9758"), c, c, c, c],
             4,
             caps=False,
         )
         anchors.append(stalk(0.14 / h))
         lean = r.random() * tau
         for j in range(21):
-            t = 0.092 + j * 0.043
-            phi = lean + (j % 2) * 3.14159 + r.uniform(-0.25, 0.25)
-            length = r.uniform(0.55, 0.86) * (1 - 0.5 * max(0, (t - 0.8) * 5))
-            d = 0.84 * t - 0.48 + r.uniform(-0.2, 0.16)
+            t = 0.093 + j * 0.043 + 0.011 * sin(12 * j + lean)
+            phi = (
+                lean
+                + (j % 2) * 3.14159
+                + 0.76 * sin(0.31 * j + a)
+                + r.uniform(-0.32, 0.32)
+            )
+            length = r.uniform(0.41, 0.91) * (1 - 0.5 * max(0, (t - 0.8) * 5))
+            d = 1.19 * t - 0.76 + r.uniform(-0.21, 0.26)
             m.leaf(
                 stalk(t),
                 xy(phi, length, d * length),
                 r.uniform(0.027, 0.045),
                 c * r.uniform(0.85, 1.2)
                 if t > r.uniform(0.24, 0.41)
-                else color("c3a670"),
-                xy(phi, -0.076, 0.28),
+                else color("9e814e") * (0.82 + 0.24 * sin(j + a)),
+                xy(phi, -0.076, r.uniform(0.11, 0.32))
+                + xy(phi + 1.57, r.uniform(-0.09, 0.09)),
                 xy(phi + 1.57, 1.0, r.uniform(-0.49, 0.55)),
-                steps=4 if i % 3 else 3,
+                steps=5 if i % 3 else 4,
             )
-        if i % 4 == 1:
+        if not lodged and r.random() < 0.27 * (1 - green) + 0.051:
             for j in range(10):
                 m.leaf(
                     stalk(0.97),
-                    xy(j * 2.4, 0.112, r.uniform(0.38, 0.66)),
-                    0.023,
-                    "ddc792",
+                    0.106 * u + xy(j * 2.4, 0.092, r.uniform(0.28, 0.58)),
+                    0.017,
+                    "c7b382",
                     xy(j * 2.4, 0.04, 0.06),
                     xy(j * 2.4 + 1.57),
                 )
