@@ -1,13 +1,29 @@
 import Foundation
 import LiveSplat
 
-/// The triangles of a published coarse level, in the place: what the picture's camera needs
-/// to know. Reads the plain glTF 2.0 the pipeline writes (quantized or not, no compression).
+/// The triangles of a published coarse level, in the place: what the picture's camera and the
+/// simulated drone need to know. Reads the plain glTF 2.0 the pipeline writes (quantized or not,
+/// no compression).
 enum PlaceModelGeometry {
   static let limit = 32 << 20
 
+  struct Surface: Sendable {
+    /// Three per triangle.
+    var corners = [SIMD3<Float>]()
+    /// As many, in the picture of that triangle. Empty unless asked for.
+    var spots = [SIMD2<Float>]()
+    /// One per triangle: which of `pictures`, or -1.
+    var picture = [Int32]()
+    /// JPEG, PNG or WebP, as they are in the file.
+    var pictures = [Data]()
+  }
+
   /// Three corners per triangle. Nil: not a file this reads.
   static func corners(_ glb: Data, pose: [Double]? = nil) -> [SIMD3<Float>]? {
+    surface(glb, pose: pose, painted: false)?.corners
+  }
+
+  static func surface(_ glb: Data, pose: [Double]? = nil, painted: Bool = true) -> Surface? {
     func word(_ at: Int) -> Int? {
       guard at >= 0, at + 4 <= glb.count else { return nil }
       return (0..<4).reduce(0) { $0 | Int(glb[glb.startIndex + at + $1]) << (8 * $1) }
@@ -21,8 +37,22 @@ enum PlaceModelGeometry {
     let start = glb.startIndex + 28 + head
     let bin = [UInt8](glb[start..<start + size])
 
-    var result = [SIMD3<Float>]()
+    var result = Surface()
+    var sources = [Int: Int32]()
     var meshes = 0
+    func picture(_ part: File.Primitive) -> (Int32, File.Move?)? {
+      guard let m = part.material, let materials = file.materials, materials.indices.contains(m),
+        let entry = materials[m].pbrMetallicRoughness?.baseColorTexture, let textures = file.textures,
+        textures.indices.contains(entry.index), let source = textures[entry.index].image,
+        let images = file.images, images.indices.contains(source) else { return nil }
+      if let known = sources[source] { return (known, entry.extensions?.KHR_texture_transform) }
+      guard let v = images[source].bufferView, let views = file.bufferViews, views.indices.contains(v) else { return nil }
+      let from = views[v].byteOffset ?? 0, size = views[v].byteLength
+      guard views[v].buffer == 0, from >= 0, size > 0, from <= bin.count, size <= bin.count - from else { return nil }
+      sources[source] = Int32(result.pictures.count)
+      result.pictures.append(Data(bin[from..<from + size]))
+      return (Int32(result.pictures.count - 1), entry.extensions?.KHR_texture_transform)
+    }
     func visit(_ id: Int, _ parent: Transform, _ depth: Int) -> Bool {
       guard depth < 32, let nodes = file.nodes, nodes.indices.contains(id) else { return false }
       let node = nodes[id]
@@ -40,7 +70,23 @@ enum PlaceModelGeometry {
           } else { order = Array(points.indices) }
           guard order.allSatisfy({ points.indices.contains($0) }) else { return false }
           let placed = points.map(world.apply)
-          result.append(contentsOf: order.prefix(order.count / 3 * 3).map { placed[$0] })
+          let whole = order.prefix(order.count / 3 * 3)
+          result.corners.append(contentsOf: whole.map { placed[$0] })
+          guard painted else { continue }
+          var seen: Int32 = -1
+          var spots = [SIMD2<Float>]()
+          if let (found, move) = picture(part), let uv = part.attributes["TEXCOORD_0"],
+            let flat = file.values(uv, bin, components: 2), flat.count == 2 * points.count {
+            let scale = move?.scale ?? [1, 1], shift = move?.offset ?? [0, 0]
+            if scale.count == 2, shift.count == 2 {
+              seen = found
+              spots = points.indices.map {
+                SIMD2(Float(flat[2 * $0] * scale[0] + shift[0]), Float(flat[2 * $0 + 1] * scale[1] + shift[1]))
+              }
+            }
+          }
+          result.spots.append(contentsOf: whole.map { seen < 0 ? .zero : spots[$0] })
+          result.picture.append(contentsOf: repeatElement(seen, count: whole.count / 3))
         }
       }
       return (node.children ?? []).allSatisfy { visit($0, world, depth + 1) }
@@ -51,7 +97,7 @@ enum PlaceModelGeometry {
     }
     guard let scenes = file.scenes, scenes.indices.contains(file.scene ?? 0),
       (scenes[file.scene ?? 0].nodes ?? []).allSatisfy({ visit($0, root, 0) }),
-      !result.isEmpty, result.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { return nil }
+      !result.corners.isEmpty, result.corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { return nil }
     return result
   }
 
@@ -108,8 +154,26 @@ enum PlaceModelGeometry {
     struct Mesh: Decodable { let primitives: [Primitive] }
     struct Primitive: Decodable {
       let attributes: [String: Int]
-      let indices, mode: Int?
+      let indices, mode, material: Int?
     }
+    struct Material: Decodable {
+      struct Base: Decodable { let baseColorTexture: Entry? }
+      struct Entry: Decodable {
+        struct More: Decodable { let KHR_texture_transform: Move? }
+        let index: Int
+        let extensions: More?
+      }
+      let pbrMetallicRoughness: Base?
+    }
+    struct Move: Decodable { let scale, offset: [Double]? }
+    struct Texture: Decodable {
+      struct More: Decodable { let EXT_texture_webp: Source? }
+      struct Source: Decodable { let source: Int? }
+      let source: Int?
+      let extensions: More?
+      var image: Int? { extensions?.EXT_texture_webp?.source ?? source }
+    }
+    struct Image: Decodable { let bufferView: Int? }
     struct Accessor: Decodable {
       let bufferView, byteOffset: Int?
       let componentType, count: Int
@@ -124,6 +188,9 @@ enum PlaceModelGeometry {
     let scenes: [Scene]?
     let nodes: [Node]?
     let meshes: [Mesh]?
+    let materials: [Material]?
+    let textures: [Texture]?
+    let images: [Image]?
     let accessors: [Accessor]?
     let bufferViews: [View]?
 
@@ -137,7 +204,7 @@ enum PlaceModelGeometry {
     func values(_ id: Int, _ bin: [UInt8], components: Int) -> [Double]? {
       guard let accessors, let bufferViews, accessors.indices.contains(id) else { return nil }
       let a = accessors[id]
-      guard a.type == (components == 3 ? "VEC3" : "SCALAR"), let v = a.bufferView,
+      guard a.type == ["SCALAR", "VEC2", "VEC3"][components - 1], let v = a.bufferView,
         bufferViews.indices.contains(v), a.count > 0, a.count <= 6_000_000 else { return nil }
       let view = bufferViews[v]
       let size: Int, top: Double

@@ -22,6 +22,7 @@ import SwiftUI
   @State private var rules: PlaceAlerts?
   @AppStorage(ExpertTab.preference) private var expert = false
   @State private var full = false
+  @State private var flying = false
 
   @State private var savedModels: [PlaceModelPart]?
 
@@ -412,6 +413,13 @@ import SwiftUI
     } else if let item = shares.first {
       ShareLink(item: item) { line("Share", "square.and.arrow.up") }
         .accessibilityLabel("Share").accessibilityIdentifier("place.share")
+    }
+    if TestBuild.active, let models {
+      Button { flying = true } label: { line("Fly here", "paperplane", value: "Simulated") }
+        .accessibilityIdentifier("place.fly")
+        .fullScreenCover(isPresented: $flying) {
+          RehearsalScreen(surface: { try await PlaceFlight.surface(models) })
+        }
     }
     if offline || place.timeline.isEmpty {
       Button {

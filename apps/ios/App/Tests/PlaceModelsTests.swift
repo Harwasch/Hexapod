@@ -267,6 +267,10 @@ private func wall(_ from: SIMD3<Float>, _ u: SIMD3<Float>, _ v: SIMD3<Float>, _ 
     #expect(models.parts.map(\.version) == [1])
     let glb = try Data(contentsOf: cache.appendingPathComponent("\(PlaceModelStore.folder)/\(PlaceBoards.library)/1.glb"))
     let corners = try #require(PlaceModelGeometry.corners(glb))
+    let surface = try #require(PlaceModelGeometry.surface(glb))
+    #expect(surface.corners == corners && surface.spots.count == corners.count)
+    #expect(surface.picture.count * 3 == corners.count && surface.picture.allSatisfy { $0 >= 0 })
+    #expect(!surface.pictures.isEmpty && surface.spots.allSatisfy { (-0.01...1.01).contains($0.x) && (-0.01...1.01).contains($0.y) })
     for (axis, size) in [Float(4), 2.6, 3].enumerated() {
       let along = corners.map { $0[axis] }
       #expect(abs((along.max() ?? 0) - size) < 0.01 && abs(along.min() ?? 1) < 0.01)

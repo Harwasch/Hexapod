@@ -792,13 +792,7 @@ private struct ReconstructionStatus: View {
   @FocusState private var editingToken: Bool
   @State private var showTesting = false
   @AppStorage("hex.testflight.debugEnabled") private var testing = false
-  private var testingAvailable: Bool {
-    #if DEBUG
-      true
-    #else
-      Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
-    #endif
-  }
+  private var testingAvailable: Bool { TestBuild.active }
   private var credentials: some View {
     VStack(spacing: 4) {
       SecureField("Token", text: $token)
