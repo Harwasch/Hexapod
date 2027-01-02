@@ -1,6 +1,6 @@
 """Scoring-only counterfactuals. Keep all local coordinates and offsets here."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import product
 
 import cv2
@@ -439,10 +439,14 @@ class CellAudit:
             "background_views": through,
             "hole_views": hole_count,
         }
+        source = (k,)
         if self.mono:
             other = rec.partners[k].ravel()[ids].astype(int)
             if np.any(other < 0) or np.any(other == k):
                 raise ValueError("missing triangulation source")
+            # Only use this tuple to count shared evidence locally. In
+            # particular, rays from opposite ends can share the same pair.
+            source = tuple(sorted((k, int(other[chosen]))))
             gap = np.linalg.norm(self.origins[other] - p, axis=1)
             metrics.update(
                 pair_baseline_cm=100 * gap[chosen],
@@ -462,7 +466,7 @@ class CellAudit:
                 )
             ),
         }
-        return metrics, features
+        return metrics, features, source
 
     def describe(self, cell, hits, other, trace, alternate):
         code = int(score.cell_id(cell)[0])
@@ -472,7 +476,7 @@ class CellAudit:
         center = (np.array(cell) + 0.5) * SIZE
         points = np.array([point for group in hits.values() for _, point in group])
         site = np.median(points, axis=0)
-        metrics, features = self.opening(center, points, view, votes)
+        metrics, features, source = self.opening(center, points, view, votes)
         pose = self.rec.pose if alternate else self.phone
         times = self.rec.times[sorted(hits)]
         later = times[times > stamp]
@@ -524,7 +528,7 @@ class CellAudit:
             change=temporal_change(self.rec, pose, self.lens, hits, site, stamp),
         )
         cause, flags = classify(features)
-        return metrics, cause, flags, stamp, shared
+        return metrics, cause, flags, stamp, shared, source
 
     def summarize(self, bad, hits, other, trace, alternate, known, hull):
         summary = {
@@ -550,17 +554,21 @@ class CellAudit:
             "confidence_unavailable": 0,
             "stereo_baseline": dict.fromkeys(BANDS, 0),
             "cause": dict.fromkeys(CAUSES, 0),
+            "far_cause": dict.fromkeys(CAUSES, 0),
+            "hull_cause": dict.fromkeys(CAUSES, 0),
             "fits": dict.fromkeys(CAUSES[:-1], 0),
             "still_wrong": 0,
             "cleared_on_common": 0,
             "insufficient_common": 0,
             "refined_only": 0,
         }
+        sources = Counter()
         by_metric = defaultdict(list)
         for cell, code in bad.items():
-            m, cause, flags, t, shared = self.describe(
+            m, cause, flags, t, shared, source = self.describe(
                 cell, hits[code], other.get(code, {}), trace, alternate
             )
+            sources[source] += 1
             summary["cause"][cause] += 1
             for name, v in flags.items():
                 summary["fits"][name] += int(v)
@@ -583,6 +591,8 @@ class CellAudit:
             summary["far" if far else "near"] += 1
             summary["hull"] += int(cell in hull)
             summary["far_hull"] += int(far and cell in hull)
+            summary["hull_cause"][cause] += int(cell in hull)
+            summary["far_cause"][cause] += int(far)
             summary["opened_in_prefix" if t < 3 else "opened_in_blocks"] += 1
             summary["reopened"] += int(
                 len(trace["votes"][code]) >= 3 and trace["votes"][code][2][1]
@@ -612,6 +622,8 @@ class CellAudit:
             for name, value in m.items():
                 if value is not None:
                     by_metric[name].append(value)
+        summary["opening_sources"] = len(sources)
+        summary["cells_per_source"] = quant(list(sources.values()))
         summary["quantiles"] = {
             name: quant(values) for name, values in by_metric.items()
         }

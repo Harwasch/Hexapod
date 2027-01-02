@@ -26,6 +26,10 @@ def run(exe, seq, whole):
         trace = {"targets": audit.targets}
         out = score.run(exe, rec, True, mono, "helpers", audit=trace)
         result = audit.measure(mono, out, trace)
+        # Same map, independent speed-only replay. Don't repeat the cell evidence.
+        speed = audit.measure(mono, score.run(exe, rec, True, mono, True), {})
+        del speed["scan"]
+        result["speed"] = speed
         if not private_gate.numeric(result):
             raise ValueError("unexpected report type")
         print(json.dumps([seq, whole, mono, result], allow_nan=False), flush=True)

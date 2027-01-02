@@ -103,7 +103,7 @@ def planted(kind, exe=None):
     audit.scan(mono)
     a = faults.evidence(rec, rec.phone_pose, rec.directions, {code})
     b = faults.evidence(rec, rec.pose, rec.directions, {code}) if rec.refined else {}
-    result = audit.summarize({cell: code}, a, b, trace, False, None, set())
+    result = audit.summarize({cell: code}, a, b, trace, False, None, {cell})
     if not private_gate.numeric(result):
         raise AssertionError("non-numeric")
     json.dumps(result, allow_nan=False)
@@ -118,6 +118,10 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result["cause"][cause], 1, result)
                 self.assertEqual(result["later_two"], 1)
                 self.assertEqual(result["behind"], 1)
+                self.assertEqual(result["opening_sources"], 1)
+                self.assertEqual(result["cells_per_source"], [1] * 5)
+                self.assertEqual(result["hull_cause"][cause], 1)
+                self.assertEqual(result["far_cause"][cause], 1)
                 if cause == "pair_depth":
                     self.assertEqual(result["stereo_baseline"]["15_25"], 1)
 
