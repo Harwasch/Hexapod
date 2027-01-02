@@ -1,0 +1,30 @@
+"""Compare a guard charge replay with the archived ticks through the first blocked LAND."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+
+def verify(saved, replay):
+    digest = hashlib.sha256()
+    for i, (left, right) in enumerate(zip(saved, replay)):
+        expected, actual = json.loads(left), json.loads(right)
+        charge = actual.pop("charge", None)
+        if not charge or expected["i"] != i or expected != actual:
+            raise ValueError(f"Missing charges or different tick {i}")
+        digest.update(left)
+        if expected["action"] == "land":
+            if expected["reason"] != "blocked":
+                raise ValueError("First LAND was not blocked")
+            return i + 1, expected["time"], digest.hexdigest(), charge
+    raise ValueError("Missing LAND tick")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("saved", type=Path)
+    parser.add_argument("replay", type=Path)
+    args = parser.parse_args()
+    with (args.saved / "ticks.jsonl").open("rb") as old, (args.replay / "ticks.jsonl").open("rb") as new:
+        print(json.dumps(verify(old, new), indent=2))

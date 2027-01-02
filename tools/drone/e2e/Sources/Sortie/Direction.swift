@@ -101,6 +101,7 @@ final class DirectionLog {
     let action, reason: String
     let landing: Bool
     let descent: LandingAudit?
+    let charge: DescentCharge?
     let help: String?
     let causes: [String]
     let crossed: Bool
@@ -138,6 +139,7 @@ final class DirectionLog {
     decision: FlightGuardCore.Decision, refusal: Refusal?, explorer: isolated DroneExplorer,
     ceiling: Ceiling?, tourIndex: Int?, tourReturning: Bool?,
     descent: LandingAudit?,
+    charge: DescentCharge?,
     paired: Telemetry?, exposure: Exposure?, estimate: PoseEstimate?,
     pictureFlight: Telemetry.Flight?, coarse: Double, close: Double, surface: Double
   ) throws {
@@ -209,7 +211,7 @@ final class DirectionLog {
       paired: paired?.velocity.flatMap { pose.body?.worldRate($0) },
       confidence: pose.confidence, bound: pose.usableLock ? pose.positionBound(age: 0) : nil,
       action: String(describing: decision.action), reason: String(describing: decision.reason),
-      landing: decision.landing, descent: descent,
+      landing: decision.landing, descent: descent, charge: charge,
       help: decision.helpReason.map { String(describing: $0) }, causes: refusal?.conditions ?? [],
       crossed: crossed, half: refusal?.sweeps.first?.half,
       pictureLag: exposure.map { input.now - $0.time },
@@ -547,5 +549,156 @@ struct Veto: Encodable {
         "map queries, guard condition unavailable", Double(refusal?.sweeps.count ?? 0), nil, "count"
       )
     }
+  }
+}
+
+/// Opt-in observer of the 81e0b7f2a guard. Missing fields on other revisions
+/// stay absent. Read the live post-decision state, never advance a second guard.
+final class DescentCharge: Encodable, Sendable {
+  static let enabled = ProcessInfo.processInfo.environment["SORTIE_CHARGE"] == "1"
+  typealias V = SIMD3<Double>
+  typealias Place = (time: Double, position: V, error: Double,
+                     own: [(steered: V, asked: V)], reach: Double)
+  let blind, placeLimit, unseen, placeError, placeTime: Double?
+  let placePosition, drift, seenOut: V?
+  let seenPaid, acceptedLaunchGap, launchTolerance, tightSince: Double?
+  let roomEmergency: Bool?
+  let finalCheck, withoutUnseen: Sweep?
+
+  @inline(never)
+  init?(_ input: GuardInputs, after: FlightGuardCore) {
+    guard Self.enabled else { return nil }
+    let core = Mirror(reflecting: after)
+    if let plus = core.descendant("blind", "plus") as? V,
+      let minus = core.descendant("blind", "minus") as? V
+    {
+      let extent = pointwiseMax(plus, minus)
+      blind = (extent * extent).sum().squareRoot()
+    } else { blind = nil }
+    placeLimit = core.descendant("placeLimit") as? Double
+    if let blind, let placeLimit { unseen = max(blind, placeLimit) } else { unseen = nil }
+    seenPaid = core.descendant("seenDrift", "paid") as? Double
+    seenOut = core.descendant("seenDrift", "out") as? V
+    roomEmergency = core.descendant("roomEmergency") as? Bool
+    tightSince = core.descendant("tight", "some", "time") as? Double
+    let history = core.descendant("wander", "places") as? [Place]
+    placeError = history?.last?.error
+    placeTime = history?.last?.time
+    placePosition = history?.last?.position
+    drift = history.map(Self.provedDrift)
+    if roomEmergency == true, let last = history?.last, let drift, let unseen {
+      finalCheck = Self.sweep(input, core: core, place: last, drift: drift, margin: unseen)
+      withoutUnseen = Self.sweep(input, core: core, place: last, drift: drift, margin: 0)
+    } else { finalCheck = nil; withoutUnseen = nil }
+    if Mirror(reflecting: input.prior).descendant("witness", "reference", "some") == nil,
+      let first = core.descendant("witness", "reference", "some") as? PoseEstimate,
+      let p = first.body?.position, let pad = core.descendant("launch", "some") as? V
+    {
+      acceptedLaunchGap = hypot(p.x - pad.x, p.z - pad.z)
+      launchTolerance = 0.1 + min(0.15, 3 * first.error)
+    } else { acceptedLaunchGap = nil; launchTolerance = nil }
+  }
+
+  // Shadow only the computed ProvedDrift.drift getter at 81e0b7f2a.
+  // The controller's seenOut above is a distance, not this velocity.
+  private static func provedDrift(_ places: [Place]) -> V {
+    guard let last = places.last else { return .zero }
+    var out = V.zero
+    for i in [0, 2] {
+      var lo = -Double.infinity, hi = Double.infinity, sure = 0.0
+      for old in places.dropLast().reversed() {
+        let dt = last.time - old.time
+        var least = Double.infinity, most = -Double.infinity, leant = 0.0
+        let reach = Int((max(last.reach, old.reach) / 0.05).rounded(.up))
+        for (new, was) in zip(last.own, old.own).prefix(reach + 1) {
+          let own = new.steered[i] - was.steered[i], step = new.asked[i] - was.asked[i]
+          least = min(least, own + min(0, step))
+          most = max(most, own + max(0, step))
+          leant = max(leant, abs(own))
+        }
+        let net = last.position[i] - old.position[i], error = last.error + old.error + 0.09 * leant
+        let a = (net - most - error) / dt, b = (net - least + error) / dt
+        if a > hi || b < lo { break }
+        lo = max(lo, a)
+        hi = min(hi, b)
+        if max(lo, -hi) > sure { (sure, out[i]) = (max(lo, -hi), lo > 0 ? hi : lo) }
+      }
+    }
+    return out
+  }
+
+  /// Replay just the final 0.1 s descent check on the same immutable maps.
+  /// Report the first failing level and compare with the blind margin removed.
+  struct Sweep: Encodable {
+    let depth, bottom, reach, halfWidth, mapTravel: Double
+    let allowed: Bool
+  }
+  private static func sweep(_ input: GuardInputs, core: Mirror, place: Place, drift: V,
+                            margin: Double) -> Sweep? {
+    let pace = (drift * drift).sum().squareRoot()
+    guard pace > 0, let h = input.telemetry.height,
+      let pressure = core.descendant("readings", "pressure") as? Double,
+      let step = core.descendant("readings", "halfStep") as? Double,
+      let current = core.descendant("boundary") else { return nil }
+    let heightError = step + pressure
+    var maps = [input.map], areas = [Mirror(reflecting: current)]
+    if let proof = core.descendant("holdProof", "some") {
+      let old = Mirror(reflecting: proof)
+      guard let map = old.descendant("map") as? any FreeSpace,
+        let boundary = old.descendant("boundary") else { return nil }
+      maps.append(map)
+      areas.append(Mirror(reflecting: boundary))
+    }
+    let p = place.position, along = drift / pace, e = input.profile.halfExtents
+    let aside = V(margin, 0, margin)
+    let wide = V(repeating: (e * e).sum().squareRoot() + 0.08 + place.error) + aside
+    let body = V(hypot(e.x, e.z), e.y, hypot(e.x, e.z)) + V(repeating: place.error) + aside
+    let after = input.now - place.time + 0.1 + 1.5
+    func reach(_ drop: Double) -> Double { pace * (after + drop / 0.25) }
+    func depth(_ distance: Double) -> Double {
+      [0.0, 0.5, 1.0].reduce(0.0) { maximum, part in
+        let q = p + along * (distance * part)
+        let floors = maps.compactMap { $0.ground(at: [q.x, q.z]) }
+        let drop = floors.map { p.y - $0.height + $0.error }.max() ?? (max(0, h) + heightError)
+        return max(maximum, drop)
+      }
+    }
+    let deep = depth(reach(depth(reach(max(0, h) + heightError))))
+    func check(_ q: V, _ box: V, _ distance: Double, _ bottom: Double) -> Sweep {
+      let end = q + along * distance
+      let allowed = areas.allSatisfy { area in
+        guard let tie = area.descendant("tieError") as? Double,
+          let active = area.descendant("active", "some") as? Mission,
+          let ceiling = area.descendant("controls", "some", "ceiling") as? Double,
+          let mission = area.descendant("mission", "some") as? Mission else { return false }
+        let size = box + V(repeating: tie)
+        let parcel = area.descendant("parcel", "some") as? Mission
+        return q.y + size.y < min(ceiling, mission.heightLimit)
+          && active.allows(from: q, to: end, halfExtents: size)
+          && (parcel?.allows(from: q, to: end, halfExtents: size) ?? true)
+      }
+      let travel = maps.map {
+        $0.freeTravel(from: q, along: along, halfExtents: box, limit: distance)
+      }.min()!
+      return Sweep(depth: deep, bottom: bottom, reach: distance, halfWidth: box.x,
+                   mapTravel: travel, allowed: allowed)
+    }
+    func clear(_ s: Sweep) -> Bool { s.allowed && s.mapTravel == s.reach }
+    let initial = check(p, clear(check(p, wide, 0.001, 0)) ? wide : body, reach(deep), 0)
+    if !clear(initial) { return initial }
+    let low = deep - 0.2
+    var top = 0.0
+    while top < low - body.y {
+      let bottom = min(top + 0.25, low - body.y), slab = V(0, (bottom - top) / 2, 0)
+      let q = p - V(0, (top + bottom) / 2, 0)
+      if let box = [wide, body].first(where: {
+        bottom + $0.y <= low + 1e-9 && clear(check(q, $0 + slab, 0.001, bottom))
+      }) {
+        let s = check(q, box + slab, reach(bottom), bottom)
+        if !clear(s) { return s }
+      }
+      top = bottom
+    }
+    return initial
   }
 }

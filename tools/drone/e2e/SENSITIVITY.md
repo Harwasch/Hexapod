@@ -938,3 +938,41 @@ diagnostics.
 | hover | yes | 45 | 4 | real | none | yes | 2.258 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
 | hover | yes | 45 | 1 | map,pose | landing | yes | 2.093 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
 | hover | yes | 45 | 4 | map,pose | none | yes | 2.093 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+
+## Why homes 4 demanded LAND at 8 s · guard 81e0b7f2a
+
+I replayed `new/climb/0/6/real/homes-4` with the original guard,
+tracker `ea9853aa5`, explorer `f66b93ba7`, seed 4, own walls, follow
+scan, no landing helper and realistic readings. The wind was +X 6 cm/s
+from take-off, no gusts. Use `legacy_picture=1` for this archived camera.
+The replay exited 0. **All 217 saved ticks matched byte for byte** after
+removing just the added `charge` member. The first 157 lines through LAND
+have saved SHA-256 `df94afb4efc12a3abb4bb1786c4dc567fdd88f5dd2b6131c11e1877ebda9776f`.
+
+* At 3.550 s the guard accepted a 0.12062 m horizontal camera-to-launch
+  gap within 0.21408 m. Its blind charge was zero. That gap does not enter
+  the later sum. True horizontal distance from launch at LAND was 0.199 m.
+* The longer descent check first stayed tight from 7.500 s. Tick 155
+  (8.000 s) still steered. Tick 156 (8.050 s, pose stamp 8.007 s)
+  latched `blocked` with `roomEmergency` true after the half-second wait.
+  The 0.5 m steering allowance still had room.
+* Controller drift credit outstanding and paid were both zero. The
+  horizontal uncertainty was max(0.21537 m blind steering, 0 m place
+  limit). The wide box half-width was 0.20688 m body radius + 0.08000 m
+  margin + 0.09347 m place error + 0.21537 m unseen = **0.59571 m**.
+* The guard inferred +X drift of 0.11265 m/s from the position history.
+  Its final check needed 0.11265 × (0.043 s fix age + 0.1 s wait + 1.5 s
+  LAND start + 1.31739 m depth / 0.25 m/s) = **0.77870 m**. The mission
+  boundary allowed it. The maps gave **0.64000 m** at the initial height,
+  a 0.13870 m shortfall. Removing only the unseen margin in the shadow
+  check gave a 0.38035 m half-width and the full requested travel, including
+  clear lower slices. This isolates the effect of the steering charge on
+  this check. It says nothing about the safety of reducing that margin.
+
+Set `SORTIE_CHARGE=1` for the harness process to add the per-tick record.
+The observer reads post-decision state by reflection. It reconstructs the
+computed drift and, on a room emergency, the short descent test on the
+same maps. Those equations are pinned to `81e0b7f2a`. Missing state on
+other guards can leave fields absent. No diagnostic is sent to the pilot.
+Run `python3 tools/drone/e2e/charge_replay.py SAVED REPLAY` to check all
+original JSON fields through the first LAND and print the prefix hash.

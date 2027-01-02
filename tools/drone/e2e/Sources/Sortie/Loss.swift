@@ -776,6 +776,7 @@ final class LossFlight {
         descent: ceiling?.standIn == true ? nil : LandingAudit(
           input, after: guardCore, decision: decision, shaftAge: refusal?.shaftAge,
           applied: applied),
+        charge: ceiling?.standIn == true ? nil : DescentCharge(input, after: guardCore),
         paired: arriving?.row.telemetry,
         exposure: arriving?.exposure, estimate: ceiling?.fix == true && result != nil ? latest : result?.pose,
         pictureFlight: arriving?.row.flight, coarse: plan.coarse, close: plan.close,
