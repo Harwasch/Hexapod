@@ -1,5 +1,10 @@
 # Simulated sensitivity — the first table used the old guard 1d917cd54
 
+**The perfect-position draught runs are not an upper limit.** The
+`map,pose` arm supplies no independent place confirmation
+(`PoseEstimate.place`). Only those confirmations can pay back the
+guard's 0.5 m blind steering allowance.
+
 **[Through-touchdown correction](#through-touchdown-with-guards-1d917cd54-and-81e0b7f2a)**.
 The earlier 60 contact-free flights with guard `81e0b7f2a` lost the draught
 at LAND. With wind through descent this guard had **15 contacts in 126
