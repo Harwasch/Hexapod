@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from door_record import CENTER, LENS, SEEDS, TIMES, path, scenes, tag
+from door_record import CENTER, LENS, OBLIQUE, SEEDS, TIMES, path, scenes, tag
 from door_space import AGE, PROBE, REAL, H, half, plan, span, stop
 from score import lens_rays
 
@@ -23,10 +23,10 @@ RAYS = lens_rays(LENS)
 EMPTY = frozenset()
 
 
-@lru_cache(maxsize=8)
-def check_script(width, yaw):
+@lru_cache(maxsize=12)
+def check_script(width, yaw, oblique=False):
     door = plan(width, yaw)
-    p, _, _ = path(yaw)
+    p, _, _ = path(yaw, oblique=oblique)
     for a, b in itertools.pairwise(p):
         speed = np.linalg.norm(b - a) * 10
         delta = (b - a) * 10 * stop(speed) / speed
@@ -182,9 +182,9 @@ class Trial:
 
 def evaluate(data, scene, shift, honest, understated=False):
     _, width, yaw, _, _, kind = scene
-    check_script(width, yaw)
+    check_script(width, yaw, scene[0] == OBLIQUE)
     door = plan(width, yaw)
-    truth, rot, _ = path(yaw)
+    truth, rot, _ = path(yaw, oblique=scene[0] == OBLIQUE)
     trials = {
         key: Trial(door, kind, w, shift)
         for key, w in (("physical", REAL), ("still", 0))
@@ -240,7 +240,9 @@ def evaluate(data, scene, shift, honest, understated=False):
 def run(root, phase):
     for scene in scenes(phase):
         seed, width, yaw, dark, pattern, kind = scene
-        for clean in [False, True] if kind == "empty" and seed in (17, 53) else [False]:
+        for clean in (
+            [False, True] if kind == "empty" and seed in (17, 53, OBLIQUE) else [False]
+        ):
             with np.load(
                 root / (tag(scene, clean) + ".npz"), allow_pickle=False
             ) as data:

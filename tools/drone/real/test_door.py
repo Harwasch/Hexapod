@@ -48,6 +48,16 @@ class TestDoors(unittest.TestCase):
         with self.assertRaises(ValueError):
             select([dict(row, seed=53)] * 128, "still")
 
+    def test_incidence(self):
+        self.assertEqual(len(list(scenes("angle"))), 16)
+        for width in (70, 80, 90, 100):
+            self.assertTrue(check_script(width, 20, True))
+        for scan in (True, False):
+            _, _, frontal = path(20, scan)
+            _, _, angled = path(20, scan, True)
+            self.assertFalse(np.allclose(frontal, angled))
+        self.assertAlmostEqual(np.degrees(np.arcsin(angled[0, -1])), 20, places=4)
+
     def test_geometry_can_reopen(self):
         door = plan(80, 0)
         physical = half(REAL, 0.03, 0.01, 0, 0)

@@ -46,6 +46,7 @@ HAZARDS = (
     "person",
 )
 SEEDS = (53, 79, 113)
+OBLIQUE = 127
 
 
 def objects(kind):
@@ -81,6 +82,12 @@ def objects(kind):
 
 
 def scenes(phase):
+    if phase == "angle":
+        for width, dark, pattern in itertools.product(
+            (70, 80, 90, 100), (0, 1), (0, 1)
+        ):
+            yield (OBLIQUE, width, 20, dark, pattern, "empty")
+        return
     seed = {"choose": 17, "report": 53}[phase]
     for width, yaw, dark, pattern in itertools.product(
         (70, 80, 90, 100), (0, 20), (0, 1), (0, 1)
@@ -98,7 +105,7 @@ def tag(scene, clean):
     return "_".join(map(str, (*scene, int(clean))))
 
 
-def path(yaw, scan=False):
+def path(yaw, scan=False, oblique=False):
     if scan:
         x = np.array([-0.23, 0, 0.23, -0.20, 0, 0.20, 0])
         y = np.array([0.98, 1.08, 1.12, 1.1, 0.91, 0.97, 1])
@@ -109,6 +116,9 @@ def path(yaw, scan=False):
         y = 1 + 0.08 * np.sin(np.pi * t / 3)
         z = np.full(len(t), 1.60)
     heading = np.arctan2(x, z) * 0.65
+    if oblique:
+        x = x - 1.6 * np.tan(np.radians(20))
+        heading = np.arctan2(x, z)
     base = Rotation.from_euler("y", yaw, degrees=True)
     p = CENTER + base.apply(np.c_[x, y, z])
     q = base * Rotation.from_euler("y", heading[:, None])
@@ -181,7 +191,7 @@ def draw(lib, scene, scan):
     cable = ("hvs".index(kind[0]) + 1) if kind in HAZARDS[:6] else 0
     thickness = int(kind[-1]) / 1000 if cable else 0.0
     w, h = (640, 480) if scan else (480, 270)
-    p, q, camera = path(yaw, scan)
+    p, q, camera = path(yaw, scan, seed == OBLIQUE)
     frames = np.empty((len(p), h, w), "u1")
     depths = np.empty(frames.shape, "f")
     for cam, im, z in zip(camera, frames, depths, strict=True):
@@ -289,7 +299,9 @@ def record(lib, root, scene):
     exposed = np.empty_like(raw)
     lib.expose(scene[0], len(p), motion.ctypes, z.ctypes, raw.ctypes, exposed.ctypes)
     for clean in (
-        [False, True] if scene[-1] == "empty" and scene[0] in (17, 53) else [False]
+        [False, True]
+        if scene[-1] == "empty" and scene[0] in (17, 53, OBLIQUE)
+        else [False]
     ):
         rec.feed = raw if clean else hevc(exposed)
         wire = io.BytesIO()
@@ -356,8 +368,8 @@ if __name__ == "__main__":
     if sys.argv[2] == "choose":
         build(root)
         phases = ("choose", "report")
-    elif sys.argv[2] == "report" and (root / "selection.json").exists():
-        phases = ("report",)
+    elif sys.argv[2] in ("report", "angle") and (root / "selection.json").exists():
+        phases = (sys.argv[2],)
     else:
         raise SystemExit("choose first")
     lib = ct.CDLL(str(root / "camera.so"))
