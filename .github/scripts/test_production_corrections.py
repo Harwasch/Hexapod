@@ -134,6 +134,8 @@ class ProductionCorrectionsTests(unittest.TestCase):
     def test_models_are_rebuilt_by_scan(self):
         _, outputs = self.plan(correction="rebuild-scan")
         self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.rebuild_scan", f" --scan {EPOCH}"))
+        _, outputs = self.plan(correction="show-model")
+        self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.show_model", f" --build {EPOCH}"))
 
     def test_undo_is_only_for_corrections_that_have_one(self):
         job = {"correction": "photo-poses", "undo": "true"}
