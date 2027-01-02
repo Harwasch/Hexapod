@@ -6,6 +6,7 @@ import statistics
 import sys
 from pathlib import Path
 
+import position_notice
 import exits
 import wall_mode
 
@@ -75,7 +76,7 @@ def main():
     median, current, minimum, worst = metrics
 
     def show(*args):
-        print(*args, "· walls", kind)
+        print(*args, "· walls", kind, "·", position_notice.WARNING)
 
     show(
         f"Simulated · real tracker 70fe4e803 · realistic readings · {before[0]['G'][:9]} → {after[0]['G'][:9]}"

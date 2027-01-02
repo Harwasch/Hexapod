@@ -12,6 +12,8 @@ scorable trials**, all during landing. It touched down outside the confirmed
 radius 54 times in 118 landings. Old guard `1d917cd54` had 55 contacts in
 127 trials and 82 outside in 110 landings. Neither result establishes safety.
 
+**Simulated DroneTracker · position easier than real**
+
 ## Original observations with guard 1d917cd54
 
 **Measure residual motion during hover and lost tracking first.** Both

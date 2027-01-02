@@ -1,5 +1,7 @@
 # Simulated home coverage
 
+**Simulated DroneTracker · position easier than real**
+
 **The extended tour covered 99.23% of the reachable start-room surface
 and 99.44% of the home at home:3.** This is the truth-assisted ceiling E.
 The guarded route still has to earn its coverage with the measured map.

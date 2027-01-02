@@ -100,6 +100,7 @@ final class RouteTrace {
   }
 
   struct Step: Encodable {
+    let positionWarning = PositionNotice.warning
     let search: Search?
     let i: Int
     let routeHome, path: [P]?

@@ -121,6 +121,8 @@ def test_native_terms_must_reconstruct_native_and_swift_bounds(tmp_path):
     eligible, terms = anchored(tmp_path, [t])
     assert eligible == len(terms) == 1
     assert terms[0]["range"] == pytest.approx(9 * 0.008 / math.sqrt(6))
+    path.write_text(",".join(map(str, line)) + ",position easier than real")
+    assert anchored(tmp_path, [t]) == (eligible, terms)
     line[6] = 4
     path.write_text(",".join(map(str, line)))
     assert anchored(tmp_path, [t]) == (1, [])

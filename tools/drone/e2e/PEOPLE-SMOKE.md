@@ -1,5 +1,7 @@
 # Simulated people, short Linux checks
 
+**Simulated DroneTracker · position easier than real**
+
 Each scenario flew once at harness `594a12eeb`, simulator `4fa974f85`, guard
 `1d917cd54`, tracker `165ab6ec4`, explorer `f66b93ba7`, ground `829b2b1cb`,
 realistic readings, own walls, dark thin objects, follow and yes:4. All took off.

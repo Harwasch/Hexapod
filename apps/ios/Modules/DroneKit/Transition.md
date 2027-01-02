@@ -1,5 +1,7 @@
 # Direction changes in FlightGuard
 
+**Simulated DroneTracker · position easier than real**
+
 ## Before changing the guard
 
 F’s original simulated home flight used the real DroneTracker and 836 pictures.

@@ -39,7 +39,7 @@ extern "C" DTResult __wrap_dt_track(DTState *s, DTLens lens, const uint8_t *y, d
   }
   double detail = std::min(1., std::min(gx, gy) * 9 / (2.5 * view.image.pixels.size()));
   int written = std::fprintf(
-      file, "%.17g,%.17g,%.17g,%d,%d,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n",
+      file, "%.17g,%.17g,%.17g,%d,%d,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,position easier than real\n",
       t, result.error, result.confidence, result.support, cells, int(s->mapped), range,
       s->spinError, s->drift, s->disagreement, s->triangulatedSigma, dt_floor(s), detail,
       s->retention, k.fx);

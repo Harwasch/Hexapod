@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
+import position_notice
 from evidence import EFFECTS, PASSAGES, controls, fmt, rows, scenarios
 from PIL import Image, ImageDraw, ImageFont
 from refusals import report as refusal_report
@@ -457,7 +458,7 @@ def main(root):
         annotate(data, raw, decoded)
         with (root / (name + ".jsonl")).open("w") as f:
             for row in data:
-                print(json.dumps(row, allow_nan=False, separators=(",", ":")), file=f)
+                print(json.dumps(dict(row, positionWarning=position_notice.WARNING), allow_nan=False, separators=(",", ":")), file=f)
         detail.extend(
             [f"{name.title()} handoff — {outcome.get('delivery', 'legacy')}", ""]
         )
@@ -526,7 +527,7 @@ def main(root):
         "Visual attribution is diagnostic. First check paired camera recoveries where measured. Then check C's periodic detector and simulated glare, then at most 25 BRIEF corners (C requires confidence above 0.5, support divided by 50), then at least 3° of view rotation under 3 cm travel in the preceding 0.5 s. Glass and doorway passages are tested separately. The autonomous texture row measures glare or periodicity only. Remaining failures stay unresolved. A spell starts at the first missing lock after a lock, including a missing packet, and ends on the next lock. Yaw uses the same 3° window. Loss links show decoded luma, or raw for a missing picture. No pose means no measurable error.",
         "",
     ]
-    (root / "loss.md").write_text("\n".join(lines))
+    (root / "loss.md").write_text(position_notice.markdown("\n".join(lines)))
 
 
 if __name__ == "__main__":

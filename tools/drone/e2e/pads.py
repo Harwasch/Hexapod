@@ -8,6 +8,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
+
 SITES = ("factory-centre", "factory", "ranch", "home")
 SEEDS = range(2, 7)
 SETUPS = ("box", "floor", "crouch", "both", "reference")
@@ -204,7 +206,7 @@ def report(root):
     for site in SITES:
         for setup in SETUPS:
             rows = [score(root / setup / f"{site}-{seed}.jsonl") for seed in SEEDS]
-            results[f"{site}/{setup}"] = rows
+            results[f"{site}/{setup}"] = position_notice.records(rows)
             totals.append(
                 [
                     site,
@@ -265,7 +267,7 @@ def report(root):
     findings = root / "findings.md"
     if findings.exists():
         parts[2:2] = [findings.read_text().strip(), ""]
-    (root.parent / "pads.md").write_text("\n".join(parts))
+    (root.parent / "pads.md").write_text(position_notice.markdown("\n".join(parts)))
 
 
 def palm_report(root):
@@ -348,7 +350,7 @@ def palm_report(root):
         "Assumed 16.5 s spin ending at the launch point, 2 s held at 110–140 cm, 0.4 m/s vertical ascent to 130 cm above release. Lateral sway 22 mm at 0.40 Hz plus 2 mm at 7.3 Hz, yaw ±0.029 rad and pitch tremor ±0.008 rad. Motion tapers in the last quarter second. Crouched torso, sleeve and palm are opaque boxes lowering in 0.6 s. No rotor interaction, link or codec. Optical centre at body centre. Synthetic handheld drift, range scatter, noise and rolling exposure. No real palm-launch validation.",
         "",
     ]
-    (root.parent / "palm.md").write_text("\n".join(report))
+    (root.parent / "palm.md").write_text(position_notice.markdown("\n".join(report)))
 
 
 if __name__ == "__main__":

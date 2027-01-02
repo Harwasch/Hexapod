@@ -1,5 +1,9 @@
 # Simulated scan integration
 
+**Simulated DroneTracker · position easier than real**
+
+See the [controlled position replay](POSITION.md) for the warning and its scope.
+
 ## One guarded scan in the CPU container
 
 Use a full clone, Swift 6.2 on Linux, zlib headers and Python with PyAV

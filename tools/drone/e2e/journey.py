@@ -9,6 +9,7 @@ from fractions import Fraction
 from itertools import zip_longest
 from pathlib import Path
 
+import position_notice
 import batch
 import wall_mode
 
@@ -135,6 +136,7 @@ def finish(folder, pilot, failed):
         "archive": archive,
         "passed": bool(not failed and complete and selected and "scan" in actions),
     }
+    result["positionWarning"] = position_notice.WARNING
     (folder / "journey.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result), flush=True)
     return result

@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import position_notice
 import assumptions
 import picture_audit
 import rescore
@@ -66,7 +67,7 @@ def run(pilot, trace, degrees, old):
         submitted = [r for r in rows[41:] if r["submitted"]]
         images = np.fromfile(gray, "u1").reshape(140, *picture_audit.SHAPE)
         measures = list(picture_audit.measure(picture_audit.codec(images)))[41:]
-        return dict(degrees=degrees, legacy=old, initial=rows[40]["lock"], submitted=len(submitted),
+        return dict(positionWarning=position_notice.WARNING, degrees=degrees, legacy=old, initial=rows[40]["lock"], submitted=len(submitted),
                     locks=sum(r["lock"] for r in submitted), optics=picture_audit.summary(measures))
 
 

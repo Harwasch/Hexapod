@@ -2,6 +2,8 @@ import DroneKit
 import DroneSimulated
 import Foundation
 
+enum PositionNotice { static let warning = "position easier than real" }
+
 extension SpinScan {
   static let walkingBound = 0.06
   /// C seeds landmarks from fixed spin frames. It receives no per-frame

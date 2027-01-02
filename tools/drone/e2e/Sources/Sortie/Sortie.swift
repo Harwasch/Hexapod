@@ -61,6 +61,7 @@ extension WebAnswer {
 }
 
 struct Sample: Encodable {
+  let positionWarning = PositionNotice.warning
   let tracker = "DroneTracker"
   let id: String
   let telemetry: Telemetry
@@ -410,6 +411,7 @@ func replayWall(_ site: Site, directory: String) async throws {
     let telemetry: Telemetry
   }
   struct Result: Encodable {
+    let positionWarning = PositionNotice.warning
     let id: String
     let lock: Bool
   }

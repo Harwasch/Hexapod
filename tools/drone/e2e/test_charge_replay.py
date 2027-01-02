@@ -13,6 +13,7 @@ def test_replay_compares_every_field_including_land():
         return verify([json.dumps(r).encode() for r in saved], map(json.dumps, rows))
 
     assert compare(replay)[:2] == (2, 8.05)
+    assert compare([r | {"positionWarning": "position easier than real"} for r in replay]) == compare(replay)
     for bad in [saved, replay[:1], [replay[0] | {"extra": 1}, replay[1]],
                 [replay[0], replay[1] | {"time": 8.0}]]:
         with pytest.raises(ValueError):

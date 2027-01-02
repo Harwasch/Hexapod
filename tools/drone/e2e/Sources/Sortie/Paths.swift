@@ -129,6 +129,7 @@ struct PathSample: Codable {
 }
 
 private struct Control: Encodable {
+  let positionWarning = PositionNotice.warning
   let n: Int
   let time: Double
   let sensor: SensorReading

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import position_notice
 from evidence import rows
 from loss import FONT
 from metre import (
@@ -628,7 +629,7 @@ def report(root):
         "These are real closed-loop simulated trials with the unmodified guard. Physical fixtures change the rendered walls and spin. A launch, brief translation or successful swept-box test cannot establish a completed scan or the five consecutive room passes required by BENCH. The smallest operational room and doorway remain unproven without sustained closed-loop passage and coverage.",
     ]
     lines.extend(["", (Path(__file__).parent / "metre/CONTRACT.md").read_text()])
-    (root.parent / "metre.md").write_text("\n".join(lines) + "\n")
+    (root.parent / "metre.md").write_text(position_notice.markdown("\n".join(lines)) + "\n")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import json
 import math
 from statistics import median
 
+import position_notice
 from evidence import rows
 
 
@@ -160,7 +161,7 @@ def measurements(root):
                 "reason": t["reason"],
                 "action": t["action"],
             }
-            print(json.dumps(entry, allow_nan=False, separators=(",", ":")), file=f)
+            print(json.dumps(dict(entry, positionWarning=position_notice.WARNING), allow_nan=False, separators=(",", ":")), file=f)
             if "n" in t:
                 if t["n"] != len(pictures):
                     raise ValueError("Exposure order")
@@ -260,7 +261,8 @@ def anchored(root, ticks):
     # the native error and the final Swift bound to close independently.
     with (root / "terms.csv").open() as file:
         records = {
-            float(line[0]): list(map(float, line[1:])) for line in csv.reader(file)
+            float(line[0]): list(map(float, line[1:-1] if line[-1] == position_notice.WARNING else line[1:]))
+            for line in csv.reader(file)
         }
     result = []
     total = 0
@@ -326,7 +328,7 @@ def anchored(root, ticks):
         )
     with (root / "anchored.jsonl").open("w") as f:
         for row in result:
-            print(json.dumps(row, allow_nan=False), file=f)
+            print(json.dumps(dict(row, positionWarning=position_notice.WARNING), allow_nan=False), file=f)
     return total, result
 
 

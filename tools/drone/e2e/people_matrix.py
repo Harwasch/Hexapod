@@ -7,6 +7,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
 import batch
 import exits
 
@@ -60,7 +61,7 @@ def baseline(out, scenarios, keys):
         lines += ["", "Records incomplete. Check worker logs and rerun missing cases."]
     if broken:
         lines += ["", "INVALID flights, left out of every count:", "", *broken]
-    (out / "baseline.md").write_text("\n".join(lines) + "\n")
+    (out / "baseline.md").write_text(position_notice.markdown("\n".join(lines)) + "\n")
     return incomplete
 
 

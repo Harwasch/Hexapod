@@ -194,7 +194,8 @@ struct PadStudy {
     let error, bound: Double?
   }
 
-  struct Run: Codable {
+  struct Run: Encodable {
+    let positionWarning = PositionNotice.warning
     let target: Int
     let readings: String
     let start: String

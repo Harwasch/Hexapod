@@ -3,6 +3,8 @@
 import json
 import re
 
+import position_notice
+
 MODES = ("same", "own")
 SIMULATOR = "f302b3e0a8124de5c92528189163a55ecbfd8cf9"
 
@@ -63,4 +65,4 @@ def label(text, kind):
             table = False
             if line.strip():
                 rows[i] = line + f" · walls {kind}"
-    return "\n".join(rows)
+    return position_notice.markdown("\n".join(rows))

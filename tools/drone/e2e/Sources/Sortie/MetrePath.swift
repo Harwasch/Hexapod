@@ -49,6 +49,7 @@ struct MetrePath {
     }
   }
   struct Observation: Encodable {
+    let positionWarning = PositionNotice.warning
     let n: Int
     let region: Bool
     let time, now: Double

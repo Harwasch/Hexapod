@@ -7,6 +7,7 @@ import statistics
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
 import assumptions
 import batch
 import ceilings
@@ -187,8 +188,8 @@ def report(root, records):
         for r in other:
             lines.append(f"| {flight_label(r)} | {r['home_surface']:.3%} | "
                          f"{r['home_coarse']:.3%} | {r['home_close']:.3%} |")
-    (root / "sensitivity.json").write_text(json.dumps(dict(rows=rows, wind=winds, flights=records), indent=2))
-    (root / "sensitivity.md").write_text("\n".join(lines) + "\n")
+    (root / "sensitivity.json").write_text(json.dumps(dict(positionWarning=position_notice.WARNING, rows=rows, wind=winds, flights=records), indent=2))
+    (root / "sensitivity.md").write_text(position_notice.markdown("\n".join(lines)) + "\n")
 
 
 def run(root, seconds, jobs, proof):

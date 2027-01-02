@@ -1,5 +1,7 @@
 # DroneTrack
 
+**Simulated DroneTracker · position easier than real**
+
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.
 The camera rotates about body right. `DroneTracker(cameraOffset: [0, 0, -0.09])`
 models a lens 9 cm forward, rotating with the gimbal around the body centre.

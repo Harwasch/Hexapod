@@ -116,6 +116,7 @@ struct SurveyRoute {
 }
 
 private struct SurveyFrame: Encodable {
+  let positionWarning = PositionNotice.warning
   let n, leg: Int
   let time: Double
   let body, camera: Pose
@@ -147,6 +148,7 @@ private struct SurveyFrame: Encodable {
 }
 
 private struct SurveyResult: Encodable {
+  let positionWarning = PositionNotice.warning
   let assumptions = Trial.record
   let tracker = "DroneTracker"
   let readings = AircraftReadings.Mode.selected.rawValue

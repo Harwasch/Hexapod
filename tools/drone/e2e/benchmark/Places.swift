@@ -127,7 +127,7 @@ private struct SpotFrame: Codable {
         let p = tracker.track(image, telemetry: sample)
         let error = p.body.map { ($0.position - spin.launch.position).norm } ?? .nan
         csv +=
-          "\(seed),\(spot),0,\(n-35),\(image.time),0,\(p.usableLock ? 1:0),\(error),\(p.positionBound(age:0)),nan,\(3*p.velocityError),\(p.state.rawValue)\n"
+          "\(seed),\(spot),0,\(n-35),\(image.time),0,\(p.usableLock ? 1:0),\(error),\(p.positionBound(age:0)),nan,\(3*p.velocityError),\(p.state.rawValue),\(PositionNotice.warning)\n"
       }
     }
     for (n, row) in rows.enumerated() where row.i >= 35 {
@@ -141,14 +141,14 @@ private struct SpotFrame: Codable {
       let error = p.body.map { ($0.position - truth).norm } ?? .nan
       let speed = p.velocity?.norm ?? .nan
       csv +=
-        "\(seed),\(spot),\(cold ? 1:0),\(i-35),\(row.time),\(yaw),\(p.usableLock ? 1:0),\(error),\(p.positionBound(age:0)),\(speed),\(3*p.velocityError),\(p.state.rawValue)\n"
+        "\(seed),\(spot),\(cold ? 1:0),\(i-35),\(row.time),\(yaw),\(p.usableLock ? 1:0),\(error),\(p.positionBound(age:0)),\(speed),\(3*p.velocityError),\(p.state.rawValue),\(PositionNotice.warning)\n"
     }
     return csv
   }
   static func main() async throws {
     let a = CommandLine.arguments
     guard a.count == 6, let count = Int(a[5]), (1...40).contains(count) else { exit(2) }
-    var csv = "seed,spot,cold,i,time,yaw,lock,error,bound,speed,speedLimit,state\n"
+    var csv = "seed,spot,cold,i,time,yaw,lock,error,bound,speed,speedLimit,state,positionWarning\n"
     for n in 0..<count {
       for cold in [true, false] {
         csv += try await test(

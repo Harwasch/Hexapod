@@ -1,5 +1,7 @@
 # Simulated survey
 
+**Simulated DroneTracker · position easier than real**
+
 ## Tracker validation
 
 ScanSim runs a fitted tracker model. The recorded replay test below runs

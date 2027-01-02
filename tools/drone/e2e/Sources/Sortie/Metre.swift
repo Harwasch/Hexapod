@@ -20,6 +20,7 @@ final class MetreLog {
   }
 
   struct Sample: Encodable {
+    let positionWarning = PositionNotice.warning
     let time: Double
     let position, velocity: P
     let yaw: Double
@@ -32,6 +33,7 @@ final class MetreLog {
   }
 
   struct Tick: Encodable {
+    let positionWarning = PositionNotice.warning
     let n: Int?
     let now: Double
     let truth, capture: Sample?
@@ -58,6 +60,7 @@ final class MetreLog {
   // A long requested stop can be disallowed by the speed cap alone.
   // Inspect the map on exactly the directions that did return translation.
   struct Probe: Encodable {
+    let positionWarning = PositionNotice.warning
     let index: Int
     let cap: Double
     let asked: Double

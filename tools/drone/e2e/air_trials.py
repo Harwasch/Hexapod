@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
 import assumptions
 import batch
 import ceilings
@@ -84,7 +85,7 @@ def fly(root, guard, onset, budget):
         if not folder.exists():
             batch.fly(base, f"homes:{home}", 30, scan_person="follow", land_person="none",
                       ceiling=sensitivity.ARMS[arm], inputs=base / "inputs.json", timeout_seconds=DEADLINE)
-        print(round(time.monotonic() - start), result(case), flush=True)
+        print(round(time.monotonic() - start), position_notice.WARNING, result(case), flush=True)
 
     group = list(cases(root, guard, onset))
     for base, _, _, gust, speed, arm, _ in group[::2]:
@@ -107,7 +108,7 @@ def fly(root, guard, onset, budget):
 
 def table(root):
     rows = [result(case) for guard in GUARDS for start in ONSET for case in cases(root, guard, start)]
-    (root / "through.json").write_text(json.dumps(rows, indent=2))
+    (root / "through.json").write_text(json.dumps(position_notice.records(rows), indent=2))
     lines = []
     for guard in GUARDS.values():
         lines.extend([f"### Through touchdown with guard {guard}", "",
@@ -125,7 +126,7 @@ def table(root):
                 fields += [" / ".join(f"{v * 100:.2f}" for v in r["scores"][i:i + 3]) for i in (0, 3)]
             lines.append("| " + " | ".join(map(str, fields)) + " |")
         lines.append("")
-    return "\n".join(lines)
+    return position_notice.markdown("\n".join(lines))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
 import batch
 import sensitivity
 import wall_mode
@@ -150,8 +151,8 @@ def compare(root):
         lines.append("")
     if len({r["inventory"] for r in results}) != 1:
         raise ValueError("Mixed inventories")
-    (root / "comparison.json").write_text(json.dumps(results, indent=2))
-    (root / "comparison.md").write_text("\n".join(lines))
+    (root / "comparison.json").write_text(json.dumps(position_notice.records(results), indent=2))
+    (root / "comparison.md").write_text(position_notice.markdown("\n".join(lines)))
 
 
 if __name__ == "__main__":

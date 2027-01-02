@@ -1,5 +1,7 @@
 # Indoor pilot pictures and tracker controls
 
+**Simulated DroneTracker · position easier than real**
+
 ## Current comparison against d310ba9a5
 
 On the stationary factory, **76.8%** of descriptors matched between

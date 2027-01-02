@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import position_notice
 import doors
 import exits
 import wall_mode
@@ -453,14 +454,14 @@ def analyze(folder, *, required=False):
                 raise ValueError("Missing veto evidence")
             else:
                 row["comparison"] = evidence(t, cause)
-            print(json.dumps(row, allow_nan=False), file=blocks)
+            print(json.dumps(dict(row, positionWarning=position_notice.WARNING), allow_nan=False), file=blocks)
             result.blocks[cause].append(row)
     if owner:
         owner.finish()
     if first is None or pending is not None:
         raise ValueError("Missing trace or unmatched veto")
     (folder / "losses.json").write_text(
-        json.dumps(result.spells, allow_nan=False, indent=2)
+        json.dumps(position_notice.records(result.spells), allow_nan=False, indent=2)
     )
     return result
 

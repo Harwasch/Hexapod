@@ -16,6 +16,7 @@ import cv2
 import httpx
 import numpy as np
 from buildup.geometry import Frame
+import position_notice
 from preview import K, place_area, place_pose, receipt_for_survey, registered
 
 HERE = Path(__file__).resolve().parent
@@ -458,6 +459,7 @@ def run(root, site, mode):
             timeline, samples = load_run(directory)
             row = score(timeline, samples)
             row.update(
+                positionWarning=position_notice.WARNING,
                 sent=sent,
                 status=status,
                 answered=(directory / "answered.json").exists(),

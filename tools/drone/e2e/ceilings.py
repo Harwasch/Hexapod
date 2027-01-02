@@ -4,6 +4,7 @@ import json
 import math
 from collections import Counter
 
+import position_notice
 import exits
 
 WARNING = "CEILING, not a result"
@@ -196,10 +197,10 @@ def report(root, keys, arm):
             [(v["flight"], v["blur"]) for v in rows if v.get("blur")]
         )
     (root / "ceiling-report.json").write_text(
-        json.dumps(rows, indent=2, allow_nan=False) + "\n"
+        json.dumps(position_notice.records(rows), indent=2, allow_nan=False) + "\n"
     )
     lines += exits.tables(root / key.replace(":", "-") for key in keys)
-    text = "\n".join(lines) + "\n"
+    text = position_notice.markdown("\n".join(lines) + "\n")
     (root / "ceiling.md").write_text(text)
     print(text, flush=True)
     return any("invalid" in v or v["contact"] or not v["batteries"] for v in rows)

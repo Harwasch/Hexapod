@@ -7,6 +7,7 @@ import math
 import sys
 from pathlib import Path
 
+import position_notice
 import exits
 import wall_mode
 
@@ -307,7 +308,7 @@ def report(root):
         for key in ("body", "margin"):
             totals[key] += len(record[key])
         path = folder / "thin-clearance.json"
-        path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")
+        path.write_text(json.dumps(dict(record, positionWarning=position_notice.WARNING), indent=2, allow_nan=False) + "\n")
         for name, obj in record["objects"].items():
             lines.append(
                 f"| [{folder.name}]({path.relative_to(root)}) | {record['walls']} | {record['thin']} | {name} | {obj['gap']:.5f} | {obj['time']:.3f} | {len(obj['body'])} | {len(obj['margin'])} | {record['sweeps']} |"
@@ -319,8 +320,8 @@ def report(root):
         *exits.tables(folders),
     ]
     path = root / "thin-clearance.md"
-    path.write_text("\n".join(lines) + "\n")
-    print("\n".join([str(path), *lines[summary:]]))
+    path.write_text(position_notice.markdown("\n".join(lines)) + "\n")
+    print(position_notice.markdown("\n".join([str(path), *lines[summary:]])))
     return bool(bad)
 
 
@@ -380,7 +381,7 @@ def paired(root):
                 f"| {mode} | {name} | {gap:.5f} | [home-{seed}]({mode}/home-{seed}/thin-clearance.json) | {body} | {margin} | {total} |"
             )
     path = root / "thin-pairs.md"
-    path.write_text("\n".join(rows) + "\n")
+    path.write_text(position_notice.markdown("\n".join(rows)) + "\n")
     print(path)
 
 

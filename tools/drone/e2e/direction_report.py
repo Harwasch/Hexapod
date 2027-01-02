@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from pathlib import Path
 
+import position_notice
 from direction import cases
 from loss import FONT
 from PIL import Image, ImageDraw, ImageFont
@@ -735,7 +736,7 @@ def report(root, finished_only=False):
             )
         results.append(r)
     results.sort(key=lambda r: (r["site"].startswith("factory"), r["site"], r["arm"]))
-    (root / "summary.json").write_text(json.dumps(results, indent=2, allow_nan=False))
+    (root / "summary.json").write_text(json.dumps(position_notice.records(results), indent=2, allow_nan=False))
     if not results:
         raise ValueError("No completed flights")
     sites = Counter(r["site"] for r in results)
@@ -794,7 +795,7 @@ def report(root, finished_only=False):
     finding = root / "findings.md"
     if finding.exists():
         parts[2:2] = [finding.read_text().strip(), ""]
-    (root.parent / "direction.md").write_text("\n".join(parts) + "\n")
+    (root.parent / "direction.md").write_text(position_notice.markdown("\n".join(parts)) + "\n")
 
 
 if __name__ == "__main__":

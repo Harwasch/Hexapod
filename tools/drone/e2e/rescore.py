@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 
+import position_notice
 import compare
 import exits
 import wall_mode
@@ -397,6 +398,7 @@ def replay(folder, binary, cache_dir=None, use_cache=True, legacy_room=False):
         expected = {"room": outcome["blur"]["room"]} if data["roomOnly"] else outcome["blur"]
         if results.get("blur") != expected:
             raise ValueError("Blur pair counts differ from the recorded flight")
+    results["positionWarning"] = position_notice.WARNING
     (folder / (VERSION + ".json")).write_text(
         json.dumps(results, indent=2, allow_nan=False) + "\n"
     )
@@ -553,7 +555,7 @@ def main():
                 if not rows:
                     errors.append(f"No scorable homes under {root}")
                 failed |= bool(errors)
-                report = "\n".join(table(rows) + blur_table(blur_rows) + errors) + "\n"
+                report = position_notice.markdown("\n".join(table(rows) + blur_table(blur_rows) + errors)) + "\n"
                 if root.is_dir():
                     (root / (VERSION + ".md")).write_text(report)
                 print(report)

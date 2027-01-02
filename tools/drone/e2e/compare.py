@@ -383,6 +383,7 @@ def build(
     ground=None,
     owner=False,
     tests=False,
+    observe=None,
 ):
     root = work / "Sources"
     if guard:
@@ -395,6 +396,8 @@ def build(
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if observe is not None:
+        observe(root)
     if "var possibleObstacles:" in (root / "DroneKit/Seams.swift").read_text():
         flags.extend(["-Xswiftc", "-DSORTIE_OBSTACLE_WARNINGS"])
     # Join the harness adapter only to the disposable build. The original

@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import fmean, median
 
+import position_notice
 import compare
 import numpy as np
 import wall_mode
@@ -84,10 +85,11 @@ def observe(probe, folder, n):
                 "cells",
                 "reflected",
                 "search",
+                "positionWarning",
             ]
         )
         for key, row in rows.items():
-            writer.writerow([folder.name, *key, *row])
+            writer.writerow([folder.name, *key, *row, position_notice.WARNING])
     return rows
 
 
@@ -194,7 +196,7 @@ def report(out, data, scores, count):
         *detail,
         "",
     ]
-    text = "\n".join(lines)
+    text = position_notice.markdown("\n".join(lines))
     (out / "summary.md").write_text(text)
     print(text, flush=True)
     return failed

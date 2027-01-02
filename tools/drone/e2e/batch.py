@@ -18,6 +18,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import position_notice
 import activity
 import async_frames
 import ceilings
@@ -642,7 +643,7 @@ def score(folder):
                 beyond += ratio > 1
     with (folder / "coverage.jsonl").open("w") as stream:
         for event in progress:
-            print(json.dumps(event, allow_nan=False), file=stream)
+            print(json.dumps(dict(event, positionWarning=position_notice.WARNING), allow_nan=False), file=stream)
     return {
         **outcome,
         **precision.precision(

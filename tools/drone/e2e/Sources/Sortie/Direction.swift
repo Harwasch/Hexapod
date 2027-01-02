@@ -57,6 +57,7 @@ final class DirectionLog {
   }
 
   struct Tick: Encodable {
+    let positionWarning = PositionNotice.warning
     var driftProbe: DriftProbe?
     var ceiling: String?
     var tourIndex: Int?
@@ -479,6 +480,7 @@ struct LandingAudit: Encodable {
 /// Keep the selected inequality in its original units. A guard rejection
 /// before any map call is observable as a count, never as zero metres free.
 struct Veto: Encodable {
+  let positionWarning = PositionNotice.warning
   let i: Int
   let cause, measure, unit: String
   let value: Double

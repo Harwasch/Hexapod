@@ -5,6 +5,7 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import position_notice
 from evidence import fmt
 
 LATTICE = {
@@ -309,4 +310,4 @@ def report(folder: Path, data, image):
             lines.append(
                 f"| [{r['n']}]({name}) | {', '.join(f['conditions'])} | {key[1]} | {key[2]} · {r['phase']} · {key[4]} · {key[3]} | {vec(f['position'])} | {vec(r['velocity'])} · {r['turn']:.3f} · {round(f['pitch'], 3) if 'pitch' in f else '—'} | {vec(f.get('visual'))} / {vec(f.get('controller'))} | {geometry(f)} | {proof} |"
             )
-    (folder / "refusals.md").write_text("\n".join(lines) + "\n")
+    (folder / "refusals.md").write_text(position_notice.markdown("\n".join(lines)) + "\n")

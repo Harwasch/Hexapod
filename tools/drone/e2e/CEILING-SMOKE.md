@@ -1,5 +1,7 @@
 # CEILING, not a result · simulated home 3
 
+**Simulated DroneTracker · position easier than real**
+
 ## Extended tour · one simulated battery
 
 Harness `cdd8a4052` ran the full tour with explorer `f66b93ba7` and the

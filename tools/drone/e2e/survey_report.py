@@ -5,6 +5,7 @@ import math
 from itertools import groupby
 from statistics import fmean, median
 
+import position_notice
 import exits
 import losses
 import precision
@@ -182,7 +183,7 @@ def score(folder, pairing=None):
     revisits, supported = precision.recovery(data, rows)
     with (folder / "errors.jsonl").open("w") as file:
         for r in rows:
-            print(json.dumps(r, allow_nan=False), file=file)
+            print(json.dumps(dict(r, positionWarning=position_notice.WARNING), allow_nan=False), file=file)
     total = stats(rows)
     moved = sum("along" in r for r in rows)
     travel = sum(

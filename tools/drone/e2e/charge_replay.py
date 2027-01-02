@@ -5,11 +5,17 @@ import hashlib
 import json
 from pathlib import Path
 
+from position_notice import WARNING
+
 
 def verify(saved, replay):
     digest = hashlib.sha256()
     for i, (left, right) in enumerate(zip(saved, replay)):
         expected, actual = json.loads(left), json.loads(right)
+        # Old ticks predate the suitability notice. Compare all flight fields.
+        for row in (actual, expected):
+            if row.pop("positionWarning", WARNING) != WARNING:
+                raise ValueError("Unknown position notice")
         charge = actual.pop("charge", None)
         if not charge or expected["i"] != i or expected != actual:
             raise ValueError(f"Missing charges or different tick {i}")
@@ -27,4 +33,4 @@ if __name__ == "__main__":
     parser.add_argument("replay", type=Path)
     args = parser.parse_args()
     with (args.saved / "ticks.jsonl").open("rb") as old, (args.replay / "ticks.jsonl").open("rb") as new:
-        print(json.dumps(verify(old, new), indent=2))
+        print(json.dumps(dict(positionWarning=WARNING, replay=verify(old, new)), indent=2))

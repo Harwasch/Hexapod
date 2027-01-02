@@ -52,7 +52,8 @@ def test_every_result_row_carries_its_wall_mode_and_links_still_work(tmp_path):
         "# Simulated\n\n| Flight |\n|---|\n| [home](home/log) |\n| second |\n\nSAFETY FAIL",
         "own",
     ).splitlines()
-    assert rows[2:6] == [
+    assert "position easier than real" in rows[2]
+    assert rows[4:8] == [
         "| Flight | Walls |",
         "|---| --- |",
         "| [home](home/log) | own |",

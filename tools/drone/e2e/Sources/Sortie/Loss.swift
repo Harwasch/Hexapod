@@ -181,6 +181,7 @@ struct LaunchProbe: Encodable {
 }
 
 private struct Picture: Encodable {
+  let positionWarning = PositionNotice.warning
   let n: Int
   let sensor: SensorReading
   let time: Double
@@ -225,6 +226,7 @@ private final class Pending {
 }
 
 private struct Outcome: Encodable {
+  let positionWarning = PositionNotice.warning
   let assumptions = Trial.record
   var air: Trial.Air?
   var ceiling: String?
