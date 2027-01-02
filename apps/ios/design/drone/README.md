@@ -92,3 +92,7 @@ Rebuild the lighting only when editing the room, with `taskset -c 0,1 nice -n 15
 taskset -c 0,1 nice -n 15 node glide-check.mjs
 taskset -c 0,1 nice -n 15 node glide-review.mjs
 ```
+
+For the silent walkthrough, run `taskset -c 0,1 nice -n 15 node glide-film.mjs` separately.
+It uses the local Playwright FFmpeg binary on Linux. The film adds a simulated texture
+reveal and steps through the return in compressed time. It ends at the landing question.
