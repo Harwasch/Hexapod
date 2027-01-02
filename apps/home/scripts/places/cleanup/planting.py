@@ -57,6 +57,11 @@ def foliage(m, p, v, c, tile):
         * 0.48
         * np.linalg.norm(v)
     )
+    if tile in (6, 7):
+        # The runner fans out along the face rather than into the opening.
+        # Stay in a shallow plane outside the mortar and the pier steps.
+        v[1] = 0.108 * v[1] - 0.013
+        w = unit(np.cross(v, [0, 1, 0])) * 0.46 * np.linalg.norm(v)
     fan(m, p, v, w, c, tile, UP * m.r.uniform(0.018, 0.077))
 
 
@@ -86,12 +91,22 @@ def sapling(m, index, x, y, h, spread):
         size=(42, 139),
         seam=True,
     )
+    # Keep a clear central leader above the lateral shoots.
+    apex = trunk[-1] + xy(a, 0.041, 0.163 * h)
+    m.rod(trunk[-1], apex, [0.006, 0.002], "67573b", 5)
+    m.part("crown0" + str(index))
+    for j in range(4):
+        base = trunk[-1] + (apex - trunk[-1]) * 0.245 * j
+        foliage(
+            m, base, xy(2.39 * j, 0.085, 0.167), color("97aa53"), [1, 4, 5][index - 1]
+        )
+    m.part("stems")
     # Round nursery posts with a broad flexible tie around the sapling.
     theta = 2.31 + 2.7 * index
     for sign in [-1, 1]:
         stake = foot(*(p + xy(theta, 0.361 * sign))[:2])
         m.site(stake, "stake")
-        height = 0.66 * h + 0.026 * sign
+        height = 0.63 * h + 0.026 * sign
         m.tube(
             [stake + z * UP for z in [-0.036, 0.033, height - 0.021, height]],
             [0.034, 0.034, 0.031, 0.027],
@@ -113,15 +128,17 @@ def sapling(m, index, x, y, h, spread):
             m.chart([[q - 0.019 * UP, q + 0.019 * UP] for q in wrap], "455447", "paint")
         m.rod(fixed - 0.022 * UP, fixed + 0.022 * UP, 0.036, "3c4b43", 9)
     # Alternating axils along a crooked leader. Forks shorten near the top.
-    shoots = [15, 16, 11][index - 1]
+    shoots = [12, 13, 10][index - 1]
     phase = 0
     for j in range(shoots):
         t = (j + 0.5) / shoots
-        s = 2.67 + 4.21 * t if index == 3 else 3.25 + 3.67 * t
+        s = 4.23 + 2.57 * t if index == 3 else 4.55 + 2.31 * t
         o = trunk[int(s)] * (1 - s % 1) + trunk[int(s) + 1] * (s % 1)
         theta = a + 2.401 * j + r(-0.45, 0.45)
         length = spread * r(0.62, 1.25) * sin(0.91 + t * 2.18) ** 0.6
-        v = xy(theta, length, h * r(0.035, 0.149) if index == 1 else h * r(0.11, 0.242))
+        v = xy(
+            theta, length, h * r(0.035, 0.149) if index == 1 else h * r(0.072, 0.188)
+        )
         if index == 3:
             v += xy(a, 0.134, 0.144)
         elbow = o + v * 0.48 + xy(theta + 1.57, r(-0.075, 0.075), -0.063)
@@ -150,9 +167,9 @@ def sapling(m, index, x, y, h, spread):
                 foliage(
                     m,
                     q if k else base,
-                    unit(d) * r(0.21, 0.387)
+                    unit(d) * r(0.219, 0.379)
                     if index == 1
-                    else unit(d) * r(0.262, 0.42),
+                    else unit(d) * r(0.236, 0.409),
                     hue * r(0.76, 1.22),
                     [phase % 3, 3 + phase % 2, 5][index - 1],
                 )
@@ -161,7 +178,7 @@ def sapling(m, index, x, y, h, spread):
 def vine(m):
     m.part("grape")
     r = m.r.uniform
-    for i, x in enumerate([3.57, 3.97, 6.51, 6.76, 6.9]):
+    for i, x in enumerate([3.68, 4.01, 6.36, 6.57, 6.71]):
         p = foot(x, LINE - 0.392)
         m.site(p, "grape")
         pts = [p]
@@ -170,17 +187,26 @@ def vine(m):
             q = np.array(
                 [
                     x + 0.13 * sin(19 * t + 3 * i) + (0.48 if i < 2 else -0.275) * t**3,
-                    LINE - 0.35 + 0.034 * cos(9 * t + j),
+                    LINE - 0.248 - 0.009 * cos(9 * t + j),
                     t * [2.68, 2.14, 1.89, 1.23, 1.08][i],
                 ]
             )
             pts.append(q)
         m.tube(pts, np.linspace(0.036, 0.009, 22), "5c4933", 6)
         for j, p in enumerate(pts[1:]):
+            if j % 3 == 0:
+                # Tendrils hooked into the mortar beds.
+                m.tube(
+                    [p, p + [0.041, 0.046, 0.024], p + [0.026, 0.109, 0.019]],
+                    [0.005, 0.004, 0.002],
+                    "755535",
+                    4,
+                )
+
             if j < 3 + i % 3:
                 continue
             s = (-1) ** (j + i)
-            v = np.array([s * r(0.19, 0.43), -r(0.09, 0.28), r(-0.07, 0.23)])
+            v = np.array([s * r(0.09, 0.29), -r(0.042, 0.098), r(-0.07, 0.23)])
             q = p + v
             m.rod(p, q, [0.009, 0.003], "686539", 4)
             for k in range(4):
@@ -193,7 +219,7 @@ def vine(m):
                 foliage(
                     m,
                     p + (k / 3) * v,
-                    direction * r(0.18, 0.557),
+                    direction * r(0.18, 0.484),
                     hue * (0.57 + 0.19 * k),
                     6 + k % 2,
                 )
@@ -385,22 +411,51 @@ def grow(m, date):
                         "poppy": "ff9414",
                     }[kind]
                 )
-                s = xy(a0, r(0.284, 0.479))
+                s = xy(a0, r(0.325, 0.522))
                 s[2] = (foot(*(p + s)[:2])[2] - foot(*(p - s)[:2])[2]) * 0.5
                 v = xy(
-                    a0 + 0.5, r(0.014, 0.26), r(0.65, 1.02) if blue else r(0.532, 0.868)
+                    a0 + 0.5, r(0.014, 0.26), r(0.68, 1.04) if blue else r(0.588, 0.913)
                 )
                 p = p - UP * 0.026
                 m.chart(
                     [[q - s, q + s] for q in [p, p + 0.49 * v + UP * 0.049, p + v]],
                     [
                         color("455827"),
-                        hue * 0.61 + color("364630") * 0.36,
+                        hue * 0.76 + color("364630") * 0.24,
                         hue * r(0.88, 1.33),
                     ],
                     "twig",
                     size=15 if blue else 14,
                 )
+
+    # A short sward gives way to the mown metre around the curve.
+    # Keep the sampling apron and the two extra supply footprints clear.
+    m.part("margin")
+    for i in range(822):
+        x, y = r(0.24, 12.75), r(3.39, 7.06)
+        dist = min(path(x, y), np.hypot((x - 8.19) * 0.73, y - 5.72) - 0.86)
+        if dist < r(0.392, 0.69) or mulched(x, y) or max(m.grass_tiles) >= 306:
+            continue
+        if (6.46 < x < 10 and 4.66 < y < 6.88) or (
+            date == "sim"
+            and (
+                (3.96 < x < 5.51 and y > 5.77) or (0.86 < x < 1.82 and 4.14 < y < 5.07)
+            )
+        ):
+            continue
+        p = foot(x, y)
+        m.site(p, "verge")
+        height = r(0.21, 0.61) * min(1, dist * 0.84)
+        if 3.77 < y < 6.97:
+            height *= (1.28 if x < 6 or x > 10.7 else 0.72) if date != "sim" else 0.35
+        grass(foot, m, p, height, i % 9 == 0, i % 4 == 0, single=i % 4 != 1)
+    # Sun on the upper leaves and grasses. Keep the darker bases and
+    # shaded stems. The evening uses the same albedo under its own light.
+    for start, n, k, mat, _ in m.charts:
+        if mat in ("leaf", "twig"):
+            for j in range(start, start + n * k):
+                t = ((j - start) // k) / max(1, n - 1)
+                m.colors[j] = m.colors[j] * (1 + t * np.array([0.143, 0.124, 0.08]))
 
 
 def annual(m, p, kind):

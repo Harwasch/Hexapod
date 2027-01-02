@@ -189,7 +189,7 @@ def dirt(folder, date, light):
                 * (0.18 + 0.11 * np.cos(y * 58 + wheel * 16))[..., None]
             )
         c = mix(road, c, margin)
-        lit = c * (light + 0.06) * [1.15, 1.15, 1.13]
+        lit = c * (light + 0.06) * [1.034, 1.036, 1.048]
     else:
         low = photo("leafy_grass", 433) * [0.56, 0.74, 0.53]
         cover = mix(
@@ -198,8 +198,9 @@ def dirt(folder, date, light):
             0.47 * smooth(0.16 + 0.34 * large + 0.28 * stain),
         )
         d = path(x, y)
-        mown = smooth((1.08 - d + wear * 1.96 + 0.129 * large) * 1.18)
-        track = smooth((0.66 - d + 0.16 * stain + 0.11 * large) * 1.3)
+        d = np.minimum(d, np.hypot((x - 8.19) * 0.73, y - 5.72) - 0.86)
+        mown = smooth((0.796 - d + wear * 1.26 + 0.134 * large) * 2.04)
+        track = smooth((0.529 - d + 0.155 * stain + 0.11 * large) * 1.3)
         c = mix(cover, ground * 0.43 + low * 0.57, mown)
         c = mix(c, sand * 0.57 + ground * 0.43, track * 0.77)
         chips = photo("wood_chips", 288) * [0.83, 0.81, 0.76]
@@ -213,7 +214,7 @@ def dirt(folder, date, light):
         lit = (
             c
             * (light + 0.143)
-            * ([1.44, 1.46, 1.32] if date != "eve" else [1.38, 1.32, 1.49])
+            * ([1.51, 1.565, 1.436] if date != "eve" else [1.49, 1.43, 1.57])
         )
     # Lost aggregate and vegetation breaking through the old street lip.
     joints = abs(np.sin(1.89 * x + 0.84 * np.sin(3 * y) + 0.036 * grain))
@@ -251,23 +252,63 @@ def finish(folder, date):
             smooth((0.91 - g + 0.4 * (streak - 0.93)) * 4),
         )
 
-    def plate(c, x, y, base=False):
+    def plate(c, x, y, base=False, roof=False):
+        # Singly seeded patches across a whole plate. Some welds are intact,
+        # others have a blister or a trail beneath an exposed rivet.
         g, u, v = local(c, x, y, rust)
         scar = local(c, x, y, concrete)[0]
-        edge = np.minimum(np.minimum(u, 1 - u), np.minimum(v, 1 - v))
-        joint = smooth((0.13 - edge) * 8)
-        runs = np.sin(67 * u + np.cos(44 * u) + 0.51 * v + scar * 0.55)
-        oxide = 0.88 * joint + 0.64 * smooth((0.23 - v) * 4) + 0.34 * g + 0.14 * runs
-        corrosion = smooth(
-            (oxide - 0.78 + 0.54 * (scar - 1) + 0.91 * (g - 1) + 0.29 * base) * 1.73
+        idx = (x + 3 * y)[:, None, None]
+        r = np.random.default_rng(735 + 91 * base + 4 * roof)
+
+        def states():
+            return r.random((len(x), 1, 1))
+
+        joint = np.zeros_like(g)
+        for dist, t in [(u, v), (1 - u, v), (v, u), (1 - v, u)]:
+            wet = (
+                0.36
+                + 0.34 * np.sin(7 * t + idx * 1.14)
+                + 0.29 * np.cos(16 * t + idx * 0.34)
+                + 0.29 * scar
+            )
+            joint += smooth((0.084 - dist) * 16) * wet * (0.12 + 1.12 * states())
+        for _ in range(5):
+            centre = states()
+            width = 0.005 + 0.026 * states()
+            run = np.exp(-(((u - centre - 0.0019 * np.sin(v * 22 + idx)) / width) ** 2))
+            joint += (
+                run * smooth((v - 0.28 - 0.6 * states()) * 3) * (0.25 + 0.55 * states())
+            )
+        blisters = (
+            0.43
+            + 0.31 * np.cos(6.2 * u + idx * 1.13)
+            + 0.19 * np.sin(10 * u + 4 * v + idx * 0.56)
+            + 0.19 * np.cos(14 * v + idx * 1.34)
         )
-        chips = smooth((0.85 - g + 0.41 * (1 - scar)) * 5.7)
-        paint = c * [0.87, 0.99, 0.98]
-        iron = c * [1.09, 0.58, 0.35]
+        joint += blisters * (
+            0.28 + 0.32 * states() + 0.78 * base * (1 - v) + 0.55 * roof * v
+        )
+        wear = joint + 0.61 * (g - 1) + 0.37 * (scar - 1)
+        pitting = smooth((wear - 0.47) * 3.83)
+        bloom = smooth((wear - 0.26) * 2.36)
+        faded = c * [0.97, 0.982, 0.94]
+        oxide = c * [0.874, 0.452, 0.244]
+        coat = mix(faded, faded * [1, 0.851, 0.746], bloom)
         return (
-            mix(paint, iron, np.maximum(corrosion, 0.64 * chips))
-            * np.clip(0.74 * g + 0.23 * scar, 0.5, 1.37)[..., None]
+            mix(coat, oxide, pitting)
+            * np.clip(0.86 + 0.34 * (g - 1) + 0.13 * scar, 0.58, 1.34)[..., None]
         )
+
+    def coping(c, x, y):
+        g, _u, v = local(c, x, y, concrete)
+        # Stone of the same quarry. Dust and ingrained dirt mostly at
+        # the bottom edge. Back off the red reflection from the wall.
+        l = c.mean(axis=-1)
+        return np.minimum(
+            196,
+            (0.29 * 140 + 0.71 * l)
+            * (0.932 + 0.068 * g - 0.123 * smooth((0.29 - v) * 7)),
+        )[..., None] * [1.07, 1.01, 0.912]
 
     def drum(c, x, y):
         g, _u, v = local(c, x, y, rust)
@@ -280,16 +321,37 @@ def finish(folder, date):
             * np.clip(0.78 * g + 0.22 * patina, 0.5, 1.31)[..., None]
         )
 
+    def polymer(c, x, y):
+        # Moulded plastic, with grit at the skirt and fine scuffs in
+        # several directions. No metallic rust or grain on the cooler.
+        g, u, v = local(c, x, y, concrete)
+        rng = np.random.default_rng(722)
+        dust = smooth((0.217 - v + 0.051 * g) * 7)
+        tone = np.clip(0.963 + 0.037 * g - 0.18 * dust, 0.71, 1.08)
+        for _ in range(12):
+            a, b, k = rng.random((3, len(x), 1, 1))
+            d = v - b - (u - a) * (k - 0.5) * 1.8
+            tone += (
+                0.196
+                * smooth((0.014 - abs(d)) * 120)
+                * smooth((0.072 - abs(u - a)) * 28)
+            )
+        return c * tone[..., None]
+
     def painted(c, x, y):
-        g, _u, v = local(c, x, y, rust)
-        fine = local(c, x, y, concrete)[0]
-        lip = np.minimum(v, 1 - v)
-        wear = smooth(
-            (0.72 - g + 0.39 * (fine - 1) + 0.24 * smooth((0.21 - lip) * 6)) * 6
+        g, u, v = local(c, x, y, rust)
+        grit = local(c, x, y, concrete)[0]
+        rng = np.random.default_rng(811)
+        # Corner folds of a square sleeve share a quarter of the chart.
+        edge = np.minimum(np.minimum(v, 1 - v), abs(u * 4 - np.rint(4 * u)) * 0.24)
+        chips = 0.34 * smooth((0.021 - edge) * 76) + 0.46 * smooth((0.19 - v) * 7)
+        chips = (
+            chips + 0.55 * (1 - g) + 0.21 * (grit - 1) + rng.normal(0, 0.097, g.shape)
         )
+        rusted = smooth((chips - 0.65) * 12)
+        steel = mix(c, c * [0.68, 0.64, 0.62], 0.61 * smooth((chips - 0.47) * 9))
         return (
-            mix(c, np.array([79, 69, 56]), 0.85 * wear)
-            * (0.72 + 0.17 * g + 0.11 * fine)[..., None]
+            mix(steel, np.array([87, 57, 34]), rusted) * (0.91 + 0.09 * grit)[..., None]
         )
 
     def sheet(c, x, y):
@@ -308,6 +370,9 @@ def finish(folder, date):
         "section": partial(pavement, date not in ("mar", "jul")),
         "contacts": contacts,
         "tank": plate,
+        "roofline": partial(plate, roof=True),
+        "coping": coping,
+        "polymer": polymer,
         "tankbase": partial(plate, base=True),
         "drum": drum,
         "coating": painted,

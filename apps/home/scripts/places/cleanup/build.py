@@ -47,6 +47,8 @@ def populate(m, date):
     )
 
 
-scene = Scene(populate, create, dirt, silhouettes, movable, finish=finish)
+scene = Scene(
+    populate, create, dirt, silhouettes, movable, finish=finish, sun=(0.97, 1.285)
+)
 if __name__ == "__main__":
     main(scene)

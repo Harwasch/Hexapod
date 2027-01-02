@@ -35,6 +35,18 @@ class Technician(CrewModel):
                 v[..., :2] *= 1.32
                 if v[..., 2].min() > 0.20:
                     c = color("437780")
+        if self.name in ("lark", "larkHead"):
+            # A quieter breast and a pin-sized pupil under the pale eyebrow.
+            hue = color(c)
+            if hue.ndim == 1:
+                c = hue * 0.71 + np.array([115, 95, 64]) * 0.29
+            if (
+                self.name == "larkHead"
+                and np.ptp(v[..., 0]) < 0.011
+                and v[..., 2].max() < 0.022
+            ):
+                v = v.mean(axis=(0, 1)) + (v - v.mean(axis=(0, 1))) * 0.64
+                c = color("26231f")
         if self.name.startswith("wing"):
             v = v * 1.14
         if self.name in ("glove", "gloveR"):
@@ -100,6 +112,79 @@ def sorting_vest(m, i, profile):
         m.part("sortingVest")
         vest(m, i, profile)
         m.part("crew1chest")
+
+
+def dove(m):
+    # Mourning dove, 33 cm from bill to tail. Pale flanks and a long
+    # tapering fan seen in profile against the sky above the coping.
+    m.part("dove")
+    for s in (-1, 1):
+        ankle = np.array([0.004, 0.021 * s, 0.004])
+        for a in [-0.41, 0.16, 3.04]:
+            m.rod(
+                ankle,
+                ankle + [0.023 * cos(a), 0.023 * sin(a), -0.003],
+                [0.003, 0.0014],
+                "9b7362",
+                5,
+            )
+        m.tube(
+            [ankle, [-0.011, 0.021 * s, 0.028], [0.008, 0.023 * s, 0.067]],
+            0.004,
+            "8f685a",
+            6,
+        )
+    m.ball([0.002, 0, 0.092], [0.094, 0.056, 0.068], "c0a48a", 18, 13)
+    m.ball([0.038, 0, 0.106], [0.063, 0.051, 0.065], "cfad91", 18, 12)
+    m.tube(
+        [[0.027, 0, 0.115], [0.052, 0, 0.138], [0.062, 0, 0.173]],
+        [0.051, 0.044, 0.033],
+        [color(c) for c in ["b59078", "c29e85", "ab8f7c"]],
+        15,
+    )
+    for s in (-1, 1):
+        m.ball(
+            [-0.023, 0.036 * s, 0.107],
+            [0.091, 0.025, 0.049],
+            "95836e",
+            17,
+            11,
+            a=0.121 * s,
+        )
+        for j in range(7):
+            x = -0.031 + 0.013 * j
+            a = np.array([x, 0.05 * s, 0.114 + 0.004 * j])
+            tip = np.array([-0.158 + 0.012 * j, 0.027 * s, 0.086 + 0.009 * j])
+            m.rod(a, tip, [0.014, 0.004], "74685e" if j % 2 else "81776a", 7)
+            if j % 2 == 0:
+                m.ball(
+                    [x - 0.004, s * 0.059, 0.108 + 0.003 * j],
+                    [0.007, 0.003, 0.005],
+                    "3f3832",
+                    7,
+                    5,
+                )
+    for i in range(-3, 4):
+        p = np.array([-0.066, i * 0.007, 0.083])
+        q = np.array([-0.212 + 0.021 * abs(i), i * 0.012, 0.054 + 0.006 * abs(i)])
+        m.tube(
+            [p, (p + q) * 0.5, 0.09 * p + 0.91 * q, q],
+            [0.017, 0.013, 0.008, 0.002],
+            [color(c) for c in ["73645b", "675c50", "38322e", "dbd8cc"]],
+            7,
+        )
+    m.part("doveHead")
+    m.ball([0, 0, 0.007], [0.039, 0.032, 0.037], "ad9888", 18, 12)
+    m.tube(
+        [[0.025, 0, 0.005], [0.052, 0, 0.002], [0.066, 0, -0.003]],
+        [0.012, 0.007, 0.001],
+        "474140",
+        9,
+    )
+    for s in (-1, 1):
+        m.ball([0.014, 0.028 * s, 0.011], [0.006, 0.004, 0.006], "939f9d", 10, 6)
+        m.ball([0.015, 0.031 * s, 0.011], [0.004, 0.002, 0.004], "252421", 9, 6)
+        m.ball([-0.009, 0.031 * s, -0.004], [0.005, 0.002, 0.004], "463e36", 9, 6)
 
 
 def create():
@@ -206,4 +291,5 @@ def create():
     supplies(m)
     butterflies(m)
     meadowlark(m)
+    dove(m)
     return shadows(m)

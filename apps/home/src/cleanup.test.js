@@ -208,18 +208,16 @@ test("boots and tools clear the access chain, sheeting, pallets and sampling cas
     );
   };
   const items = Object.fromEntries(
-    ["crew0boot", "crew1boot", "probe", "meter", "recovered", "wand", "flask", "lark"].map((n) => [
-      n,
-      points(n),
-    ]),
+    ["crew0boot", "crew1boot", "probe", "meter", "recovered", "wand", "flask", "lark", "dove"].map(
+      (n) => [n, points(n)],
+    ),
   );
   const ranges = {};
   for (const day of ["jul", "dec"])
     for (let i = 0; i < 360; i++) {
       for (const [n, m] of W.cast(i / 30, false, day).L) {
         if (!items[n]) continue;
-        const key = n === "lark" && m[14] > 2 * k ? "coping" : n;
-        const range = (ranges[day + key] ??= [
+        const range = (ranges[day + n] ??= [
           Infinity,
           Infinity,
           Infinity,
@@ -257,5 +255,5 @@ test("boots and tools clear the access chain, sheeting, pallets and sampling cas
   for (const n of ["decflask", "decwand"]) expect(ranges[n][3]).toBeLessThan(8.42 - 0.13);
   // The two feet on the coping and on the bollard sit at their respective tops.
   expect(ranges.declark[2]).toBeCloseTo(0.83, 3);
-  expect(ranges.deccoping[2]).toBeCloseTo(3.897, 3);
+  expect(ranges.decdove[2]).toBeCloseTo(3.955, 3);
 });

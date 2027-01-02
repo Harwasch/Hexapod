@@ -20,6 +20,7 @@ const cases = [
   "garden",
   "living",
   "creek",
+  ...process.argv.slice(4),
 ];
 const stages = ["scan", "live", "evening", "sim", "mar", "jul", "dec"];
 

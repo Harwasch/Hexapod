@@ -5,9 +5,9 @@ from shared.geometry import X, Y
 from shared.ground import sample, slab, smooth
 
 NURSERY = [
-    (2.06, 7.46, 2.21, 0.701),
-    (9.33, 9.88, 2.16, 0.47),
-    (1.76, 2.45, 1.56, 0.505),
+    (2.06, 7.46, 2.49, 0.627),
+    (9.33, 9.88, 2.38, 0.417),
+    (1.76, 2.45, 1.87, 0.493),
 ]
 WELL = (8.42, 5.86)
 PIER = 0.906

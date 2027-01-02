@@ -138,14 +138,14 @@ function cast(t, _, date = "dec") {
       }
       for (const [i, x, y, z, az] of [
         [0, 8.987, 5.282, 0.83, -1.86],
-        [1, 5.46, 10.4, 3.897, -0.64],
+        [1, 6.59, 10.335, 3.955, 0.438],
       ]) {
         const post = chain(T(x, y, z), RZ(az));
-        put("lark", post);
+        put(i ? "dove" : "lark", post);
         put(
-          "larkHead",
+          i ? "doveHead" : "larkHead",
           post,
-          T(0.032, 0, 0.121),
+          i ? T(0.062, 0, 0.174) : T(0.032, 0, 0.121),
           RZ(0.72 * sin((3 + i) * phase + i)),
           RY(0.16 * cos(phase * 7 + i)),
         );
@@ -288,7 +288,7 @@ P.define({
   k,
   room: [0, 0, 5, 4.6],
   lamp: site(7, 4, 4.52),
-  sun: [1.34, -1.24],
+  sun: [0.97, 1.285],
   eyes: [
     camera("Well camera", site(13, 3.67, 5.62), site(7.32, 5.83, 0.63)),
     camera("Meadow camera", site(1.15, 0.63, 5.84), site(5.82, 6.42, 1.04)),
@@ -370,8 +370,6 @@ P.define({
     grape: 4,
     reclaimed: 3,
     salvage: 4,
-    cooler: 4,
-    case: 4,
   },
   section: "section",
   orbitDatum: -0.57,

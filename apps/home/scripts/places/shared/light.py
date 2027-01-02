@@ -46,8 +46,9 @@ data.energy = 6.4 if eve else 5.1
 data.angle = 0.084 if eve else 0.097
 data.color = (1, 0.39, 0.13) if eve else (1, 0.83, 0.62)
 sun = bpy.data.objects.new("Sun", data)
+sun_x, sun_y = map(float, args[3:5]) if len(args) >= 5 else (1.34, -1.24)
 sun.rotation_euler = (
-    Vector((1.34, -1.24, -0.45 if eve else -1)).to_track_quat("-Z", "Y").to_euler()
+    Vector((sun_x, sun_y, -0.45 if eve else -1)).to_track_quat("-Z", "Y").to_euler()
 )
 scene.collection.objects.link(sun)
 mat = bpy.data.materials.new("Grey card")

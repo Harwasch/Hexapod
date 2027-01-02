@@ -16,16 +16,26 @@ def enamel(m, p, dx, dy, h, r, c):
     for i, (u, v) in enumerate([(1, 1), (-1, 1), (-1, -1), (1, -1)]):
         for a in np.linspace(tau * i / 4, tau * (i + 1) / 4, 5):
             outline.append([(dx - r) * u + r * cos(a), (dy - r) * v + r * sin(a), 0])
+    # The rolled edges have many short segments. Subdivide the long flat
+    # steel faces too, so they get a full share of the texture resolution.
+    if m.name == "well":
+        rim = np.array(outline)
+        outline = []
+        for i, a in enumerate(rim):
+            b = rim[(i + 1) % len(rim)]
+            outline.append(a)
+            if i % 5 == 4:
+                outline.extend(a * (1 - t) + b * t for t in np.arange(1, 10) * 0.1)
     m.chart(
         [
             [p + np.array(point) * scale + UP * t for point in outline]
             for t, scale in [(0, 0.95), (0.008, 1), (h - 0.009, 1), (h, 0.965)]
         ],
         [color(c) * s for s in [0.58, 0.79, 1.12, 1.31]],
-        "coating",
+        "coating" if m.name == "well" else "polymer",
         True,
         True,
-        (132, 38),
+        (96, 114) if h > 0.56 else (132, 38),
     )
 
 
@@ -39,6 +49,10 @@ def well(m, date):
             m.rod(a, a + 0.03 * UP, 0.018, "6c6051")
     m.box(p + UP * 0.104, [0.198, 0.185, 0.016], "777566")
     enamel(m, p + UP * 0.117, 0.108, 0.108, 0.81, 0.013, "c19632")
+    for j in range(14):
+        z = 0.203 + 0.117 * sin(j * 7.26) if j < 7 else 0.824 + 0.042 * cos(j)
+        q = p + [0.105 * (-1) ** j, -0.107, max(0.148, z)]
+        m.ball(q, [0.005, 0.003, 0.009 + 0.006 * cos(j * 2)], "71422a", 6, 4)
     for z, w, c in [
         (0.165, 0.03, "88602b"),
         (0.681, 0.035, "ded4af"),
@@ -73,6 +87,26 @@ def well(m, date):
             size=(54, 97),
             seam=True,
         )
+        for j in range(25):
+            angle = 7.7 * j + s - 2 * t
+            z = (
+                0.116 + 0.041 * cos(12 * j + angle)
+                if j < 14
+                else 0.764 + 0.032 * cos(j * 2.82 + t)
+            )
+            q = a + xy(angle, 0.071, z)
+            m.ball(
+                q,
+                [
+                    0.0015,
+                    0.003 + 0.011 * (0.5 + 0.5 * sin(angle)),
+                    0.003 + 0.018 * (0.5 + 0.5 * sin(j * 1.22 + s)),
+                ],
+                "744926" if j < 14 else "62584a",
+                5,
+                3,
+                a=angle,
+            )
         m.rod(a + 0.791 * UP, a + 0.809 * UP, 0.074, "5e5647", 20)
         for i in range(4):
             o = a + xy(i * tau / 4, 0.087, 0.061)
@@ -107,7 +141,7 @@ def case(m, name, x, y, c, h, w, b, top):
 
 def supplies(m, date):
     well(m, date)
-    case(m, "cooler", 7.1, 5.07, "487684", 0.334, 0.296, 0.176, "d4d2c0")
+    case(m, "cooler", 7.1, 5.07, "456675", 0.334, 0.296, 0.176, "bcbcb0")
     case(m, "case", 7.21, 6.46, "a27d39", 0.208, 0.295, 0.211, "986b2b")
     m.part("pail")
     vessel(m, foot(9.62, 5.21), 0.162, 0.351, "bbb8a2")

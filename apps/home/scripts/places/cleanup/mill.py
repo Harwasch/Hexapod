@@ -19,6 +19,33 @@ def arch(u):
     return center + sqrt(radius**2 - u**2)
 
 
+def coping(m, p, dx, dy, dz):
+    # Give the pale stone its own chart with room for the light gradient
+    # and dirt. Small brick charts bled red onto the coping in lower mips.
+    x, y, z = p
+    rim = [
+        (dx - 0.016, dy),
+        (-dx + 0.016, dy),
+        (-dx, dy - 0.016),
+        (-dx, -dy + 0.016),
+        (-dx + 0.016, -dy),
+        (dx - 0.016, -dy),
+        (dx, -dy + 0.016),
+        (dx, dy - 0.016),
+    ]
+    m.chart(
+        [
+            [[x + w * a, y + b * w, z + h] for a, b in rim]
+            for h, w in [(-dz, 0.97), (-dz + 0.013, 1), (dz - 0.012, 1), (dz, 0.98)]
+        ],
+        [color("bbae95") * v for v in [0.68, 0.84, 0.94, 1.04]],
+        "coping",
+        True,
+        True,
+        size=(30, 22),
+    )
+
+
 def bay(m, j, level, glazed):
     # A brick is 194 x 92 x 57 mm, plus the joints. Use a recessed
     # continuous mortar bed behind each course, including the back.
@@ -42,24 +69,23 @@ def bay(m, j, level, glazed):
             + 0.05 * sin(3 * z)
             - 0.22 * max(0, 1 - z * 2)
         )
-        return (
-            color(
-                rng.choice(
-                    [
-                        "884936",
-                        "9e6550",
-                        "634439",
-                        "af7460",
-                        "713d33",
-                        "815244",
-                        "75453a",
-                    ]
-                )
+        brick = color(
+            rng.choice(
+                [
+                    "884936",
+                    "9e6550",
+                    "634439",
+                    "af7460",
+                    "713d33",
+                    "815244",
+                    "75453a",
+                ]
             )
-            * soot
-            * r(0.88, 1.13)
-            + np.array([75, 88, 92]) * salt
-        )
+        ) * r(0.941, 1.071)
+
+        return (brick * 0.48 + color("915342") * 0.52) * soot + np.array(
+            [53, 60, 64]
+        ) * salt
 
     for row in range(level):
         z = (row + 0.5) * course
@@ -80,8 +106,8 @@ def bay(m, j, level, glazed):
                 continue
             m.box(
                 [(start + end) / 2, LINE, z],
-                [(end - start) * 0.5, 0.14, 0.034],
-                "b1a69a",
+                [(end - start) * 0.5, 0.143, 0.034],
+                "d3c8b6",
             )
             pos = start
             while pos < end - 0.014:
@@ -89,8 +115,8 @@ def bay(m, j, level, glazed):
                 if w < 0.014:
                     break
                 m.box(
-                    [pos + w / 2, LINE, z + r(-0.001, 0.001)],
-                    [(w - 0.009) * 0.5, r(0.144, 0.151), r(0.027, 0.03)],
+                    [pos + w / 2, LINE, z + r(-0.0005, 0.0005)],
+                    [(w - 0.009) * 0.5, r(0.145, 0.15), r(0.027, 0.0288)],
                     fired(pos, z),
                 )
                 pos += w
@@ -132,10 +158,12 @@ def bay(m, j, level, glazed):
                 fired(a + i * 0.203, top),
             )
         for i in range(4):
-            m.box(
+            coping(
+                m,
                 [a + (i + 0.5) * BAY / 4, LINE, top + 0.043],
-                [BAY / 8 - 0.004, 0.234, 0.046],
-                "ab9981",
+                BAY / 8 - 0.004,
+                0.234,
+                0.046,
             )
     if glazed:
         for i in range(6):
@@ -176,7 +204,7 @@ def wall(m, date):
             continue
         a = PIER + i * BAY
         h = n * course
-        m.box([a, LINE, h * 0.5], [0.186, 0.231, h * 0.5], "928477")
+        m.box([a, LINE, h * 0.5], [0.186, 0.231, h * 0.5], "b2a699")
         pier = Random(815 + i)
         for row in range(n):
             tone = color(
@@ -186,7 +214,7 @@ def wall(m, date):
                 m.box(
                     [a + s * 0.102, LINE, (row + 0.5) * course],
                     [0.096, 0.237, 0.029],
-                    tone,
+                    tone * 0.48 + color("814c39") * 0.52,
                 )
         if n < 56:
             for t in [-1, 1]:
@@ -197,7 +225,7 @@ def wall(m, date):
                 )
             continue
         m.box([a, LINE, h - 0.16], [0.235, 0.277, 0.065], "673d35")
-        m.box([a, LINE, h + 0.07], [0.244, 0.304, 0.077], "baab90")
+        coping(m, [a, LINE, h + 0.07], 0.244, 0.304, 0.077)
         m.box([a, LINE, 0.174], [0.232, 0.307, 0.174], "7c7163")
 
 
@@ -217,15 +245,27 @@ def tank(m):
         lo, hi = 0.318 + 1.05 * j, 1.368 + 1.05 * j
         for i in range(8):
             a = tau * (i + 0.5 * (j % 2)) / 8
-            hue = color("899391") * rng.uniform(0.87, 1.13)
+            hue = color("93958e") * rng.uniform(0.91, 1.095)
             rings = []
             for z in np.linspace(lo, hi, 10):
                 rings.append(
                     [o + xy(t, 1.74, z) for t in np.linspace(a, a + tau / 8, 11)]
                 )
-            m.chart(rings, hue, "tankbase" if not j else "tank", size=(78, 62))
+            m.chart(
+                rings,
+                hue,
+                "tankbase" if not j else "roofline" if j == 3 else "tank",
+                size=(78, 62),
+            )
             p = o + xy(a, 1.74, lo)
-            m.rod(p, p + UP * (hi - lo), 0.009, "614432", 5)
+            m.rod(
+                p,
+                p + UP * (hi - lo),
+                0.006,
+                rng.choice(["67422b", "9b9c98", "767873", "7a5f46"]),
+                5,
+                mat="paint",
+            )
     for j in range(32):
         p = o + xy(j * tau / 32, 1.79, 0.24)
         m.rod(p, p + UP * 0.114, 0.036, "544739")
@@ -239,11 +279,18 @@ def tank(m):
         size=(490, 64),
         seam=True,
     )
-    for z in [0.35, 1.41, 2.46, 3.51, 4.51]:
-        ring(m, o, 1.741, z, 0.018, "634333", 48)
+    for z in [0.35, 1.368, 2.418, 3.468, 4.51]:
+        ring(m, o, 1.741, z, 0.009, "704732" if z < 0.4 or z > 4 else "8a8274", 48)
         for j in range(75):
             p = o + xy(tau * j / 75, 1.75, z + 0.073)
-            m.rod(p, p + xy(tau * j / 75, 0.021), 0.018, "775341", 5)
+            m.rod(
+                p,
+                p + xy(tau * j / 75, 0.021),
+                0.015,
+                rng.choice(["755339", "978374", "90897b"]),
+                5,
+                mat="paint",
+            )
     for a in np.arange(14) * tau / 14:
         p = o + xy(a, 1.652, 4.542)
         m.rod(p, p + UP * 0.991, 0.023, "87735a", 7)

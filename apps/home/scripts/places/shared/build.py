@@ -26,6 +26,7 @@ class Scene:
     wakes: Callable | None = None
     pavement: Callable | None = None
     finish: Callable | None = None
+    sun: tuple[float, float] | None = None
 
 
 def bake(m, folder, time, mode, scene):
@@ -78,6 +79,7 @@ def bake(m, folder, time, mode, scene):
                 folder,
                 time,
                 mode,
+                *map(str, scene.sun or ()),
             ],
             stdout=out,
             stderr=subprocess.STDOUT,
