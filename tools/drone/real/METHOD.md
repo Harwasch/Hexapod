@@ -38,3 +38,7 @@ The first trajectory sketch lacked braking clearance at 20° to the grid. Before
 ### Bias and veto accounting
 
 For the injected drift trials also show a fault with the reported position radius explicitly forced to 3 cm, since a 5 cm shift need not exceed the original claim. Keep the original claim and the fully charged sensitivity separate. In biased navigation coordinates score the displaced footprint of each reopened cell against the actual jamb and leaf. During replay veto any voxel containing a nominal solid endpoint or warning, including in the existing core. Count hazard contacts in already-free cells separately from newly opened cells. A veto can stop later use but cannot undo a counted error.
+
+### Supplemental oblique pictures
+
+The 20° layout rotates the partition relative to the voxel grid. Its path rotates with the room, so the paired image stream remains frontal. After sealing the choice and before running this extra check, add seed 127 at that grid angle with the scan and flight paths displaced 1.60 tan(20°) m to the left. Turn toward the centre so the view itself is oblique. Repeat the 16 unobstructed width, trim and texture combinations both fitted and sharp. Report them separately. No reselection or rule changes.
