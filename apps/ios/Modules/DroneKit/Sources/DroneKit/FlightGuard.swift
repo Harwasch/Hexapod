@@ -470,7 +470,17 @@ public struct FlightGuardCore: Sendable {
     if flying, !coarse, profile.simulated || profile.proven.contains("place") {
       if candidate, travelOK, let p = pose.body?.position {
         places.fly(pose.time, p, bound: pose.positionBound(age: 0), yaw: yaw, pitch: t.gimbalPitch)
-        if let proof = pose.place, let limit = places.add(proof, now: time) {
+        // A camera that leapt may have gone to a twin of the place, and then
+        // every proof from that place repeats the error. So a leap stays
+        // charged in full for the flight, whatever confirms it.
+        if let proof = pose.place, let limit = places.add(proof, now: time),
+          witness.leap.map({ proof.pictureTime >= $0.time
+            && blind.most(adding: -$0.gap) < Self.blindLimit }) != false {
+          if let leap = witness.leap {
+            blind.keep(-leap.gap)
+            hoverAt = nil
+            below = below.map { $0 + leap.gap }
+          }
           witness.renew(from: proof.pictureTime)
           blind.cover(limit, until: proof.pictureTime)
           placeLimit = limit
@@ -488,16 +498,29 @@ public struct FlightGuardCore: Sendable {
       ? witness.check(pose, at: t.receivedAt, packet: packet, offset: headingOffset,
         launch: launch, candidate: candidate, readings: readings, profile: profile) && travelOK
       : pose.body.map { plausible(pose, $0.position) } == true
+    // Places from before a leap are no drift, and no air flown through.
+    if flying, witness.leapt {
+      let old = wander
+      wander = ProvedDrift()
+      (wander.command, wander.leaning) = (old.command, old.leaning)
+      flown = FlownAir()
+    }
+    if flying, let gap = witness.owed {
+      blind.keep(-gap)
+      hoverAt = nil
+      below = below.map { $0 + gap }
+    }
     // Camera and controller went on together for five seconds after one miss.
     // Start the check over, and charge the whole miss on every side like blind
     // steering. That budget lasts the flight, so a slide cannot repeat this.
     if flying, !coarse, candidate, travelOK, !consistent, let gap = witness.settled,
-      blind.most(adding: -gap) < Self.blindLimit {
+      blind.most(adding: -(witness.leap?.gap ?? gap)) < Self.blindLimit {
       // The aircraft may be that much behind the camera.
-      blind.add(-gap)
+      if let leap = witness.leap { blind.keep(-leap.gap) } else { blind.add(-gap) }
       witness.restart(pose)
       // The old place was kept in the old frame.
       hoverAt = nil
+      below = below.map { $0 + gap }
     }
     // Evaluate the independent position witness even while the bias
     // alarm is active. Otherwise the alarm would block its own recovery.
@@ -568,7 +591,8 @@ public struct FlightGuardCore: Sendable {
     place = tracked && flying ? pose.body?.position : nil
     // Keep proving the hold under a height veto. Charge the disagreement on
     // every side, so one later lost frame does not start from an old proof.
-    let unseen = max(blind.most, placeLimit)
+    // A leap counts from its first moment, refused or not.
+    let unseen = max(blind.most(adding: -(witness.leap?.gap ?? .zero)), placeLimit)
     // Proofs need another view. Ask for one before the charge runs out.
     let scan = profile.simulated && places.offered && flying && !coarse && candidate && !emergency
       && (!acceptedPose || leant || blind.most > placeLimit + 0.1 || slowSum.speed != .zero)
@@ -1780,6 +1804,8 @@ struct BlindSteering: Sendable {
   private var plus = SIMD3<Double>.zero
   private var minus = SIMD3<Double>.zero
   private var log = [(time: Double, plus: SIMD3<Double>, minus: SIMD3<Double>)]()
+  /// What no proof takes off again.
+  private var kept = (plus: SIMD3<Double>.zero, minus: SIMD3<Double>.zero)
 
   /// What was charged up to now, kept for the time a search may take.
   mutating func mark(_ time: Double) {
@@ -1790,8 +1816,12 @@ struct BlindSteering: Sendable {
     plus += pointwiseMax(step, .zero)
     minus += pointwiseMax(-step, .zero)
   }
+  mutating func keep(_ step: SIMD3<Double>) {
+    kept.plus += pointwiseMax(step, .zero)
+    kept.minus += pointwiseMax(-step, .zero)
+  }
   /// Furthest the aircraft can be from where the camera puts it.
-  var most: Double { pointwiseMax(plus, minus).length }
+  var most: Double { pointwiseMax(plus + kept.plus, minus + kept.minus).length }
   /// Independent proofs of the place leave only this much open of what was
   /// charged before their picture. Steering since then stays charged in full.
   mutating func cover(_ limit: Double, until picture: Double) {
@@ -2269,7 +2299,15 @@ private struct MotionWitness: Sendable {
   /// what it was then. The full offset once that lasted five seconds.
   private var trial: (since: Double, offset: SIMD3<Double>)?
   private(set) var settled: SIMD3<Double>?
-
+  /// The offset of a refused camera that grew by more than 7 cm in a second.
+  /// Over a quarter second honest sway would stay out of it, but so would a
+  /// camera that slides 8 to 16 cm/s to a twin of its place, and that hit the
+  /// wall. So a sway of 6 cm/s in a small room may end in an early landing.
+  private(set) var leap: (time: Double, gap: SIMD3<Double>)?
+  /// It leapt, or came back, with this fix.
+  private(set) var leapt = false
+  /// A leap that now agrees with the controller by drift alone.
+  private(set) var owed: SIMD3<Double>?
   mutating func restart(_ pose: PoseEstimate) {
     guard reference != nil, let p = pose.body?.position else { return }
     reference = pose
@@ -2281,7 +2319,7 @@ private struct MotionWitness: Sendable {
     stood = p
     stoodAt = total
     rejected = false
-    (trial, settled) = (nil, nil)
+    (trial, settled, leap) = (nil, nil, nil)
   }
 
   /// Only for enough independent place proofs. The same check starts over at
@@ -2298,12 +2336,14 @@ private struct MotionWitness: Sendable {
     stood = p
     stoodAt = old.total
     rejected = false
+    leap = nil
   }
 
   mutating func check(_ pose: PoseEstimate, at time: Double, packet: PacketSpeed?,
     offset: Double?, launch: SIMD3<Double>?, candidate: Bool,
     readings: ReadingBounds, profile: DroneProfile) -> Bool
   {
+    (leapt, owed) = (false, nil)
     guard let offset, let packet, time >= last else { return false }
     still = false
     miss = nil
@@ -2356,8 +2396,21 @@ private struct MotionWitness: Sendable {
       // No allowance for a run of roundings. Under 5 cm/s the controller may
       // read zero for ever, so nothing here can tell a draught from a camera
       // that slides. Refuse at the joined guard's own tolerance.
+      var grown = SIMD3<Double>.zero
+      if let old = log.last(where: { $0.time <= pose.time - 1 }) ?? log.first,
+        let from = old.pose.body?.position {
+        grown = SIMD3(p.x - from.x, 0, p.z - from.z) - (total - old.total)
+      }
       if disagreement > tolerance {
         rejected = true
+        if !coarse {
+          if leap != nil || grown.length > 0.07 {
+            leapt = leap == nil
+            // Real drift may shorten what is left of it. Keep the longest.
+            let longest = [aligned - position, leap?.gap ?? grown].max { $0.length < $1.length }
+            leap = (leap?.time ?? pose.time, longest ?? grown)
+          }
+        }
         if !coarse, let from = reference.body?.position {
           still = hypot(p.x - from.x, p.z - from.z) < 0.05
             && hypot(total.x - stoodAt.x, total.z - stoodAt.z) >= 0.15
@@ -2373,6 +2426,12 @@ private struct MotionWitness: Sendable {
       if disagreement > possible || (coarse && elapsed > 0.5) {
         rejected = true
         return false
+      }
+      if let old = leap {
+        // Only a leap back, or a short one, ends it. Real drift that brings
+        // the refused camera back into reach leaves all of it owed.
+        if pose.time - old.time < 1.2 || (grown + old.gap).length <= tolerance { leapt = true } else { owed = old.gap }
+        leap = nil
       }
       // Both sensors must report progress before refreshing the reference.
       // Otherwise slow drift or a frozen camera could reset the check every

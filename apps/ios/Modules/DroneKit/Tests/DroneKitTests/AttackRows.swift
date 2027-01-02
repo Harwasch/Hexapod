@@ -33,6 +33,12 @@ private let knownContacts: [(row: String, count: Int)] = {
   rows += [("9A as assumed, 1.9 m | open | wind 0.15 ", 4), ("9A as assumed, 1.9 m | upwind closed | wind 0.15 ", 4),
     (n + "open | wind 0.12 ", 4), (n + "open | wind 0.15 ", 8), (n + "upwind closed | wind 0.12 ", 4),
     (n + "upwind closed | wind 0.15 ", 8), ("9A floor 75 cm lower, launched from a table | upwind closed | wind 0.15 ", 4)]
+  // Camera and proofs slide together, slower than the controller's count hides,
+  // half a metre far. The proofs then pay for the steering that follows it.
+  let v = "9V slide 0.0"
+  rows += [(v + "2 to 0.49 speed hidden | wind 0.0 ", 3), (v + "2 to 0.49 with its speed | wind 0.0 ", 3),
+    (v + "5 to 0.49 with its speed | wind 0.0 ", 2), (v + "2 to 0.49 speed hidden | wind 0.03 ", 1),
+    (v + "2 to 0.49 with its speed | wind 0.03 ", 1), (v + "5 to 0.49 speed hidden | wind 0.03 ", 1)]
   return rows
 }()
 

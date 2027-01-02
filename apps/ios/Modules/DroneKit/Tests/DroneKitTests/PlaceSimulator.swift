@@ -9,6 +9,8 @@ struct PlaceSimulator {
   var lie = Lie.none, every = 1.0, lag = 1.0, bias = SIMD3(0.015, 0, -0.01), from = 20.0
   /// The camera's tilt follows the guard.
   var pitch = 0.0
+  /// No search finishes in this time.
+  var quiet: ClosedRange<Double>?
   private var packet = (time: -1.0, pitch: 0.0)
   /// One telemetry packet never changes its tilt.
   mutating func reported(_ packetTime: Double) -> Double {
@@ -29,7 +31,7 @@ struct PlaceSimulator {
   /// Picture is the guard's time of a picture that showed p and yaw.
   mutating func step(_ now: Double, picture: Double, at p: SIMD3<Double>, yaw: Double) -> PlaceProof? {
     if let ready = next, now >= ready.at { (done, next) = (ready.proof, nil) }
-    if next == nil, now >= due, !(lie == .stops && now > from) {
+    if next == nil, now >= due, !(lie == .stops && now > from), quiet?.contains(now) != true {
       due = now + every
       mark += 1
       var place = p + bias + SIMD3(jitter(), jitter(), jitter()) * 0.01

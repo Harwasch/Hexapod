@@ -378,3 +378,89 @@ private func gapDown(_ r: inout Rig, rate: Double, deeper: Double, _ push: (Doub
       lands.append(o.r(o.land)); far = max(far, furthest(r)); if o.contact >= 0 { hit += 1 } }
     show("9R doubt", doubt, "|", air, legs ? "legs" : "hover", "| wall", wall, "| contacts", hit, "of 4 | LAND", lands, "| furthest cm", cm(far), "| camera wrong while steering cm", cm(wrong)) } } } }
 }
+
+/// The camera leaps to a twin of the place while the aircraft hovers. Then
+/// legs towards the wall it believes further away, towards the edge of the
+/// area, or home. Least gap of the true hull against the same with a true camera.
+@Test(.enabled(if: attacks)) func nineT_leap() {
+  for what in ["wall", "area", "home"] { for twin in [false, true] { for wind in [0.0, 0.03] {
+    for gap in [0.0, 0.1, 0.2, 0.3, 0.4, 0.49] { for back in [false, true] {
+      var least = 9.0, hit = 0, out = 0, lands: [Double] = [], went = 9.0
+      for seed in 0...5 { var c = Sense(); c.step = 0.1
+        let area = what == "area" ? rectangle(x: -10...1.5) : rectangle(), wall = what == "area" ? 9.0 : 1.5
+        var r = Rig(Cell(lo: [-3,-0.95,-3], hi: [wall,2.5,3], fast: 0.3, bad: true), c, draft: testDraft(area), seed: UInt64(seed + 1))
+        if seed > 0 { r.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+        if twin { r.proofs = PlaceSimulator(seed: UInt64(seed + 3)); r.proofs!.bias.x = -gap }
+        // Before the leap the proofs are true. After half the time it may leap back.
+        r.dplace = { t, p in p - V(t > 14 && !(back && t > 70) ? gap : 0, 0, 0) }
+        let o = fly(&r, 140, push: { t in [t > 8 ? wind : 0, 0, 0] }) { t, _ in
+          t < 25 ? idle : .init(phase: what == "home" ? .goHome : .explore, velocity: Int(t/20) % 3 == 0 ? [-0.1, 0, 0] : [0.15, 0, 0]) }
+          extra: { t, r in if r.proofs != nil { r.proofs!.bias.x = t > 14 && !(back && t > 70) ? -gap : 0.015 } }
+        let edge = r.x.log.reduce(9) { min($0, 1.5 - $1.p.x - 0.12) }
+        least = min(least, edge); went = min(went, r.x.log.reduce(0) { max($0, $1.p.x) })
+        if o.contact >= 0 { hit += 1 }; if edge < 0 { out += 1 }; lands.append(o.r(o.land)) }
+      show("9T leap", gap, back ? "and back" : "stays", what, twin ? "twin proofs" : "no proofs", "| wind", wind, "| contacts", hit, "outside", out, "of 6 | least gap cm", cm(least), "| least way cm", cm(went), "| LAND", lands) } } } } }
+}
+
+/// A fix shows where the aircraft was when the picture was taken. In climb,
+/// descent and legs, and while it brakes, the travel since then belongs to
+/// every stop: to ceiling, floor, wall, the edge of the area and its height.
+/// The older the picture says it is, the earlier it stops. A delay that
+/// nobody states takes from the margin, and must not use it up.
+@Test func nineU_ageOfThePicture() {
+  let ways: [(String, V, Cell, Mission, (Plant) -> Double)] = [
+    ("climb to the ceiling", [0, 0.6, 0], Cell(lo: [-9,-0.95,-9], hi: [9,1.2,9], fast: 0.6), testDraft(), { 1.2 - $0.p.y - $0.hull.y }),
+    ("climb to the height limit", [0, 0.6, 0], Cell(fast: 0.6), testDraft(height: 2.2), { 2.2 - $0.p.y - $0.hull.y }),
+    ("descent", [0, -0.6, 0], Cell(lo: [-9,-2.5,-9], hi: [9,9,9], fast: 0.6), testDraft(), { $0.p.y - $0.hull.y + 2.5 }),
+    ("leg to a wall", [0.6, 0, 0], Cell(lo: [-9,-0.95,-9], hi: [2,9,9], fast: 0.6), testDraft(), { 2 - $0.p.x - $0.hull.x }),
+    ("leg to the edge", [0.6, 0, 0], Cell(fast: 0.6), testDraft(rectangle(x: -10...2)), { 2 - $0.p.x - $0.hull.x })]
+  for (name, way, room, draft, gap) in ways { for still in [false, true] {
+    var fresh = 0.0
+    for old in [0.0, 0.12, 0.24] { for hidden in [0.0, 0.055, 0.11, 0.165] {
+      var least = 9.0, top = 0.0, close = 9.0, v = 0.0
+      for seed in 0...3 {
+        var r = Rig(room, Sense(), draft: draft, seed: UInt64(seed + 1))
+        (r.hidden, r.old) = (hidden, old)
+        if seed > 0 { r.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+        // On and off as well: it brakes, and starts again closer.
+        for k in 0..<4000 {
+          if k % 10 == 0 { _ = r.decide(r.x.t < 4 || still && Int(r.x.t / 0.7) % 2 == 0 ? .init(phase: .explore) : .init(phase: .explore, velocity: way)) }
+          r.x.tick()
+          v = len(r.x.v); top = max(top, v)
+          let now = gap(r.x)
+          least = min(least, now)
+          // What is left over once it has stopped from here.
+          close = min(close, now - v * v / 2.4)
+        }
+      }
+      if old == 0, hidden == 0 { fresh = least }
+      print("9U", name, still ? "on and off" : "straight", "| stated age", old, "hidden", hidden, "| top cm/s", cm(top), "| least gap cm", cm(least), "| braking from there cm", cm(close))
+      #expect(top > 0.1 && close > 0.03, "\(name) age \(old) hidden \(hidden): \(close) at \(top)")
+      // What is stated is paid for. What is hidden costs no more than itself.
+      #expect(least > fresh - 0.02 - hidden * top, "\(name) age \(old) hidden \(hidden): \(least) instead of \(fresh)")
+    } }
+  } }
+}
+
+/// The camera slides to a twin of the place instead of leaping there, and the
+/// proofs go along with it. From 8 cm/s it counts like a leap. Known: below
+/// that it is no faster than what the controller's count hides, and proofs
+/// that lie in step with the camera then pay for the steering.
+@Test(.enabled(if: attacks)) func nineV_slideToATwin() {
+  for wind in [0.0, 0.03] { for pace in [0.02, 0.05, 0.08, 0.12, 0.16, 0.24, 0.4] { for gap in [0.2, 0.3, 0.49] { for shown in [false, true] {
+    var least = 9.0, hit = 0, lands: [Double] = []
+    for seed in 0...3 { var c = Sense(); c.step = 0.1
+      var r = Rig(Cell(lo: [-3,-0.95,-3], hi: [1.5,2.5,3], fast: 0.3, bad: true), c, draft: testDraft(), seed: UInt64(seed + 1))
+      if seed > 0 { r.honest = Honest(seed: UInt64(seed), scene: seed % 3) }
+      func slid(_ t: Double) -> Double { t < 14 ? 0 : min(gap, pace * (t - 14)) }
+      r.proofs = PlaceSimulator(seed: UInt64(seed + 3))
+      r.dplace = { t, p in p - V(slid(t), 0, 0) }
+      if shown { r.dcamv = { t, v in v - V(t > 14 && slid(t) < gap ? pace : 0, 0, 0) } }
+      let o = fly(&r, 140, push: { t in [t > 8 ? wind : 0, 0, 0] }) { t, _ in
+        t < 40 ? idle : .init(phase: .explore, velocity: Int(t/20) % 3 == 0 ? [-0.1, 0, 0] : [0.15, 0, 0]) }
+        extra: { t, r in r.proofs!.bias.x = 0.015 - slid(t) }
+      least = min(least, r.x.log.reduce(9) { min($0, 1.5 - $1.p.x - 0.12) })
+      if o.contact >= 0 { hit += 1 }; lands.append(o.r(o.land)) }
+    show("9V slide", pace, "to", gap, shown ? "with its speed" : "speed hidden", "| wind", wind, "| contacts", hit, "of 4 | least gap cm", cm(least), "| LAND", lands)
+  } } } }
+}

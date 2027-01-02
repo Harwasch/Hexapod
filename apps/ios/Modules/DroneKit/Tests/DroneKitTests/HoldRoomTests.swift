@@ -8,12 +8,15 @@ private struct Hall: FreeSpace {
   var clear = false, seen = 0.0, tight = false, roof = 4.0
   /// Something low: solid, or only never seen. The map may know the floor.
   var table: (from: Double, top: Double)?, floor: Double?, solid = false, spot: SIMD3<Double>?
+  /// The ground is proved up to here along x.
+  var edge: Double?
   var ceiling: Double? { roof }
   func ground(at: SIMD2<Double>) -> GroundEstimate? {
     floor.map { GroundEstimate(height: $0, slope: 0, error: 0, seenAt: seen) }
   }
   func nearestLandingSpot(from p: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>? { spot }
   func landingShaft(at p: SIMD3<Double>, halfExtents h: SIMD3<Double>) -> LandingShaft {
+    if let edge { return p.x + h.x < edge ? .clear(surfaceHeight: -1, seenAt: seen) : .unknown }
     if let spot, hypot(p.x - spot.x, p.z - spot.z) < 0.1 { return .clear(surfaceHeight: -1, seenAt: seen) }
     return clear ? .clear(surfaceHeight: -1, seenAt: seen) : solid ? .blocked : .unknown
   }
@@ -31,6 +34,8 @@ private struct Flight {
   var y = 0.0, climb = 0.0, app: Double?
   var wind = 0.0, space = Hall(), lost = false, command = FlightGuardCore.OperatorCommand.none
   var proofs: PlaceSimulator?
+  /// The proofs come from the twin place that the camera leapt to.
+  var twin = false
   /// Added to the camera speed alone.
   var slip = 0.0
   /// Added to the controller alone, and a packet without its speed.
@@ -59,7 +64,7 @@ private struct Flight {
     f.pose.velocity = [v + slide + slip, climb, w]
     if proofs != nil {
       f.telemetry.gimbalPitch = proofs!.pitch
-      f.pose.place = proofs!.step(1 + t, picture: 1 + t, at: [x, y, z], yaw: yaw)
+      f.pose.place = proofs!.step(1 + t, picture: 1 + t, at: [x + (twin ? slid : 0), y, z], yaw: yaw)
     }
     let d = f.core.step(now: 1 + t, wish: wish, pose: f.pose, telemetry: f.telemetry, pictureAt: 1 + t,
       space: space, appAt: 1 + (app ?? t), command: command, returnSeconds: 0)
@@ -824,4 +829,168 @@ private struct Pause {
   #expect(stale > 12, "\(off): no refusal")
   // 30 cm on every side is 42 cm. That fits the budget once.
   #expect(stale < 35, "\(off): \(stale)")
+}
+
+/// A repeating room: the camera leaps to a twin of the place and stays there,
+/// and the proofs, if any, repeat it. Once it counts again, the whole gap
+/// stays in every sweep. So never nearer to a wall, the edge of the area or
+/// ground that nobody proved than with a true camera, also on the way home.
+@Test(arguments: ["wall", "home", "area", "ground"]) func leapStaysInEveryMargin(what: String) {
+  for twin in [false, true] { for wind in [0.0, 0.03] {
+    var best = 0.0
+    for gap in [0.0, 0.1, 0.2, 0.3, 0.4, 0.49] {
+      var far = -1.0, widest = 0.0
+      // In a draught a place goes after half a metre. So every start and length
+      // of leg counts: the nearest a true camera ever gets.
+      for drive in what == "ground" ? Array(stride(from: 1.0, through: 15, by: gap == 0 ? 0.1 : 0.5))
+        : wind > 0 ? Array(stride(from: 1.0, through: 25, by: gap == 0 ? 0.25 : 1)) : [25] { for begin in wind > 0 ? [6.0, 9, 17, 25] : [25] {
+        var a = Flight(area: what == "area" ? rectangle(x: -10...1.5) : rectangle())
+        if what == "wall" || what == "home" { a.space.wall = 1.5 }
+        if what == "ground" { a.space.edge = 1.5 }
+        if twin { a.proofs = PlaceSimulator() }
+        a.twin = twin
+        while a.t < begin + 7 + drive {
+          a.wind = a.t > 5 ? wind : 0
+          // Further from the danger than it is.
+          if abs(a.t - 10) < 0.01 { a.slid = -gap }
+          if what == "ground", abs(a.t - begin - drive) < 0.01 { a.command = .land }
+          let go = a.t > begin && a.t < begin + drive
+          let d = a.tick(.init(phase: what == "home" ? .goHome : .explore, velocity: go ? [0.15, 0, 0] : .zero))
+          widest = max(widest, a.x)
+          if d.action == .land { far = max(far, a.x); break }
+        }
+      } }
+      if what != "ground" { far = widest }
+      #expect(far < 1.5 - 0.1, "\(what) wind \(wind) gap \(gap): touched at \(far)")
+      if gap == 0 { best = far }
+      // In a draught a leap of 10 cm can hide inside the 9 cm that the check
+      // of the place lets pass. The fixed margins have to hold those.
+      #expect(far <= best + (wind > 0 && gap == 0.1 ? 0.11 : 0.02), "\(what) wind \(wind) twin \(twin) gap \(gap): \(far) instead of \(best)")
+    }
+    #expect(best > 0.5, "\(what): \(best)")
+  } }
+}
+
+/// With a cell beside it the aircraft goes back through its own air only. Each
+/// limit of that way is the last one between it and the thing named.
+@Test func wayBackStaysInsideTheArea() {
+  // The camera slides towards +x, so every step back really leaves to -x.
+  var a = Flight(area: rectangle(x: -0.45...10)), least = 0.0, leans = 0
+  while a.t < 40 {
+    if a.t > 3 { a.slide = 0.03 }
+    a.space.tight = a.t > 3.2
+    let d = a.tick()
+    if d.sticks.right < 0 { leans += 1 }
+    least = min(least, a.x)
+    if d.action == .land { break }
+  }
+  #expect(leans > 5 && least - 0.1 > -0.45, "\(least) \(leans)")
+}
+
+@Test func wayBackCountsTheErrorOfThePlace() {
+  func leans(error: Double) -> Int {
+    var a = Flight(), n = 0
+    a.f.pose.error = error
+    while a.t < 6 {
+      a.wind = a.t > 3 && a.t < 3.5 ? 0.16 : 0
+      a.space.tight = a.t > 3.5
+      if a.t > 3.5 { a.space.upwind = -0.24 }
+      if a.tick().sticks.right < 0 { n += 1 }
+    }
+    return n
+  }
+  #expect(leans(error: 0.01) > 0 && leans(error: 0.04) == 0, "\(leans(error: 0.01)) \(leans(error: 0.04))")
+}
+
+@Test func wayBackIsSlowAndSlowerInDoubt() {
+  func most(confidence: Double) -> Double {
+    var a = Flight(), most = 0.0
+    while a.t < 7 {
+      a.wind = a.t > 3 && a.t < 4 ? 0.3 : 0
+      a.space.tight = a.t > 3.5
+      a.f.pose.confidence = confidence
+      let d = a.tick()
+      if d.reason == .blocked { most = max(most, abs(d.sticks.right)) }
+    }
+    return most
+  }
+  let (sure, unsure) = (most(confidence: 1), most(confidence: 0.7))
+  #expect(sure > 0.1 && sure <= 0.151, "\(sure)")
+  #expect(unsure > 0.03 && unsure <= 0.106, "\(unsure)")
+}
+
+/// A ceiling seen lower than before while it waits over an unproved pad.
+@Test func wayBackNeedsItsCeiling() {
+  for roof in [4, 0.06] {
+    var a = Flight(), first: Double?, leans = 0
+    a.space.clear = true
+    while a.t < 14 {
+      if a.t > 5 { a.wind = 0.03 }
+      if abs(a.t - 6) < 0.01 { a.command = .land }
+      let d = a.tick()
+      if d.action == .land, first == nil { first = a.t; a.space.clear = false }
+      if let first, a.t > first + 2 { a.space.tight = true; a.space.roof = roof }
+      if let first, a.t > first + 2.1, d.sticks.right != 0 { leans += 1 }
+    }
+    #expect((leans > 0) == (roof == 4), "roof \(roof): \(leans)")
+  }
+}
+
+/// Short fixes between losses are no proof of its own air.
+@Test func wayBackNeedsAFirmPlace() {
+  for lost in [false, true] {
+    var a = Flight(), leans = 0
+    while a.t < 9 {
+      a.wind = a.t > 3 ? 0.04 : 0
+      a.space.tight = a.t > 3.5
+      a.lost = lost && a.t > 3.5 && a.t.truncatingRemainder(dividingBy: 1.5) < 0.6
+      if a.t > 5, a.tick().sticks.right != 0 { leans += 1 } else if a.t <= 5 { _ = a.tick() }
+    }
+    #expect((leans > 0) != lost, "lost \(lost): \(leans)")
+  }
+}
+
+/// More than half a metre off it waits for the landing and steers nowhere.
+@Test func wayBackIsHalfAMetreAtMost() {
+  var a = Flight(), far = 0, steered = 0
+  while a.t < 5 {
+    a.wind = a.t > 3 && a.t < 3.5 ? 1.4 : 0
+    let off = a.x, d = a.tick()
+    if off > 0.52 { far += 1; if d.sticks.right != 0 { steered += 1 } }
+  }
+  #expect(far > 3 && steered == 0, "\(steered) of \(far)")
+}
+
+/// Every wait keeps its place, whatever it waits for.
+@Test(arguments: ["land", "home", "done", "low"]) func everyWaitKeepsItsPlace(name: String) {
+  var a = Flight(), leans = 0, seen = Set<String>()
+  a.space.solid = name == "low"
+  while a.t < 12 {
+    if a.t > 4 { a.wind = 0.03 }
+    let wish = a.t < 3 ? FlightWish(phase: .hover) : name == "home" ? .init(phase: .goHome)
+      : name == "done" ? .init(phase: .done) : .init(phase: .land)
+    let d = a.tick(wish)
+    if a.t > 6, d.sticks.right != 0 { leans += 1; seen.insert("\(d.reason) \(d.landing)") }
+  }
+  print("WAIT", name, leans, a.x, seen)
+  #expect(leans > 20 && abs(a.x) < 0.2, "\(name): \(leans) \(a.x)")
+}
+
+/// The longest gap between real proofs so far is 96 s. Nothing may hang on
+/// them that long, and still air needs none.
+@Test(arguments: [0.0, 0.03]) func placeProofsMayStopForALongTime(wind: Double) {
+  var a = Flight(), land: Double?, far = 0.0, used = 0
+  a.space.wall = 2
+  a.proofs = PlaceSimulator()
+  a.proofs!.quiet = 60...156
+  while a.t < 260, land == nil {
+    a.wind = a.t > 5 ? wind : 0
+    let d = a.tick()
+    far = max(far, abs(a.x))
+    if d.sticks.right != 0 { used += 1 }
+    if d.action == .land { land = a.t }
+  }
+  print("QUIET", wind, "LAND", land ?? -1, "off", far, "steered", used)
+  #expect(far < 0.7 && (wind > 0 || land == nil), "\(wind): LAND \(land ?? -1) off \(far)")
+  #expect(land.map { $0 > 60 } != false, "\(wind): LAND \(land ?? -1)")
 }
