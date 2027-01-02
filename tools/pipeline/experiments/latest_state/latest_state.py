@@ -1,0 +1,431 @@
+"""The latest state of a place: the newest scan, plus the older pieces that still hold.
+
+    python latest_state.py newer.npz older.npz [--spots spots.npz] [--out folder]
+
+Each scan's .npz, all in ONE place frame, metres, +Y up:
+  v (V,3), f (F,3)      its finished surface
+  k (N,3,3), pose (N,4,4) its cameras, to the place: x right, y down, z ahead
+  photo (N,h,w,3) uint8, without lens bend; k belongs to this size
+  full                  width of the full-size photo in pixels
+and for the newer scan also what its photos measured:
+  depth (N,h,w) uint16 millimetres, 0 = nothing measured, same size as photo
+spots.npz: a (M,3) in the newer scan, b (M,3) the same spots in the older one.
+
+Every older triangle gets one answer:
+  replaced   the newer scan built this surface itself
+  confirmed  the newer photos still measure it there, but its model lost it: kept
+  gone       several newer photos measure clearly past it: to history
+  unseen     no evidence either way: kept, with the older date
+  sharper    the newer scan built it too, shape and look unchanged, but saw it less
+             sharply: kept, and the newer surface under it is hidden
+So a part has two dates: when it was captured, and when it was last confirmed there
+(the newer scan's for confirmed and sharper, its own otherwise).
+Only what is kept of the older scan is bent, by the matched spots, to meet the newer one.
+Prints numbers only. --out writes labels.npz and a surface coloured by date.
+"""
+
+import argparse
+import json
+import warnings
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
+
+REPLACED, CONFIRMED, GONE, UNSEEN, SHARPER = range(5)
+NAMES = ["replaced", "confirmed", "gone", "unseen", "sharper"]
+KEPT = (CONFIRMED, UNSEEN, SHARPER)
+SAME_M = 0.03  # This close to the newer surface is the newer surface.
+SHADOW_M = 0.08  # A layer this close behind it, facing alike, is the same wall again.
+VIEWS = 3  # Photos that must measure past a piece before it is gone.
+APART_M = 0.10  # ... from places at least this far apart.
+CELL_M = 0.05  # Answers are given per 5 cm of surface, not per triangle.
+SPECK_M2 = 0.01
+SHARPER_X = 1.5  # Times the pixels per cm before the older surface is worth keeping.
+PATCH_M2 = 0.1  # ... and only in patches this large, or the room becomes a quilt.
+LOOK_M = 0.10  # The look is compared per patch of this size.
+
+
+def triangles(v, f):
+    a, b, c = (v[f[:, i]] for i in range(3))
+    n = np.cross(b - a, c - a)
+    size = np.linalg.norm(n, axis=1)
+    return (a + b + c) / 3, n / np.maximum(size, 1e-12)[:, None], size / 2
+
+
+def scene(v, f):
+    out = o3d.t.geometry.RaycastingScene(nthreads=4)
+    out.add_triangles(v.astype(np.float32), f.astype(np.uint32))
+    return out
+
+
+def nearest(model, normals, points):
+    """Distance to the newer surface, and the cosine between the two faces."""
+    hit = model.compute_closest_points(points.astype(np.float32), nthreads=4)
+    at = hit["points"].numpy()
+    return np.linalg.norm(at - points, axis=1), hit["primitive_ids"].numpy().astype(int), at
+
+
+def evidence(new, points):
+    """Per point: photos that measure it there, photos that measure past it, and how far
+    apart the latter stood."""
+    agree, past = np.zeros((2, len(points)), np.int32)
+    low, high = np.full((len(points), 3), np.inf), np.full((len(points), 3), -np.inf)
+    for k, pose, depth in zip(new["k"], new["pose"], new["depth"]):
+        local = (points - pose[:3, 3]) @ pose[:3, :3]
+        z = local[:, 2]
+        ahead = z > 0.15
+        x = np.full(len(z), -1)
+        y = np.full(len(z), -1)
+        x[ahead] = np.rint(local[ahead, 0] / z[ahead] * k[0, 0] + k[0, 2])
+        y[ahead] = np.rint(local[ahead, 1] / z[ahead] * k[1, 1] + k[1, 2])
+        h, w = depth.shape
+        i = np.flatnonzero((x >= 1) & (x < w - 1) & (y >= 1) & (y < h - 1) & (z < 6))
+        if not len(i):
+            continue
+        # Of the 3 x 3 pixels round it: an edge must not count as a hole.
+        near = (
+            np.stack(
+                [depth[y[i] + dy, x[i] + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+            ).astype(np.float32)
+            / 1000
+        )
+        # Most of them measured, and every measured one past it.
+        known = ((near > 0).sum(0) >= 5) & (near[4] > 0)
+        off = near - z[i]
+        agree[i] += (np.abs(off) < np.maximum(SAME_M, 0.01 * z[i])).any(0) & (near[4] > 0)
+        seen = known & ((off > np.maximum(0.06, 0.03 * z[i])) | (near == 0)).all(0)
+        past[i[seen]] += 1
+        low[i[seen]] = np.minimum(low[i[seen]], pose[:3, 3])
+        high[i[seen]] = np.maximum(high[i[seen]], pose[:3, 3])
+    return agree, past, np.where(past > 0, np.linalg.norm(high - low, axis=1), 0)
+
+
+def looks(scan, points, normal, own):
+    """What a scan's photos show at each point: pixels per cm (third best photo) and the
+    colour there, the middle of the five sharpest photos."""
+    n = len(points)
+    best = np.zeros((n, 5), np.float32)
+    colour = np.full((n, 5, 3), np.nan, np.float32)
+    scale = float(scan["full"]) / scan["photo"].shape[2]
+    for k, pose, photo in zip(scan["k"], scan["pose"], scan["photo"]):
+        h, w = photo.shape[:2]
+        local = (points - pose[:3, 3]) @ pose[:3, :3]
+        z = np.where(local[:, 2] > 0.15, local[:, 2], np.nan)
+        with np.errstate(invalid="ignore"):
+            x = local[:, 0] / z * k[0, 0] + k[0, 2]
+            y = local[:, 1] / z * k[1, 1] + k[1, 2]
+            i = np.flatnonzero((x >= 1) & (x < w - 2) & (y >= 1) & (y < h - 2) & (z < 6))
+        if not len(i):
+            continue
+        ray = points[i] - pose[:3, 3]
+        far = np.linalg.norm(ray, axis=1)
+        ray /= far[:, None]
+        facing = np.abs((ray * normal[i]).sum(1))
+        detail = k[0, 0] * scale * facing / (100 * z[i])
+        better = detail > best[i, 4]
+        i, ray, far, detail = i[better], ray[better], far[better], detail[better]
+        if not len(i):
+            continue
+        start = np.broadcast_to(pose[:3, 3], ray.shape)
+        hit = own.cast_rays(np.hstack([start, ray]).astype(np.float32), nthreads=4)["t_hit"].numpy()
+        seen = hit > far - np.maximum(0.03, 0.01 * far)
+        i, detail = i[seen], detail[seen]
+        at = np.rint(x[i]).astype(int), np.rint(y[i]).astype(int)
+        best[i, 4], colour[i, 4] = detail, photo[at[1], at[0]]
+        order = np.argsort(-best[i], axis=1, kind="stable")
+        best[i] = np.take_along_axis(best[i], order, 1)
+        colour[i] = np.take_along_axis(colour[i], order[..., None], 1)
+    with np.errstate(all="ignore"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            middle = np.nanmedian(colour, axis=1)
+    return best[:, 2], middle
+
+
+def same_look(points, facing, area, mine, theirs):
+    """Whether two pictures of the same surface agree, per 10 cm patch. Light differs between
+    scans: each colour may be brighter or darker by one factor, as the metre round it is."""
+    key = np.column_stack([np.floor(points / LOOK_M).astype(int), facing])
+    cell = np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    known = np.isfinite(mine).all(1) & np.isfinite(theirs).all(1)
+    w = area * known
+    count = cell.max() + 1
+    total = np.bincount(cell, w, count)
+    ok = total > 0.3 * np.bincount(cell, area, count)
+
+    def mean(x):
+        return np.stack(
+            [np.bincount(cell, w * np.nan_to_num(x[:, c]), count) for c in range(x.shape[1])], 1
+        ) / (total[:, None] + 1e-12)
+
+    a, b = np.log(mine + 8), np.log(theirs + 8)
+    ma, mb, where = mean(a), mean(b), mean(np.nan_to_num(points, nan=0))
+    # The light: the typical step between the two scans within a metre.
+    use = np.flatnonzero(ok)
+    light = np.zeros_like(ma)
+    if len(use):
+        near = cKDTree(where[use]).query(where, k=min(60, len(use)), distance_upper_bound=1.0)[1]
+        step = np.vstack([(ma - mb)[use], np.full(3, np.nan)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            light = np.nan_to_num(np.nanmedian(step[near], axis=1))
+    off = np.abs(ma - mb - light).max(1)
+    # The pattern inside the patch: brightness, as both saw it.
+    ga, gb = a.mean(1, keepdims=True), b.mean(1, keepdims=True)
+    da, db = ga - mean(ga)[cell], gb - mean(gb)[cell]
+    va, vb, both = (np.sqrt(mean(da**2)[:, 0]), np.sqrt(mean(db**2)[:, 0]), mean(da * db)[:, 0])
+    marked = np.maximum(va, vb) > 0.08
+    alike = both > 0.5 * va * vb
+    faded = np.minimum(va, vb) < 0.35 * np.maximum(va, vb)
+    return (ok & (off < 0.25) & ~(marked & (~alike | faded)))[cell], ok[cell]
+
+
+def neighbours(f):
+    """Pairs of triangles that share an edge."""
+    edge = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    face = np.tile(np.arange(len(f)), 3)
+    order = np.lexsort((edge[:, 1], edge[:, 0]))
+    edge, face = edge[order], face[order]
+    same = (edge[1:] == edge[:-1]).all(1)
+    return face[:-1][same], face[1:][same], edge[1:][same]
+
+
+def pieces(mask, a, b, n):
+    """Connected groups of the marked triangles, by number, -1 elsewhere."""
+    both = mask[a] & mask[b]
+    graph = coo_matrix((np.ones(both.sum()), (a[both], b[both])), (n, n))
+    which = connected_components(graph, directed=False)[1]
+    which[~mask] = -1
+    return which
+
+
+def bend(points, spots, soft=0.5, k=100):
+    """The older scan's points, moved as the matched spots near them say."""
+    a, b = spots  # newer, older
+    far, i = cKDTree(b).query(points, k=min(k, len(b)))
+    w = np.exp(-0.5 * (far / soft) ** 2)
+    # Far from every spot the move fades into the typical one, not into noise.
+    usual = np.median(a - b, axis=0)
+    move = (((a - b)[i] * w[..., None]).sum(1) + usual * 1.0) / (w.sum(1) + 1.0)[:, None]
+    return points + move
+
+
+def classify(new, old_v, old_f, old=None):
+    centre, normal, area = triangles(old_v, old_f)
+    new_normal = triangles(new["v"], new["f"])[1]
+    gap, face, at = nearest(scene(new["v"], new["f"]), new_normal, centre)
+    # Behind or in front of it, not beside its edge, where nothing takes over.
+    layer = np.abs(((at - centre) * normal).sum(1)) > 0.7 * gap
+    alike = (normal * new_normal[face]).sum(1)
+    agree, past, apart = evidence(new, centre)
+
+    # One answer per 5 cm of like-facing surface, weighed by area.
+    facing = np.abs(normal).argmax(1) * 2 + (
+        np.take_along_axis(normal, np.abs(normal).argmax(1)[:, None], 1)[:, 0] > 0
+    )
+    key = np.column_stack([np.floor(centre / CELL_M).astype(int), facing])
+    cell = np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    total = np.bincount(cell, area) + 1e-12
+
+    def share(x):
+        return (np.bincount(cell, area * x) / total)[cell]
+
+    built = share((gap < SAME_M) | ((gap < SHADOW_M) & layer & (alike > 0.7)))
+    same = share(gap < SAME_M)
+    through = share((past >= VIEWS) & (apart >= APART_M) & (past > 2 * agree))
+    there = share((agree >= VIEWS) & (agree > 2 * past))
+    label = np.full(len(old_f), UNSEEN)
+    label[there > 0.5] = CONFIRMED
+    label[through > 0.5] = GONE
+    label[(built > 0.5) & ~((there > 0.5) & (same < 0.2))] = REPLACED
+
+    if old is not None and "photo" in old and "photo" in new:
+        fine_old, colour_old = looks(old, centre, normal, scene(old_v, old_f))
+        # The newer photos, seen on the newer surface, at the spots that take over.
+        fine_new, colour_new = looks(new, at, new_normal[face], scene(new["v"], new["f"]))
+        alike_look = same_look(centre, facing, area, colour_new, colour_old)[0]
+        finer = share((fine_old > SHARPER_X * np.maximum(fine_new, 1e-6)) & (fine_old > 0)) > 0.5
+        sharper = (label == REPLACED) & finer & alike_look & (share(gap < SAME_M) > 0.5)
+        a, b, _ = neighbours(old_f)
+        which = pieces(sharper, a, b, len(old_f))
+        size = np.bincount(which[sharper], area[sharper], len(old_f))
+        label[sharper & (size[which] >= PATCH_M2)] = SHARPER
+
+    # The far side of a thing that is gone, which no photo could see past, goes with it.
+    a, b, _ = neighbours(old_f)
+    rest = label == UNSEEN
+    which = pieces(rest, a, b, len(old_f))
+    side = np.concatenate([a[rest[a] & ~rest[b]], b[rest[b] & ~rest[a]]])
+    beyond = np.concatenate([b[rest[a] & ~rest[b]], a[rest[b] & ~rest[a]]])
+    edges = np.bincount(which[side], minlength=len(old_f))
+    lost = np.bincount(which[side], label[beyond] == GONE, len(old_f))
+    size = np.bincount(which[rest], area[rest], len(old_f))
+    drop = (lost > 0.6 * np.maximum(edges, 1)) & (size < 1.0)
+    label[rest & drop[which]] = GONE
+
+    # Specks left between replaced parts are noise of the border, not things.
+    a, b, _ = neighbours(old_f)
+    kept = np.isin(label, KEPT)
+    which = pieces(kept, a, b, len(old_f))
+    size = np.bincount(which[kept], area[kept], len(old_f))
+    label[kept & (size[which] < SPECK_M2)] = REPLACED
+    return label, (agree, past, gap)
+
+
+def doubled(v, f, other_v, other_f):
+    """Square metres of one surface with a like-facing second layer 1.5 to 10 cm off."""
+    if not len(f):
+        return 0.0
+    centre, normal, area = triangles(v, f)
+    other = scene(other_v, other_f)
+    n2 = triangles(other_v, other_f)[1]
+    found = np.zeros(len(f), bool)
+    for way in (1, -1):
+        ray = np.hstack([centre + way * normal * 0.015, way * normal]).astype(np.float32)
+        hit = other.cast_rays(ray, nthreads=4)
+        t = hit["t_hit"].numpy()
+        ok = np.isfinite(t) & (t < 0.085)
+        i = np.flatnonzero(ok)
+        found[i] |= (normal[i] * n2[hit["primitive_ids"].numpy()[i].astype(int)]).sum(1) > 0.8
+    # A touching layer is not a second one.
+    gap = nearest(other, n2, centre)[0]
+    return float(area[found & (gap > 0.015)].sum())
+
+
+def seams(v, f, label, new_scene, new_normal):
+    """Distance from the edge of what is kept to the newer surface that takes over there."""
+    a, b, edge = neighbours(f)
+    kept = np.isin(label, KEPT)
+    border = kept[a] != kept[b]
+    beside = np.where(kept[a], label[b], label[a])
+    edge = edge[border & (beside == REPLACED)]
+    if not len(edge):
+        return None
+    middle = v[edge].mean(1)
+    gap, face, at = nearest(new_scene, new_normal, middle)
+    step = np.abs(((at - middle) * new_normal[face]).sum(1))
+    open_ = np.sqrt(np.maximum(gap**2 - step**2, 0))
+    return {
+        "edges": len(edge),
+        **{
+            f"{n}{q}Cm": 100 * np.quantile(x, q / 100)
+            for n, x in (("step", step), ("open", open_))
+            for q in (50, 90)
+        },
+    }
+
+
+def plant(new, old_v, old_f, n=40, side=0.4, seed=0):
+    """Boxes that were never there, in the older scan, where the newer one has free space:
+    the share of their surface called gone, and called unseen. Replaced or confirmed is wrong."""
+    rng = np.random.default_rng(seed)
+    low, high = np.quantile(new["v"], [0.05, 0.95], axis=0)
+    spots = rng.uniform(low + side / 2, high - side / 2, (4000, 3))
+    free = scene(new["v"], new["f"]).compute_distance(spots.astype(np.float32), nthreads=4).numpy()
+    spots = spots[free > side * 0.9]
+    spots = spots[:n]
+    if not len(spots):
+        return {"boxes": 0}
+    box = o3d.geometry.TriangleMesh.create_box(side, side, side).subdivide_midpoint(4)
+    v, f = np.asarray(box.vertices) - side / 2, np.asarray(box.triangles)
+    vs = np.concatenate([v + p for p in spots])
+    fs = np.concatenate([f + i * len(v) for i in range(len(spots))])
+    label = classify(new, np.concatenate([old_v, vs]), np.concatenate([old_f, fs + len(old_v)]))[0]
+    label = label[len(old_f) :].reshape(len(spots), -1)
+    return {
+        "boxes": len(spots),
+        **{f"{name}Percent": 100 * (label == i).mean() for i, name in enumerate(NAMES)},
+        "boxesMostlyGone": int(((label == GONE).mean(1) > 0.5).sum()),
+    }
+
+
+def latest(new, old, spots=None):
+    """Labels for the older triangles, the older vertices as bent, and the numbers."""
+    report = {}
+    new_scene, new_normal = scene(new["v"], new["f"]), triangles(new["v"], new["f"])[1]
+    bent = bend(old["v"], spots) if spots is not None and len(spots[0]) > 50 else old["v"]
+    for name, v in (("rigid", old["v"]), ("bent", bent)):
+        # Bending the surface must not bend its photos: each camera moves with its own place.
+        seen = old
+        if "photo" in old and v is not old["v"]:
+            seen = {**old, "pose": old["pose"].copy()}
+            seen["pose"][:, :3, 3] = bend(old["pose"][:, :3, 3], spots)
+        label, _ = classify(new, v, old["f"], seen)
+        area = triangles(v, old["f"])[2]
+        kept = np.isin(label, KEPT)
+        a, b, _ = neighbours(old["f"])
+        which = pieces(label == GONE, a, b, len(label))
+        size = np.bincount(which[label == GONE], area[label == GONE])
+        report[name] = {
+            "olderM2": area.sum(),
+            **{
+                f"{n}Percent": 100 * area[label == i].sum() / area.sum()
+                for i, n in enumerate(NAMES)
+            },
+            "gonePiecesOver100cm2": int((size > 0.01).sum()),
+            "goneLargestM2": sorted(size[size > 0.01].tolist(), reverse=True)[:8],
+            "doubledBothShownM2": doubled(v, old["f"], new["v"], new["f"]),
+            # Sharper parts hide the newer surface under them, so they can't double it.
+            "doubledLatestM2": doubled(v, old["f"][kept & (label != SHARPER)], new["v"], new["f"]),
+            "seam": seams(v, old["f"], label, new_scene, new_normal),
+        }
+    size = triangles(new["v"], new["f"])[2].sum()
+    rest = area[kept].sum()
+    size -= area[label == SHARPER].sum()  # Hidden under the sharper older surface.
+    report["latest"] = {
+        "newerShownM2": size,
+        "olderKeptM2": rest,
+        "newerSharePercent": 100 * size / (size + rest),
+    }
+    report["planted"] = plant(new, bent, old["f"])
+    return label, bent, report
+
+
+def rounded(x):
+    if isinstance(x, dict):
+        return {k: rounded(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [rounded(v) for v in x]
+    return round(float(x), 3) if isinstance(x, float | np.floating) else x
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("newer")
+    parser.add_argument("older")
+    parser.add_argument("--spots")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    new, old = (dict(np.load(p)) for p in (args.newer, args.older))
+    spots = None
+    if args.spots:
+        with np.load(args.spots) as z:
+            spots = z["a"].astype(float), z["b"].astype(float)
+    label, bent, report = latest(new, old, spots)
+    print(json.dumps(rounded(report), indent=1))
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(args.out / "labels.npz", label=label.astype(np.uint8), older=bent)
+        kept = np.isin(label, KEPT)
+        # Separate corners, so that each triangle keeps one flat colour.
+        colour = np.array(
+            [[0.9, 0.9, 0.9], [0.2, 0.6, 0.9], [0.9, 0.2, 0.2], [0.95, 0.65, 0.1], [0.3, 0.75, 0.4]]
+        )
+        v = np.concatenate([new["v"][new["f"]].reshape(-1, 3), bent[old["f"][kept]].reshape(-1, 3)])
+        c = np.concatenate(
+            [np.full((3 * len(new["f"]), 3), 0.8), np.repeat(colour[label[kept]], 3, 0)]
+        )
+        mesh = o3d.geometry.TriangleMesh(
+            o3d.utility.Vector3dVector(v),
+            o3d.utility.Vector3iVector(np.arange(len(v)).reshape(-1, 3)),
+        )
+        mesh.vertex_colors = o3d.utility.Vector3dVector(c)
+        o3d.io.write_triangle_mesh(str(args.out / "by-date.ply"), mesh)
+
+
+if __name__ == "__main__":
+    main()
