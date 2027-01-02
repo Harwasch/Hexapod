@@ -82,6 +82,14 @@ def test_pipeline_image_pins_match_the_tested_lock(name: str) -> None:
     assert f"{name}=={versions.pop()}" in _image_specs()
 
 
+def test_the_mesh_image_has_the_tested_scipy() -> None:
+    """detail_blocks.py imports it late, so the list of imports above does not see it."""
+    locked = tomllib.loads((PIPELINE / "uv.lock").read_text())
+    (version,) = {package["version"] for package in locked["package"] if package["name"] == "scipy"}
+    assert f'mesh_base.pip_install(*IMAGE_PACKAGES, "scipy=={version}")' in APP.read_text()
+    assert f'"scipy=={version}", *PINS)' in APP.with_name("mesh_bench.py").read_text()
+
+
 def test_the_image_puts_captures_beside_the_pipeline() -> None:
     """`captures_bridge` finds the packer at `../captures`; a copy anywhere else is an
     import error on the first stage, however complete the package list is."""

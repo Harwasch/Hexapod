@@ -315,7 +315,8 @@ if modal.is_local():
     from mesh_image import without_gpu
 
     mesh_image = (
-        mesh_base.pip_install(*IMAGE_PACKAGES)
+        # scipy only here: detail_blocks.py needs it, and the trainer image would build again.
+        mesh_base.pip_install(*IMAGE_PACKAGES, "scipy==1.18.1")
         .env({"QT_QPA_PLATFORM": "offscreen", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_XET": "1"})
         .add_local_file(HERE / "gsplat_build.py", "/root/gsplat_build.py", copy=True)
         .add_local_dir(LOCAL_CAPTURES, CAPTURES_DIR, ignore=_IGNORE, copy=True)

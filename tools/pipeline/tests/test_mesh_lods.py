@@ -502,10 +502,15 @@ def test_detail_blocks_are_one_file_named_in_the_document(
 ) -> None:
     room, cut = build_room(density=1, step=0.2, page=512), detail_blocks.cut
     monkeypatch.setattr(detail_blocks, "_gltfpack", lambda raw, settings, flags: raw)
-    monkeypatch.setattr(
-        detail_blocks, "cut", lambda _, folder: cut(room, folder, detail_blocks.Settings(512))
-    )
-    out, document, metrics, _ = _blocks_build(tmp_path, monkeypatch, detail_blocks=True)
+    asked = []
+
+    def small(_: bytes, folder: Path, settings: detail_blocks.Settings) -> dict[str, Any]:
+        asked.append(settings.workers)
+        return cut(room, folder, detail_blocks.Settings(512))
+
+    monkeypatch.setattr(detail_blocks, "cut", small)
+    out, document, metrics, _ = _blocks_build(tmp_path, monkeypatch, detail_blocks=True, threads=3)
+    assert asked == [3]
     blocks = document["blocks"]
     assert (out / blocks["file"]).read_bytes()[:4] == b"TVBK"
     assert blocks["file"].endswith(".blocks")
