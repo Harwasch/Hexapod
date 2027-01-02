@@ -397,6 +397,8 @@ def build(
     if ground is None and (root / "DroneTrack/LandingHistory.swift").exists():
         ground = tracker
     flags = wire(root, ground)
+    if "public struct PlaceProof:" in (root / "DroneKit/Seams.swift").read_text():
+        flags.extend(["-Xswiftc", "-DSORTIE_PLACE_PROOF"])
     if "func beginDoorWind(" in (root / "DroneSimulated/SimulatedDrone.swift").read_text():
         flags.extend(["-Xswiftc", "-DSORTIE_DOOR_WIND"])
     if observe is not None:

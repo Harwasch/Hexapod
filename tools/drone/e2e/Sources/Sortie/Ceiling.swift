@@ -13,7 +13,8 @@ enum Ceiling: String {
   var depth: Bool { [.map, .both, .all, .tour].contains(self) }
   var fix: Bool { [.pose, .both, .all, .tour].contains(self) }
   var standIn: Bool { self == .all || self == .tour }
-  var label: String { Self.warning + " · " + rawValue + (self == .tight ? " · UNSAFE" : "") }
+  var label: String { Self.warning + " · " + rawValue + (self == .tight ? " · UNSAFE" : "")
+    + (UpperPlace.setting.map { " · UPPER LIMIT · proofs " + $0 + " s" } ?? "") }
 
   static func selected() throws -> Self? {
     let env = ProcessInfo.processInfo.environment
@@ -213,5 +214,46 @@ struct TrueGuard {
     let sticks = Sticks(right: r / (rates.right * scale), up: v.y / rates.up,
       forward: f / (rates.forward * scale), turn: min(1, max(-1, wish.turn / rates.turn)))
     return Decision(reason: .explorer, sticks: sticks, gimbalPitch: pitch)
+  }
+}
+
+// One independent measurement per chosen exposure. We don't modify the
+// guard's witness history, decide which pictures agree or repay any charge.
+final class UpperPlace: Encodable {
+  static let setting = ProcessInfo.processInfo.environment["SORTIE_PROOF"]
+  let label = "UPPER LIMIT"
+  let interval: Double
+  let limit = 0.10  // metres per axis group, PlaceWitness.widest at 81e0b7f2a
+  var offered = [Double]()
+  var confirmed: [Double]? = []
+
+  private init(_ interval: Double) { self.interval = interval }
+
+  static func selected(_ arm: Ceiling?) throws -> UpperPlace? {
+    guard let setting else { return nil }
+    #if SORTIE_PLACE_PROOF
+      if arm == .both || arm == .pose, let interval = Double(setting),
+        [0, 4, 8, 16].contains(interval) { return UpperPlace(interval) }
+    #endif
+    throw DroneFailure.refused("UPPER LIMIT requires a compatible ideal pose arm")
+  }
+
+  func offer(_ pose: inout PoseEstimate, exposure e: Exposure, n: Int) {
+    #if SORTIE_PLACE_PROOF
+      if let previous = offered.last, pose.time - previous + 1e-9 < interval { return }
+      let pitch = asin(max(-1, min(1, e.camera.worldRate([0, 0, -1]).y)))
+      pose.place = PlaceProof(position: e.body.position, yaw: e.body.headingInMap,
+        pitch: pitch, horizontalLimit: limit, verticalLimit: limit,
+        pictureTime: pose.time, pictureID: UInt64(n + 1))
+      offered.append(pose.time)
+    #endif
+  }
+
+  func observe(_ core: FlightGuardCore) {
+    guard let time = Mirror(reflecting: core).descendant("places", "confirmedAt") as? Double else {
+      confirmed = nil
+      return
+    }
+    if time.isFinite, confirmed?.last != time { confirmed?.append(time) }
   }
 }

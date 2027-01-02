@@ -1,9 +1,18 @@
 # Simulated sensitivity — the first table used the old guard 1d917cd54
 
-**The perfect-position draught runs are not an upper limit.** The
+**The earlier perfect-position draught runs are NOT an upper limit.** The
 `map,pose` arm supplies no independent place confirmation
 (`PoseEstimate.place`). Only those confirmations can pay back the
 guard's 0.5 m blind steering allowance.
+
+The separate **UPPER LIMIT** column in `upper_place.py OUT` offers
+independent truth through `PoseEstimate.place` for each delivered picture
+or for the first picture at least 4, 8 or 16 s after the previous offer.
+Each has its own exposure time and picture ID. The horizontal and vertical
+absolute limits are 10 cm each (the widest allowed by 81e0b7f2a, an
+assumption for these perfect observations). The guard still decides whether
+the views confirm one another. Zero confirmations can follow many offers.
+These rows must never be pooled with an ordinary ceiling or flight.
 
 **[Through-touchdown correction](#through-touchdown-with-guards-1d917cd54-and-81e0b7f2a)**.
 The earlier 60 contact-free flights with guard `81e0b7f2a` lost the draught

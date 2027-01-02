@@ -17,7 +17,8 @@ def label(arm):
     return f"{WARNING} · {arm}" + (" · UNSAFE" if arm == "distance-tight" else "")
 
 
-def seal(folder, arm):
+def seal(folder, arm, proof=None):
+    suffix = "" if proof is None else f" · UPPER LIMIT · proofs {proof} s"
     """Label ancillary outputs too. The pilot labels ticks and outcome at source."""
     for file in folder.glob("*.json"):
         if file.stem in ("outcome", "ceiling"):
@@ -25,11 +26,11 @@ def seal(folder, arm):
         value = json.loads(file.read_text())
         if not isinstance(value, dict):
             value = {"value": value}
-        file.write_text(json.dumps(dict(value, ceiling=label(arm))) + "\n")
+        file.write_text(json.dumps(dict(value, ceiling=label(arm) + suffix)) + "\n")
     veto = folder / "veto.jsonl"
     if veto.exists():
         rows = [
-            dict(json.loads(row), ceiling=label(arm))
+            dict(json.loads(row), ceiling=label(arm) + suffix)
             for row in veto.read_text().splitlines()
         ]
         veto.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -37,6 +38,8 @@ def seal(folder, arm):
 
 def measure(folder, arm):
     out = json.loads((folder / "outcome.json").read_text())
+    if "upperLimit" in out:
+        raise ValueError("UPPER LIMIT has a separate report")
     expected = label(arm) if arm else None
     if out.get("ceiling") != expected:
         raise ValueError(f"Mixed arms in {folder}")

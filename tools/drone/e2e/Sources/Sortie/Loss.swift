@@ -228,6 +228,7 @@ private final class Pending {
 private struct Outcome: Encodable {
   let positionWarning = PositionNotice.warning
   let assumptions = Trial.record
+  var upperLimit: UpperPlace?
   var doorWind: DoorWind.Spec?
   var triggered: DoorWind.Trigger?
   var air: Trial.Air?
@@ -299,6 +300,7 @@ final class LossFlight {
   private let mode: DeliveryMode
   private var order = PhoneOrder()
   private let planner: PlannerClock
+  private let proofs: UpperPlace?
   private let doorWind: DoorWind?
   #if SORTIE_ROUTE || SORTIE_GROUND
     private let postWish = true
@@ -374,6 +376,7 @@ final class LossFlight {
     }
     let arm = try Ceiling.selected()
     ceiling = arm
+    proofs = try UpperPlace.selected(arm)
     rays = arm?.depth == true ? CeilingRays(moving: site.world.home >= 8) : nil
     journey = try Journey(directory)
     self.mode = mode
@@ -577,9 +580,10 @@ final class LossFlight {
     planner.poll(i, now: state.now, latest: latest, newFrame: result != nil, order: &order)
     var submitted, mapped: DepthView?
     if let result, let item = arriving, let frame = item.frame {
-      let estimate = ceiling?.fix == true
+      var estimate = ceiling?.fix == true
         ? Ceiling.estimate(item.exposure, time: frame.time, arriving: state.truth.velocity)
         : result.pose
+      proofs?.offer(&estimate, exposure: item.exposure, n: item.row.n)
       item.row.fix = Fix(estimate, item.exposure, result.landmarks)
       latest =
         mode == .phone && !FlightSample.registered(estimate, frame: frame)
@@ -726,6 +730,7 @@ final class LossFlight {
         depleted: available <= 0)
     } else {
       decision = input.apply(&guardCore, wish)
+      proofs?.observe(guardCore)
     }
     #if SORTIE_PEOPLE
       if let occupants {
@@ -1033,6 +1038,7 @@ final class LossFlight {
       landingError: (state.truth.body.position - site.world.launch.position).norm,
       surface: surface?.coverage, room: room?.score, last: last, truncated: truncated,
       delivery: mode.rawValue)
+    outcome.upperLimit = proofs
     outcome.doorWind = doorWind?.spec
     outcome.triggered = doorWind?.triggered
     outcome.air = snapshot.air

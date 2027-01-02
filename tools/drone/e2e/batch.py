@@ -206,6 +206,7 @@ def fly(
     timeout_seconds=None,
     planner=None,
     door_wind=None,
+    proof=None,
 ):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
@@ -223,6 +224,9 @@ def fly(
     if inputs and treatment(out, "refs", {}).get("S") != wall_mode.SIMULATOR:
         raise ValueError("Truth overrides require the pinned wall simulator")
     folder = out / f"{site}-{seed}"
+    if proof is not None and (ceiling not in ("pose", "map,pose") or type(proof) is not int
+                              or proof not in (0, 4, 8, 16) or planner or survey):
+        raise ValueError("UPPER LIMIT requires ideal position and proof interval 0/4/8/16")
     if folder.exists() and treatment(folder, "door-wind", None) != door_wind:
         raise ValueError("Use a separate door wind folder")
     if door_wind and any((survey, ceiling, planner, story, draught, tour_route, owner, inputs)):
@@ -301,6 +305,8 @@ def fly(
             "thin": thin,
             "landing": land_person,
         }
+        if proof is not None:
+            ceiling_record["ceiling"] += f" · UPPER LIMIT · proofs {proof} s"
         if tour_prefix:
             ceiling_record["prior"] = hashlib.sha256(
                 tour_prefix.read_bytes()
@@ -354,7 +360,7 @@ def fly(
         OPENBLAS_NUM_THREADS="1",
     )
     for field in (
-        "DOOR_WIND",
+        "DOOR_WIND", "PROOF",
         "PLANNER_FACTOR", "PLANNER_REPLAY", "PLANNER_PLANT",
         "CEILING",
         "TOUR_PREFIX",
@@ -370,6 +376,8 @@ def fly(
         "DRAUGHT",
     ):
         env.pop("SORTIE_" + field, None)
+    if proof is not None:
+        env["SORTIE_PROOF"] = str(proof)
     if door_wind:
         env["SORTIE_DOOR_WIND"] = json.dumps(door_wind, allow_nan=False)
         (folder / "door-wind.json").write_text(env["SORTIE_DOOR_WIND"])
@@ -421,7 +429,7 @@ def fly(
     )
     with (folder / "worker.log").open("wb") as log:
         if ceiling:
-            log.write((ceilings.label(ceiling) + "\n").encode())
+            log.write((ceiling_record["ceiling"] + "\n").encode())
             log.flush()
         argv = [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"]
         if timeout_seconds is not None:
@@ -451,7 +459,7 @@ def fly(
             outcome["assumptions"] = record
             path.write_text(json.dumps(outcome, sort_keys=True))
     if ceiling and code == 0:
-        ceilings.seal(folder, ceiling)
+        ceilings.seal(folder, ceiling, proof)
     exits.record(folder, code, ceilings.label(ceiling) + "\n" if ceiling else "")
     print(
         ceilings.label(ceiling) + " ended" if ceiling else "ended",
