@@ -119,6 +119,7 @@ function join(...[host, initial, update, failed]: Parameters<typeof connect>): S
   let fit: ReturnType<typeof framing> | undefined;
   let last: Parameters<typeof update> | undefined;
   let closed = false;
+  let leading = "";
   function draw() {
     if (closed || !last) return;
     const [name, sensors, status, scene] = last;
@@ -126,7 +127,13 @@ function join(...[host, initial, update, failed]: Parameters<typeof connect>): S
       .map(({ flight }) => flight)
       .filter((f) => !f.stopped)
       .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
-    if (primary && !fit) fit = framing(host, session);
+    leading = primary?.id ?? "";
+    if (primary && !fit) {
+      fit = framing(host, session, () => {
+        const live = following.get(leading);
+        return live?.flight.latest ? live.position : undefined;
+      });
+    }
     if (!primary && fit) {
       fit.dispose();
       fit = undefined;

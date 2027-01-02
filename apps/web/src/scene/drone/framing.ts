@@ -4,19 +4,10 @@ import type { join } from "../room";
 /** Fit points into the unobstructed rectangle. For every side of the frustum
  * find its innermost possible plane, then back up until opposite sides meet.
  * Keeping the orbit axis near -Z leaves the long wall legible in portrait. */
-export function overview(
-  points: Vector3[],
-  width: number,
-  height: number,
-  question: boolean,
-  compact: boolean,
-) {
+export function overview(points: Vector3[], width: number, height: number, compact: boolean) {
   if (!points.length || width < 1 || height < 1) return;
   const portrait = width < height;
   const top = Math.min(height * 0.21, compact ? 120 : 72);
-  // Reserve the full card, including the outline and the quiet action,
-  // so opening the measurements never moves the area under the buttons.
-  const bottom = question ? Math.min(height * 0.46, compact ? 299 : 268) : top;
   const bounds = new Box3().setFromPoints(points);
   const centre = bounds.getCenter(new Vector3());
   const tilt = Math.max(0.64, Math.min(1.1, bounds.getSize(new Vector3()).length() / 65));
@@ -31,7 +22,6 @@ export function overview(
   const tangent = Math.tan((22 * Math.PI) / 180);
   const x = ((tangent * width) / height) * (portrait ? 0.91 : 0.86);
   const y = tangent * (1 - (2 * top) / height);
-  const z = tangent * (1 - (2 * bottom) / height);
   let left = -Infinity,
     rightmost = -Infinity,
     above = -Infinity,
@@ -42,12 +32,12 @@ export function overview(
     left = Math.max(left, -p.dot(right) + depth * x);
     rightmost = Math.max(rightmost, p.dot(right) + depth * x);
     above = Math.max(above, p.dot(up) + depth * y);
-    below = Math.max(below, -p.dot(up) + depth * z);
+    below = Math.max(below, -p.dot(up) + depth * y);
   }
-  const distance = Math.max(1, (left + rightmost) / (2 * x), (above + below) / (y + z));
+  const distance = Math.max(1, (left + rightmost) / (2 * x), (above + below) / (2 * y));
   const target = centre
     .addScaledVector(right, (rightmost - left) / 2)
-    .addScaledVector(up, (above - below + (z - y) * distance) / 2);
+    .addScaledVector(up, (above - below) / 2);
   return {
     eye: target.clone().addScaledVector(back, distance),
     target,
@@ -55,20 +45,119 @@ export function overview(
   };
 }
 
-type Session = ReturnType<typeof join>;
+type View = NonNullable<ReturnType<typeof overview>>;
+export interface Card {
+  left: number;
+  right: number;
+  top: number;
+}
 
-export function framing(host: HTMLElement, session: Session) {
-  let manual = false;
+/** A question lies on top of the room, which keeps its size. Only if the card covers the area it
+ * asks about does the view slide, and no further than that takes. */
+export function slide(
+  view: View,
+  area: Vector3[],
+  width: number,
+  height: number,
+  card: Card,
+  compact: boolean,
+): View {
+  const back = view.eye.clone().sub(view.target).normalize();
+  const right = new Vector3(0, 1, 0).cross(back).normalize();
+  const up = back.clone().cross(right);
+  const unit = (2 * Math.tan((22 * Math.PI) / 180)) / height;
+  const pixels = area.map((point) => {
+    const p = point.clone().sub(view.eye);
+    const scale = Math.max(0.1, -p.dot(back)) * unit;
+    return { x: width / 2 + p.dot(right) / scale, y: height / 2 - p.dot(up) / scale, scale };
+  });
+  if (!pixels.length) return view;
+  const margin = 16;
+  const xs = pixels.map((p) => p.x);
+  const ys = pixels.map((p) => p.y);
+  // To the side first, then up. An area larger than the space keeps its far edge in view.
+  const dx =
+    Math.min(...xs) < margin
+      ? margin - Math.min(...xs)
+      : Math.min(0, Math.max(margin - Math.min(...xs), width - margin - Math.max(...xs)));
+  const beside =
+    Math.max(...xs) + dx < card.left - margin || Math.min(...xs) + dx > card.right + margin;
+  const floor = (beside ? height : card.top) - margin;
+  const ceiling = Math.min(height * 0.21, compact ? 120 : 72);
+  const dy =
+    Math.max(...ys) > floor
+      ? Math.max(floor - Math.max(...ys), Math.min(0, ceiling - Math.min(...ys)))
+      : Math.max(0, ceiling - Math.min(...ys));
+  if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return view;
+  // The nearest corner moves furthest on the screen, so the farthest decides.
+  const scale = Math.max(...pixels.map((p) => p.scale));
+  const move = right.multiplyScalar(-dx * scale).addScaledVector(up, dy * scale);
+  return { ...view, eye: view.eye.clone().add(move), target: view.target.clone().add(move) };
+}
+
+/** The same direction, close to the drone. It stays above the middle, so a card never covers it. */
+export function near(room: View, drone: Vector3, compact: boolean): View {
+  const away = room.eye.clone().sub(room.target);
+  const distance = Math.max(2.2, Math.min(9, away.length() / 2));
+  const back = away.normalize();
+  const up = back.clone().cross(new Vector3(0, 1, 0).cross(back).normalize());
+  const below = (compact ? 0.18 : 0.1) * distance * Math.tan((22 * Math.PI) / 180);
+  const target = drone.clone().addScaledVector(up, -below);
+  return { eye: target.clone().addScaledVector(back, distance), target, far: room.far };
+}
+
+type Session = ReturnType<typeof join>;
+/** What the view does by itself. `free` once a person has moved it. */
+export type Mode = "room" | "follow" | "free";
+
+export function framing(
+  host: HTMLElement,
+  session: Session,
+  drone: () => Vector3 | undefined = () => undefined,
+) {
+  let mode: Mode = "room";
+  const listeners = new Set<() => void>();
   let mission: Vector3[] = [];
-  let question = false;
-  let held: Vector3 | undefined;
-  const attachment = session.view.attach(({ camera }) => ({ camera, group: new Group() }));
+  let asked: Vector3[] | undefined;
+  let held: View | undefined;
+  let shown: Vector3 | undefined;
+  let aimed = new Vector3();
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const small = matchMedia("(max-width: 1000px)");
+  let ticked = 0;
+  const attachment = session.view.attach(({ camera }) => ({
+    camera,
+    group: new Group(),
+    frame(head: number) {
+      const at = mode === "follow" && head === Infinity && held ? drone() : undefined;
+      if (!at || !held) return;
+      const now = performance.now();
+      const ease = reduced.matches ? 1 : 1 - Math.exp(-Math.min(100, now - ticked) / 300);
+      ticked = now;
+      const next = near(held, at, small.matches);
+      if (shown && shown.distanceTo(next.eye) < 0.002) return;
+      // The eye and the target ease together, so the room glides and never turns.
+      const target = shown ? aimed.clone().lerp(next.target, ease) : next.target;
+      const eye = shown ? shown.clone().lerp(next.eye, ease) : next.eye;
+      look(eye, target);
+    },
+  }));
   const { camera } = attachment.layer;
   const normal = camera.far;
   const limit = session.view.orbitLimits.maxDistance;
+  function look(eye: Vector3, target: Vector3) {
+    shown = eye;
+    aimed = target;
+    session.view.look(eye.toArray(), target.toArray(), true);
+  }
+  function change(next: Mode) {
+    if (mode === next) return;
+    mode = next;
+    listeners.forEach((listener) => listener());
+  }
   function fit() {
     if (
-      manual ||
+      mode === "free" ||
       session.state.store.getState().review ||
       host.closest('.room:is([data-panel="camera"],[data-panel="draw"],[data-sim="true"])')
     )
@@ -111,23 +200,44 @@ export function framing(host: HTMLElement, session: Session) {
       delete host.dataset.droneFit;
       return;
     }
-    const compact = matchMedia("(max-width: 1000px)").matches;
+    const compact = small.matches;
     host.dataset.droneFit = "true";
-    const view = overview(points, host.clientWidth, host.clientHeight, question, compact);
-    if (!view) return;
-    // A new picture a second must not keep the view creeping.
-    if (held && view.eye.distanceTo(held) < 0.06 * view.eye.distanceTo(view.target)) return;
-    held = view.eye;
-    camera.far = view.far;
-    session.view.orbitLimits.maxDistance = Math.max(limit, view.far / 3);
+    const width = host.clientWidth;
+    const height = host.clientHeight;
+    const next = overview(points, width, height, compact);
+    if (!next) return;
+    // A new picture a second must not keep the view creeping. Under a question it stays as it is.
+    const apart = held ? next.eye.distanceTo(held.eye) / next.eye.distanceTo(next.target) : 1;
+    if (!held || (!asked && apart >= 0.06)) held = next;
+    camera.far = held.far;
+    session.view.orbitLimits.maxDistance = Math.max(limit, held.far / 3);
     camera.updateProjectionMatrix();
-    session.view.look(view.eye.toArray(), view.target.toArray(), true);
+    if (mode === "follow") {
+      // Every frame moves it from here on.
+      if (!shown) look(held.eye, held.target);
+      return;
+    }
+    let view = held;
+    const rect = asked && host.querySelector(".mission-question")?.getBoundingClientRect();
+    if (asked && rect) {
+      const frame = host.getBoundingClientRect();
+      // Room for the whole card, including the measurements that open in it.
+      const reserve = Math.min(height * 0.46, compact ? 299 : 268);
+      const card = {
+        left: rect.left - frame.left,
+        right: rect.right - frame.left,
+        top: Math.min(rect.top - frame.top, height - reserve),
+      };
+      view = slide(held, asked, width, height, card, compact);
+    }
+    if (shown && shown.distanceTo(view.eye) < 1e-3) return;
+    look(view.eye, view.target);
   }
   // Keep the live view itself. Other scene tools update its methods in place.
   const resetStage = session.view.reset.bind(session.view);
   function reset() {
-    manual = false;
-    held = undefined;
+    change("room");
+    held = shown = undefined;
     fit();
   }
   session.view.reset = () => {
@@ -135,13 +245,13 @@ export function framing(host: HTMLElement, session: Session) {
     reset();
   };
   const observer = new ResizeObserver(() => {
-    held = undefined;
+    held = shown = undefined;
     fit();
   });
   observer.observe(host);
   const stop = (event: Event) => {
     if (event.target !== host.querySelector("canvas")) return;
-    manual = true;
+    change("free");
   };
   const events = ["pointerdown", "wheel", "keydown"];
   for (const event of events) host.addEventListener(event, stop, { passive: true });
@@ -149,13 +259,23 @@ export function framing(host: HTMLElement, session: Session) {
     if (next.elements !== prev.elements) fit();
   });
   return {
-    set(points: Vector3[], asking: boolean) {
-      if (question !== asking || mission.length !== points.length) held = undefined;
+    set(points: Vector3[], question?: Vector3[]) {
       mission = points;
-      question = asking;
+      asked = question;
       fit();
     },
-    reset,
+    reset: () => {
+      reset();
+    },
+    mode: () => mode,
+    watch: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    follow: () => {
+      change("follow");
+      fit();
+    },
     dispose() {
       session.view.reset = resetStage;
       observer.disconnect();

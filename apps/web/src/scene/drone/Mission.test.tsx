@@ -35,6 +35,12 @@ it("keeps the area count until the same leg has landed", () => {
     state: { store: { getState: () => ({ scans: [scan] }) } },
   } as unknown as Props["session"];
   const position = new Vector3();
+  const fit = {
+    mode: () => "room",
+    watch: () => () => undefined,
+    follow: vi.fn(),
+    reset: vi.fn(),
+  } as unknown as Props["fit"];
   function mission(landed: boolean, leg: number) {
     const flight = {
       id: scan.sensorId,
@@ -46,7 +52,7 @@ it("keeps the area count until the same leg has landed", () => {
         scene="studio"
         host={document.body}
         session={session}
-        fit={{} as Props["fit"]}
+        fit={fit}
         position={position}
         flight={flight}
         simulated

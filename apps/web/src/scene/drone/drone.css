@@ -319,6 +319,33 @@ body:has(.mission-question) .line:not([data-open="true"]) .line-grip {
 .flight-progress {
   top: 6px;
 }
+/* A question lies on top of everything here. With room to spare it keeps to the corner. */
+@media (min-width: 1001px) and (min-height: 521px) {
+  .mission-question {
+    left: 20px;
+    transform: none;
+  }
+}
+.flight-view {
+  position: absolute;
+  z-index: 4;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  background: var(--glass);
+}
+.flight-view button {
+  width: auto;
+  min-height: 44px;
+  padding: 6px 14px;
+}
+.stage:has(.mission-question) .flight-view {
+  visibility: hidden;
+}
+.stage:has(.flight-view) .mission-receipt {
+  bottom: 88px;
+}
 @media (max-width: 1000px) {
   .flight-progress {
     top: calc(var(--top) + 52px);

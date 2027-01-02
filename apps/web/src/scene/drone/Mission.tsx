@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Vector3 } from "three";
 import { createPortal } from "react-dom";
+import { Box, Focus } from "lucide-react";
 import type { join } from "../room";
 import type { Flight } from "./flight";
 import type { framing } from "./framing";
@@ -9,6 +10,22 @@ import { place } from "./areas";
 import { usePhoto } from "../usePhoto";
 import { Question, Receipt } from "./Question";
 import { watch, type Board } from "./watch";
+
+function View({ fit }: { fit: ReturnType<typeof framing> }) {
+  const mode = useSyncExternalStore(fit.watch, fit.mode);
+  return (
+    <div className="segments flight-view" role="group" aria-label="View">
+      <button type="button" aria-pressed={mode === "follow"} onClick={fit.follow}>
+        <Focus />
+        Follow
+      </button>
+      <button type="button" aria-pressed={mode === "room"} onClick={fit.reset}>
+        <Box />
+        Room
+      </button>
+    </div>
+  );
+}
 
 /** Only a sensor with an authenticated flight log reaches here. A guest
  * room and the timeline use neither the owner transport nor its overlays. */
@@ -47,16 +64,20 @@ export function Mission({
   );
   const q = board?.question;
   const picture = usePhoto(session, q?.version, flight.latest?.drone.leg);
+  const view = !flight.landed && <View fit={fit} />;
   if (!board || board.scan !== id || !rows.length)
-    return simulated || time
-      ? createPortal(
+    return createPortal(
+      <>
+        {(simulated || time) && (
           <div className="scan-status flight-progress">
             {simulated && (time ? <small>Simulated</small> : "Simulated")}
             {time}
-          </div>,
-          host,
-        )
-      : null;
+          </div>
+        )}
+        {view}
+      </>,
+      host,
+    );
   const completed = board.zones.filter((a) => a.kind === "done").length;
   const total = completed + board.zones.filter((a) => a.kind === "scan").length;
   const done = completed === total && flight.landed && board.leg === flight.latest?.drone.leg;
@@ -75,6 +96,7 @@ export function Mission({
           )}
         </div>
       )}
+      {view}
       <Areas
         position={position}
         rows={rows}

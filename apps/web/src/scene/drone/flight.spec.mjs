@@ -185,12 +185,17 @@ for (const phone of [false, true]) {
         await flight(page, ["--frames", "28", "--site", site, "--question"], async (phoneId) => {
           const pick = button(page, choice);
           await expect(pick).toBeEnabled();
+          const size = () =>
+            page
+              .locator('[data-area="mayFly"]')
+              .evaluate((area) => area.getBoundingClientRect().width);
+          const asked = await size();
           await expect(page.locator(".centre")).toHaveCount(0);
           await expect(card(page).locator("small")).toHaveText("Simulated");
           await expect(card(page).locator("img")).toBeVisible();
           await expect(page.locator("[data-lit]")).toBeVisible();
           await expect(page.locator("[data-area]")).toHaveCount(5);
-          await expect(page.locator("[data-badge]:visible")).toHaveCount(5);
+          await expect(page.locator("[data-badge=found]:visible")).toHaveCount(1);
           await expect(page.locator(".mission-areas")).not.toContainText("±");
           await expect(card(page)).not.toContainText("±");
           if (site === "studio") {
@@ -216,19 +221,16 @@ for (const phone of [false, true]) {
           await expect
             .poll(async () => Number(await page.locator(".stage").getAttribute("data-keyframes")))
             .toBeGreaterThanOrEqual(8);
-          const bounds = await page.locator(".stage").evaluate((stage) => {
+          // The card lies on top of the room, but never on the area it asks about.
+          const [left, right, bottom] = await page.locator(".stage").evaluate((stage) => {
             const box = stage.getBoundingClientRect();
             const top = stage.querySelector(".mission-question").getBoundingClientRect().top;
-            return [...stage.querySelectorAll("[data-area]")].map((area) => {
-              const edge = area.getBoundingClientRect();
-              return [edge.left - box.left, box.right - edge.right, top - edge.bottom];
-            });
+            const area = stage.querySelector("[data-lit]").getBoundingClientRect();
+            return [area.left - box.left, box.right - area.right, top - area.bottom];
           });
-          for (const [left, right, bottom] of bounds) {
-            expect(left).toBeGreaterThanOrEqual(0);
-            expect(right).toBeGreaterThanOrEqual(0);
-            expect(bottom).toBeGreaterThan(0);
-          }
+          expect(left).toBeGreaterThanOrEqual(0);
+          expect(right).toBeGreaterThanOrEqual(0);
+          expect(bottom).toBeGreaterThan(0);
           const tile = page.locator("article[data-signal]");
           await expect(tile.locator(".preview img")).toHaveCount(1);
           await expect(tile.getByRole("status", { includeHidden: true })).toHaveText("Flying");
@@ -252,6 +254,8 @@ for (const phone of [false, true]) {
               );
             }),
           ).toBe(true);
+          // The room goes on growing underneath, and the view stays as large as it was.
+          expect(Math.abs((await size()) / asked - 1)).toBeLessThan(0.03);
           const tap = page.waitForRequest("**/answer");
           await pick.click();
           await expect(page.locator(".mission-receipt")).toHaveText("Sent · " + choice);
@@ -263,6 +267,13 @@ for (const phone of [false, true]) {
             await page.screenshot({ path: out + "/phone-decided" + suffix });
           await expect(card(page)).toHaveCount(0);
           await expect(page.locator("[data-area=found]")).toHaveCount(1);
+          const follow = page.getByRole("button", { name: "Follow" });
+          await follow.click();
+          await expect(follow).toHaveAttribute("aria-pressed", "true");
+          await page.waitForTimeout(1500);
+          if (out) await page.screenshot({ path: out + "/follow-" + site + suffix });
+          await page.getByRole("button", { name: "Room" }).click();
+          await expect(follow).toHaveAttribute("aria-pressed", "false");
         });
       });
     }
