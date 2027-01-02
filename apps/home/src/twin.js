@@ -271,6 +271,23 @@ import { studioDraw, studioShadow } from "./studio.js";
       this.draw(cam, A, { eve: e, k });
       if (g) g.draw(cam, B, { eve: e, k });
     }
+    depthPass(s, c) {
+      const E = this.E,
+        gl = E.gl;
+      const P = s.mask ? (this.cutDepth ??= E.masked("attribute vec2 t;" + DV, DF)) : this.D;
+      if (s.mask) E.bind(s, P);
+      else {
+        gl.useProgram(P.p);
+        gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
+        gl.enableVertexAttribArray(P.a.p);
+        gl.vertexAttribPointer(P.a.p, 3, gl.UNSIGNED_SHORT, true, 0, 0);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
+        gl.uniform3fv(P.u.lo, s.lo);
+        gl.uniform3fv(P.u.sz, s.sz);
+      }
+      gl.uniformMatrix4fv(P.u.vp, false, c.m);
+      gl.drawElements(gl.TRIANGLES, s.meta.idx, gl.UNSIGNED_INT, 0);
+    }
     // what a fixed camera can see: distance to the first surface, once per camera since the room stands still
     depth(state, c) {
       const E = this.E,
@@ -294,16 +311,7 @@ import { studioDraw, studioShadow } from "./studio.js";
       gl.disable(gl.BLEND);
       gl.disable(gl.CULL_FACE);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const P = this.D;
-      gl.useProgram(P.p);
-      gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
-      gl.enableVertexAttribArray(P.a.p);
-      gl.vertexAttribPointer(P.a.p, 3, gl.UNSIGNED_SHORT, true, 0, 0);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
-      gl.uniform3fv(P.u.lo, s.lo);
-      gl.uniform3fv(P.u.sz, s.sz);
-      gl.uniformMatrix4fv(P.u.vp, false, c.m);
-      gl.drawElements(gl.TRIANGLES, s.meta.idx, gl.UNSIGNED_INT, 0);
+      this.depthPass(s, c);
       E.back();
       return t;
     }

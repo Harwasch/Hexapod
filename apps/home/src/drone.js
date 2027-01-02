@@ -235,7 +235,7 @@
     const gl = E.gl,
       F = paper(E),
       s = E.states.dec,
-      D = kit.D,
+      paint = s.mask ? (F.masked ??= E.masked(PV, PF)) : F.P,
       C = E.coverage(cov.name, cov.size);
     gl.bindFramebuffer(gl.FRAMEBUFFER, F.f);
     gl.viewport(0, 0, N, N);
@@ -245,26 +245,18 @@
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(D.p);
-    gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
-    gl.enableVertexAttribArray(D.a.p);
-    gl.vertexAttribPointer(D.a.p, 3, gl.UNSIGNED_SHORT, true, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
-    gl.uniform3fv(D.u.lo, s.lo);
-    gl.uniform3fv(D.u.sz, s.sz);
-    gl.uniformMatrix4fv(D.u.vp, false, c.m);
-    gl.drawElements(gl.TRIANGLES, s.meta.idx, gl.UNSIGNED_INT, 0);
+    kit.depthPass(s, c);
     gl.bindFramebuffer(gl.FRAMEBUFFER, C.f);
     gl.viewport(0, 0, C.size, C.size);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    E.bind(s, F.P);
+    E.bind(s, paint);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, F.t);
-    gl.uniform1i(F.P.u.d, 0);
-    gl.uniformMatrix4fv(F.P.u.m, false, c.m);
-    gl.uniform1f(F.P.u.k, k);
+    gl.uniform1i(paint.u.d, 0);
+    gl.uniformMatrix4fv(paint.u.m, false, c.m);
+    gl.uniform1f(paint.u.k, k);
     gl.drawElements(gl.TRIANGLES, s.meta.idx, gl.UNSIGNED_INT, 0);
     E.back();
   };

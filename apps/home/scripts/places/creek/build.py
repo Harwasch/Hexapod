@@ -1,4 +1,5 @@
 """Assemble the stream, light in Blender, then pack the GPU streams and opaque atlas."""
+
 import argparse
 import os
 from pathlib import Path
@@ -8,72 +9,120 @@ import numpy as np
 from PIL import Image
 from scipy.sparse import coo_matrix
 
-from atlas import atlas,W,H
-from exporter import export,normals
+from atlas import atlas, W, H
+from exporter import export, normals
 from geometry import Model
 from plants import plant
+from sprigs import silhouettes
+from atlas import twig_uv
 from valley import terrain
 
 
-def bake(m,folder,time,mode):
+def bake(m, folder, time, mode):
     p = np.asarray(m.verts)
     ground = np.asarray(m.parts["rug"])
     first = min(m.parts["stones"][0])
-    faces = np.concatenate([v for k,v in m.parts.items() if k not in ("rug","section","water")])
-    f = faces-first
-    np.savez(folder/"geometry",land=p[:ground.max()+1],bed=ground,v=p[first:],f=f)
-    blender = os.getenv("BLENDER","/home/harrison/hw-tools/blender-4.2.3-linux-x64/blender")
-    log=folder/(time+".log")
-    if mode!="reuse":
+    faces = np.concatenate(
+        [v for k, v in m.parts.items() if k not in ("rug", "section", "water")]
+    )
+    f = faces - first
+    uv, mask = twig_uv(m)
+    local = uv[first:]
+    tile = np.floor(local[:, 0] / 8) % 16
+    coords = (local % 8 - 1) / 6
+    coords += np.c_[tile % 4, tile // 4]
+    silhouettes().save(folder / "mask.png")
+    np.savez(
+        folder / "geometry",
+        coords=coords / 4,
+        mask=mask[first:],
+        land=p[: ground.max() + 1],
+        bed=ground,
+        v=p[first:],
+        f=f,
+    )
+    blender = os.getenv(
+        "BLENDER", "/home/harrison/hw-tools/blender-4.2.3-linux-x64/blender"
+    )
+    log = folder / (time + ".log")
+    if mode != "reuse":
         with log.open("w") as out:
-            subprocess.run([blender,"-b","-t","4","--factory-startup","--python-exit-code","1",
-                            "-P",Path(__file__).with_name("light.py"),"--",folder,time,mode],
-                           stdout=out,stderr=subprocess.STDOUT,check=True)
-    light = np.load(folder/"light.npy")
+            subprocess.run(
+                [
+                    blender,
+                    "-b",
+                    "-t",
+                    "4",
+                    "--factory-startup",
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    Path(__file__).with_name("light.py"),
+                    "--",
+                    folder,
+                    time,
+                    mode,
+                ],
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+    light = np.load(folder / "light.npy")
     # Filter within each object along edges. Samples on the tip of a blade do
     # not cross to a neighbouring island or a surface hidden behind it.
-    i,j = f.ravel(),np.roll(f,1,axis=1).ravel()
-    graph = coo_matrix((np.ones(i.size),(i,j)),shape=(len(light),len(light))).tocsr()
+    i, j = f.ravel(), np.roll(f, 1, axis=1).ravel()
+    graph = coo_matrix(
+        (np.ones(i.size), (i, j)), shape=(len(light), len(light))
+    ).tocsr()
     graph = graph + graph.T
-    avg = graph@light / np.maximum(graph.sum(axis=1).A,1)
-    light = .62*light+.38*avg
-    print("light percentiles",np.percentile(light,[10,50,90]))
+    avg = graph @ light / np.maximum(graph.sum(axis=1).A, 1)
+    light = 0.62 * light + 0.38 * avg
+    print("light percentiles", np.percentile(light, [10, 50, 90]))
     shade = np.ones_like(p)
     # A thin leaf passes skylight from the other side. Keep a little of
     # that light on back-facing normals instead of baking black silhouettes.
-    shade[first:] = np.sqrt(([.16,.17,.22] if time=="eve" else [.34,.35,.31])+light*1.28)
-    ground = np.asarray(Image.open(folder/"ground.png").convert("RGB").resize((W,H)),float)[::-1]
-    return np.sqrt(.06+ground/(255*.46)),shade
+    shade[first:] = np.sqrt(
+        ([0.16, 0.17, 0.22] if time == "eve" else [0.39, 0.4, 0.36]) + light * 1.28
+    )
+    shade[mask] = np.sqrt(
+        light[mask[first:]] * 0.72
+        + ([0.29, 0.24, 0.27] if time == "eve" else [0.73, 0.71, 0.64])
+    )
+    ground = np.asarray(
+        Image.open(folder / "ground.png").convert("RGB").resize((W, H)), float
+    )[::-1]
+    return np.sqrt(0.06 + ground / (255 * 0.46)), shade
 
 
-def build(folder,out,date,mode):
+def build(folder, out, date, mode):
     m = Model()
     terrain(m)
-    plant(m,"dec" if date=="eve" else date)
-    print("lighting",date,len(m.verts),flush=True)
-    light,shade = bake(m,folder,date,mode)
-    uv,pic = atlas(m,folder,date,light,shade)
-    if date!="eve":
-        export(m,out/(date+".mesh"),uv)
-    name=out/(date+"-2048.webp")
-    for q in (66,57,47,38,30):
-        pic.save(name,quality=q,method=4)
-        if name.stat().st_size<695000: break
-    print(name.name,name.stat().st_size,"bytes at quality",q,flush=True)
+    plant(m, "dec" if date == "eve" else date)
+    print("lighting", date, len(m.verts), flush=True)
+    light, shade = bake(m, folder, date, mode)
+    uv, pic = atlas(m, folder, date, light, shade)
+    if date != "eve":
+        export(m, out / (date + ".mesh"), uv)
+    name = out / (date + "-2048.webp")
+    for q in (66, 57, 47, 38, 30):
+        pic.save(name, quality=q, method=4)
+        if name.stat().st_size < 695000:
+            break
+    print(name.name, name.stat().st_size, "bytes at quality", q, flush=True)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("folder",type=Path)
-    parser.add_argument("out",type=Path)
-    parser.add_argument("dates",nargs="*")
-    parser.add_argument("--mode",choices=["quick","final","reuse"],default="final")
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("dates", nargs="*")
+    parser.add_argument("--mode", choices=["quick", "final", "reuse"], default="final")
     args = parser.parse_args()
     args.folder = args.folder.resolve()
-    args.out.mkdir(exist_ok=True,parents=True)
-    for date in args.dates or ("mar","jul","dec","eve","sim"):
-        build(args.folder,args.out,date,args.mode)
-    gear=Model()
+    args.out.mkdir(exist_ok=True, parents=True)
+    for date in args.dates or ("mar", "jul", "dec", "eve", "sim"):
+        build(args.folder, args.out, date, args.mode)
+    gear = Model()
     gear.part("cplug")
-    gear.ball(np.zeros(3),[.067,.067,.067],"866137")
-    export(gear,args.out/"gear.mesh",normals=normals(gear))
+    gear.ball(np.zeros(3), [0.067, 0.067, 0.067], "866137")
+    export(gear, args.out / "gear.mesh", normals=normals(gear))

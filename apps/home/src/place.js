@@ -95,10 +95,56 @@
       float o=step(b,far(d,u+vec2(t,t)))+step(b,far(d,u+vec2(-t,t)))+step(b,far(d,u+vec2(t,-t)))+step(b,far(d,u-vec2(t,t))); return e.x*e.y*o*.25*(1.-smoothstep(k*8.5-.6,k*8.5,q.w)); }`;
   const VS = `precision highp float; attribute vec3 p; attribute vec2 t; uniform mat4 vp; uniform vec3 lo,sz,off; uniform vec4 wind; varying vec2 uv; varying vec3 w;
     void main(){ w=lo+p*sz; uv=t; vec3 o=off; if(wind.x>0.){ float h=max(w.z-wind.z-.08,0.); h=h*h/(h+.35); o+=wind.x*h*vec3(sin(wind.y*1.7+w.x*2.3+w.y*1.7)+.4*sin(wind.y*4.3+w.y*9.),.7*cos(wind.y*1.4+w.x*1.9+w.z*2.),0.); } gl_Position=vp*vec4(w+o,1.); }`;
+  // Light and coverage are unique to each twig. Its atlas column selects
+  // the detailed cut-out. Use this same test in every pass, including scans.
+  const SPRIG = `
+    uniform sampler2D sprigs;
+    float leaf(vec2 t) {
+      if (t.y < .890625 || t.x >= .6875) return 1.;
+      vec2 q=t*256.;
+      float i=mod(floor(q.x),16.);
+      vec2 st=(fract(q)*8.-1.)/6.;
+      vec2 uv=.75+(vec2(mod(i,4.),floor(i*.25))+st)/16.;
+      float mask=texture2D(sprigs,uv).r;
+      if(mask<.285) discard;
+      return .61+.64*mask;
+    }`;
+
+  function hitsLeaf(s, i, u, v) {
+    const ix = s.idxData,
+      t = s.uvData;
+    const at = (j) =>
+      (((1 - u - v) * t[2 * ix[i] + j] + u * t[2 * ix[i + 1] + j] + v * t[2 * ix[i + 2] + j]) *
+        2048) /
+      65535;
+    const y = at(1);
+    if (y < 1824) return true;
+    const x = at(0);
+    if (x >= 1408) return true;
+    const tile = Math.floor(x / 8) % 16;
+    const pixel = (q, i) => Math.min(511, Math.max(0, Math.floor(128 * (i + ((q % 8) - 1) / 6))));
+    return s.mask[4 * (pixel(x, tile % 4) + 512 * pixel(y, tile >> 2))] >= 73;
+  }
+
   // An opaque surface carries the view through to the bed. Bend two scales of
   // ripples with the channel, before applying scan coverage or camera visibility.
   const GLINT = `
-    if(flow.x>0.){
+    if(flow.x>1.5) {
+      // World-scale, folded projections keep grain on the steepest banks.
+      vec3 r=w*4.;
+      vec2 a=abs(fract((r.xy+r.z*vec2(.28,.81))*.5)*2.-1.);
+      vec2 b=abs(fract((r.zy-r.x*vec2(.37,.25))*.5)*2.-1.);
+      float rock=texture2D(tex,vec2(.875,.625)+.125*a).g;
+      float dust=texture2D(tex,vec2(.875,.625)+.125*b).g;
+      float fleck=(rock+.65*dust-.68);
+      c*=clamp(1.+fleck*(flow.x>2.5?1.92:1.22),.56,1.52);
+      if(flow.x>2.5){
+        float h=w.z+.1692+fleck*.015;
+        c*=.58+.42*smoothstep(.002,.04,h);
+        c+=.18*(1.-smoothstep(.0,.003,abs(h-.004)));
+      }
+      old=c;
+    } else if(flow.x>0.){
       float x=w.x*2.6, y=w.y*2.6, t=flow.y;
       float across=y-.446*x-1.42*sin(.57*x-.22)-.12*sin(1.43*x);
       vec3 r=vec3(x-t*.48,across+.08*sin(x*3.4-t),t*.22);
@@ -106,21 +152,23 @@
       float ripple=.59*a+.41*b;
       float grazing=pow(1.-abs(normalize(eye-w).z),3.);
       vec3 sky=mix(vec3(.73,.86,.94),vec3(.96,.52,.27),eve);
-      c=mix(c,sky,grazing*.29+.16*smoothstep(.54,.78,ripple));
-      c+=sky*(.72*smoothstep(.712,.845,ripple)+.13*(ripple-.49));
+      c=mix(c,sky,grazing*.57+.18*smoothstep(.57,.83,ripple));
+      c+=sky*(.54*smoothstep(.761,.9,ripple)+.09*(ripple-.49));
       old=c;
     }`;
   const FS = (
     derivatives,
     flowing = false,
+    cutout = false,
   ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
-    precision highp float; varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
+    precision highp float; ${cutout ? SPRIG : ""} varying vec2 uv; varying vec3 w; ${flowing ? "uniform vec2 flow; uniform vec3 eye;" : ""}uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
       float n=n3(w*7.)*.7+n3(w*19.)*.3;
       if(rag>0.){ float d=min(min(2.65-w.z,5.-w.x),w.y); float e=(n*.34+.02*step(.5,fract(w.z*9.)))*rag; if(d<e-.03 && (w.y>4.5||w.x<.04||w.z<.02)) discard; }
       if(dir!=0.){ float s=(w.x+w.y*.35+(n-.5)*.5-cut)*dir; if(s>0.) discard; }
       vec3 c=texture2D(tex,uv).rgb,old=c; float a=1.; if(eve>0.) c=mix(c,texture2D(tex2,uv).rgb,eve);
+      ${cutout ? "float luma=leaf(uv); c*=luma; old*=luma;" : ""}
       ${flowing ? GLINT : ""}
       if(live>0.){ float s=max(sees(ca,da,w,ck.x),sees(cb,db,w,ck.y)); s=smoothstep(.3,.7,s); float l=dot(old,vec3(.2126,.7152,.0722)); vec3 was=mix(vec3(.05+.34*pow(l,.85))*vec3(.95,.98,1.),old*.4,.22)*(1.-.5*eve); c=mix(c,mix(was,c,s),live);
         vec4 q=ca*vec4(w,1.),r=cb*vec4(w,1.); float g=max(ck.x<1.&&ck.x>0.?1.-smoothstep(.0,.09,abs(q.w-ck.x*8.5+.35)):0.,ck.y<1.&&ck.y>0.?1.-smoothstep(.0,.09,abs(r.w-ck.y*8.5+.35)):0.); c=mix(c,vec3(1.),g*s*.75*live); }
@@ -231,11 +279,26 @@
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.idxData, gl.STATIC_DRAW);
       s.posData = new Uint16Array(buf, 0, meta.verts * 3);
+      if (meta.sprigs) {
+        s.uvData = new Uint16Array(buf, meta.verts * 6, meta.verts * 2);
+        const c = document.createElement("canvas");
+        c.width = c.height = 512;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(image, 1536, 1536, 512, 512, 0, 0, 512, 512);
+        s.mask = ctx.getImageData(0, 0, 512, 512).data;
+      }
       s.tex = this.tex(image, size, true);
       s.lo = meta.lo;
       s.sz = V.sub(meta.hi, meta.lo);
       this.states[name] = s;
       return s;
+    }
+    // Auxiliary shaders have the same position and UV inputs as the colour pass.
+    masked(vertex, fragment) {
+      return this.prog(
+        vertex.replace("void main(){", "varying vec2 st; void main(){ st=t;"),
+        fragment.replace("void main(){", SPRIG + " varying vec2 st; void main(){ leaf(st);"),
+      );
     }
     bind(s, pr) {
       const gl = this.gl;
@@ -249,6 +312,12 @@
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.idx);
       gl.uniform3fv(pr.u.lo, s.lo);
       gl.uniform3fv(pr.u.sz, s.sz);
+      if (pr.u.sprigs) {
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, s.tex);
+        gl.uniform1i(pr.u.sprigs, 5);
+        gl.activeTexture(gl.TEXTURE0);
+      }
     }
     coverage(name, size) {
       if (this.covs[name]) return this.covs[name];
@@ -281,7 +350,7 @@
       if (!s) return;
       const gl = this.gl,
         c = this.coverage(name),
-        P = this.paintP;
+        P = s.mask ? (this.cutPaint ??= this.masked(PV, PF)) : this.paintP;
       gl.bindFramebuffer(gl.FRAMEBUFFER, c.f);
       gl.viewport(0, 0, c.size, c.size);
       gl.disable(gl.DEPTH_TEST);
@@ -318,7 +387,11 @@
       o = o || {};
       const gl = this.gl,
         water = window.Place.W?.water,
-        P = water ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true))) : this.main;
+        P = s.mask
+          ? (this.trees ??= this.prog(VS, FS(this.derivatives, true, true)))
+          : water
+            ? (this.flowing ??= this.prog(VS, FS(this.derivatives, true)))
+            : this.main;
       this.bind(s, P);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
@@ -362,7 +435,18 @@
           p.name === "shell" || p.name === "pane" || (W.walls && W.walls.indexOf(p.name) >= 0),
         any = K[0] > 0.01 || K[1] > 0.01;
       const side = (p) => {
-        if (water) gl.uniform2f(P.u.flow, +(water === p.name), this.wind?.t || 0);
+        if (water)
+          gl.uniform2f(
+            P.u.flow,
+            water === p.name
+              ? 1
+              : p.name === "stones"
+                ? 3
+                : ["section", "rug"].includes(p.name)
+                  ? 2
+                  : 0,
+            this.wind?.t || 0,
+          );
         const y = isWall(p);
         gl.uniform4f(
           P.u.hide,
@@ -662,7 +746,7 @@
             v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv;
           if (v < 0 || u + v > 1) continue;
           const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
-          if (t > 1e-4 && t < best) {
+          if (t > 1e-4 && t < best && (!s.mask || hitsLeaf(s, i, u, v))) {
             best = t;
             who = p;
           }
