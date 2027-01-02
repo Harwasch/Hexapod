@@ -1,14 +1,15 @@
 # New places for the home page
 
-Five more places for the 3D line at the top of `apps/home`, in this order:
+Six more places for the 3D line at the top of `apps/home`, in this order:
 
-| Order | key        | Name on the page | What it shows over time                                            |
-| ----- | ---------- | ---------------- | ------------------------------------------------------------------ |
-| 1     | `creek`    | Creek            | giant reed chokes it, people clear it, natives and water come back |
-| 2     | `roadside` | Roadside         | litter and a blocked drain, then a clean verge in flower           |
-| 3     | `pumps`    | Pump station     | worn pumps and a leak, one pump swapped, all renewed               |
-| 4     | `park`     | Park             | trampled and littered, then loved and full of people               |
-| 5     | `hillside` | Hillside         | dense brush up to the trees, thinned, then grazed and open         |
+| Order | key         | Name on the page | What it shows over time                                            |
+| ----- | ----------- | ---------------- | ------------------------------------------------------------------ |
+| 1     | `creek`     | Creek            | giant reed chokes it, people clear it, natives and water come back |
+| 2     | `roadside`  | Roadside         | litter and a blocked drain, then a clean verge in flower           |
+| 3     | `cleanup`   | Site clean-up    | a contaminated works emptied, taken down, then a green field       |
+| 4     | `plantroom` | Plant room       | bare concrete, pipes and cables, then closed up and running        |
+| 5     | `hillside`  | Hillside         | dense brush up to the trees, thinned, then grazed and open         |
+| 6     | `park`      | Park             | trampled and littered, then loved and full of people               |
 
 The creek comes first, alone, and sets the bar. Stop and hand it in before starting the others.
 
@@ -50,12 +51,16 @@ inlet blocked and ponding. July: cleared, inlet open, filled bags by the rail. T
 flowers. Cast: two people with grabbers and bags behind a cone line and a parked work truck with an arrow
 board. Everyone wears hi-vis and a hard hat and stays behind the guardrail.
 
-**Pump station.** Inside a small concrete-block drinking water booster station: three split-case pumps on
-plinths, suction and discharge headers in blue ductile iron with flanges, gate and check valves, a magnetic
-flow meter, a surge tank, drive cabinets, cable tray, trench drain, an overhead hoist rail, a high window.
-Dates `March`, `July`, `Today`. March: flaking paint, rust, a weeping gland, a puddle. July: pump 2 out on the
-hoist with its bolts laid out. Today: three sound pumps. Check that every pipe goes somewhere, flanges match
-and valves can be turned. Cast: an operator on a round with a tablet, a second one at pump 2.
+**Site clean-up.** A corner of an old brick and steel works on contaminated ground. Dates `2023`, `2025`, `Today`.
+2023: a rusted tank, pipe bridge and brick wall, drums on a bund, stained slab. 2025: equipment out, wall half down
+and sorted by material, soil under sheeting, a fenced hot zone, an air monitor. Today: a meadow with young trees, a
+monitoring well, one piece of brick wall kept with climbers on it. Cast: 2025 protective suits only where the
+work calls for them; today a technician sampling the well, birds, butterflies. No radiation drama, no skulls.
+
+**Plant room.** A basement plant room in a new building, open on two sides. Dates `March`, `July`, `Today`. March: bare
+concrete with sleeves, set-out lines, a pallet of pipe. July: pipe, duct, cable tray and hangers complete and visible,
+one wall framed. Today: insulated, labelled and running, wall and ceiling closed, so the earlier dates show what is
+now hidden. Every pipe goes somewhere, flanges match, valves can be reached. Cast: a fitter, an engineer with a tablet.
 
 **Park.** The corner of a neighbourhood park: a curving path, a big shade oak, benches, a drinking fountain, a
 bin pair, a small play piece, planting beds, lamp post, a low stone wall.
@@ -80,7 +85,7 @@ the same place, the best plan stays, and the place is shown after the work. It d
 5. 4 to 8 movable obstacles (bench, bin, cone, log) as separate parts with true min/max boxes.
 6. One start spot and one drop spot for what is collected.
 
-The pump station has no such job yet: give it separate movable parts, keep the cells under pipes and plinths closed.
+Site clean-up and plant room have no such job yet: give them separate movable parts, and close the cells under pipes and plant.
 The jobs the page has today must still work in every new place until that branch lands.
 
 ## What to hand in for each place
