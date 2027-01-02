@@ -30,3 +30,7 @@ Rank by most safe newly traversable clear scenes on the choosing seed, then fewe
 ### Physical profile clarification before the first replay
 
 DroneProfile.wind in Drone.swift at the same joined revision enforces at least 0.45 m/s whenever simulated is false, even if the room is still. Report the physical-profile necessary lower bound first, with this reserve, both as age and speed tend to zero and at the specified probe. The installed adapter has no calibrated stick mapping, so 0.6 m/s² for the moving calculation is explicitly the loopback assumption. Retain the predeclared wind-free experiment as an optimistic simulated counterfactual. Repeat the aperture and evidence checks with the physical wind floor. The extra check cannot relax candidate criteria or make an ineligible traversal count.
+
+### Flight path check before rendering
+
+The first trajectory sketch lacked braking clearance at 20° to the grid. Before running the choosing replay, set the actual standoff to 1.60 m, lateral sinusoid to 31 cm amplitude and 7.8 s period, height sinusoid to 8 cm and 6 s. Check each segment and the full stop in simple air with the fresh minimum position charge, 5 cm/s velocity sigma and physical wind reserve. Separately test the estimated exposure with its own reported errors and measured momentum. This is a local space test, without continuity of controller authority.
