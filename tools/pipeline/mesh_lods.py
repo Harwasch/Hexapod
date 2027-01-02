@@ -292,7 +292,7 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
 
 
 #: Pairs of frames below which `surfaces` says too little to refuse a model.
-JUDGED_PAIRS = 30
+JUDGED_PAIRS = true_scale.JUDGED_PAIRS
 
 
 def _refuse_bent(ctx: StageContext, size: dict[str, Any] | None) -> None:

@@ -26,8 +26,13 @@ def enabled(directory: Path) -> bool:
     document = json.loads(path.read_text())
     report = document.get("refinement", {})
     return bool(
-        document.get("source") == "hex-capture-v1"
-        and report.get("status") == "accepted"
+        (
+            (document.get("source") == "hex-capture-v1" and report.get("status") == "accepted")
+            or (
+                document.get("source") in ("hex-capture-v1", "hex-capture-v2")
+                and report.get("status") == "photos"
+            )
+        )
         and report.get("lensEnabled")
     )
 
