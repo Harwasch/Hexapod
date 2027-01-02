@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const PLACES =
-  "factory warehouse depot construction store farm garden recovery lumberyard substation living";
+  "factory warehouse depot construction store farm garden creek recovery lumberyard substation living";
 
 // Whatever a test does, nothing may break and nothing may be asked of another site. The built page here
 // has no payment account behind it, so the reservation page sends a request and its pay buttons take nothing.
