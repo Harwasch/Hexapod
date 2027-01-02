@@ -184,6 +184,25 @@
       c+=vec3(.82,.85,.8)*riffle*(.065+.67*smoothstep(.55,.77,b));
       old=c;
     }`;
+  // Only the sprig parts sway. Static daylight surfaces have neither
+  // wind nor a tool offset, even when the crew is animated.
+  const STILL = `precision highp float;
+    attribute vec3 p; attribute vec2 t; uniform mat4 vp; uniform vec3 lo,sz;
+    varying vec2 uv; varying vec3 w;
+    void main(){w=lo+p*sz; uv=t; gl_Position=vp*vec4(w,1.);}`;
+  // Daylight on the stream and its banks keeps the moving reflections,
+  // wet line and projected rock grain. These surfaces have no leaf holes.
+  const BANK = `precision highp float;
+    varying vec2 uv; varying vec3 w; uniform sampler2D tex;
+    uniform vec2 flow; uniform vec3 eye; const float eve=0.;
+    ${NOISE}
+    void main(){vec3 c=texture2D(tex,uv).rgb, old=c;
+      ${GLINT}
+      gl_FragColor=vec4(c,1.);}`;
+  const SOLID = `precision highp float;
+    varying vec2 uv; uniform sampler2D tex;
+    void main(){gl_FragColor=vec4(texture2D(tex,uv).rgb,1.);}`;
+
   // In close views a second scale of scan detail follows steep surfaces.
   // Two folded world projections avoid stretching down banks or across
   // the caps of rectangular charts. The tiles have a neutral mean of 0.5.
@@ -523,18 +542,13 @@
         grain = !farView && W.grain,
         pond = W.pond,
         water = W.water || (pond && s.parts.some((p) => p.name === pond) && pond),
-        day =
-          s.mask &&
-          !water &&
-          !grain &&
-          W.section &&
-          !W.walls &&
-          !o.dir &&
-          !o.live &&
-          !o.cov &&
-          !o.eve &&
-          !o.moved,
-        P = day
+        sunlit =
+          !grain && W.section && !W.walls && !o.dir && !o.live && !o.cov && !o.eve && !o.moved,
+        streamDay = sunlit && W.water && W.sprigs && !o.glass,
+        day = sunlit && s.mask && !water;
+      let P = streamDay
+        ? (this.bank ??= this.prog(STILL, BANK))
+        : day
           ? (this.day ??= this.prog(VS, DAY))
           : s.mask
             ? water
@@ -546,7 +560,8 @@
       this.bind(s, P);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
-      gl.enable(gl.BLEND);
+      if (streamDay) gl.disable(gl.BLEND);
+      else gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       if (water) gl.uniform3fv(P.u.eye, cam.eye);
       if (P.u.grain) gl.uniform1f(P.u.grain, 0);
@@ -590,22 +605,40 @@
         // Leave its baked light intact while the land and water show coverage.
         if (o.live && W.section) gl.uniform1f(P.u.live, p.name === W.section ? 0 : o.live.mix);
         if (grain) gl.uniform1f(P.u.grain, grain[p.name] || 0);
-        if (water)
-          gl.uniform2f(
-            P.u.flow,
-            pond
-              ? pond === p.name
-                ? -1
-                : 0
-              : water === p.name
-                ? 1
-                : p.name === "stones"
-                  ? 3
-                  : ["section", "rug"].includes(p.name)
-                    ? 2
-                    : 0,
-            this.wind?.t || 0,
-          );
+        if (water) {
+          const flow = pond
+            ? pond === p.name
+              ? -1
+              : 0
+            : water === p.name
+              ? 1
+              : p.name === "stones"
+                ? 3
+                : ["section", "rug"].includes(p.name)
+                  ? 2
+                  : 0;
+          // Use the same flow and mask assignments as the full pass. The
+          // many opaque blades between them need just one atlas sample.
+          if (streamDay) {
+            const shader = flow
+              ? this.bank
+              : W.sprigs.includes(p.name)
+                ? (this.day ??= this.prog(VS, DAY))
+                : (this.solid ??= this.prog(STILL, SOLID));
+            if (P !== shader) {
+              P = shader;
+              this.bind(s, P);
+              gl.uniformMatrix4fv(P.u.vp, false, cam.m);
+              if (P === this.day) {
+                gl.enable(gl.BLEND);
+                gl.uniform3f(P.u.off, 0, 0, 0);
+                gl.uniform1f(P.u.ghost, 1);
+              } else gl.disable(gl.BLEND);
+              gl.uniform1i(P.u.tex, 0);
+            }
+          }
+          gl.uniform2f(P.u.flow, flow, this.wind?.t || 0);
+        }
         const y = isWall(p);
         gl.uniform4f(
           P.u.hide,
@@ -663,11 +696,29 @@
           drawPart(p);
         });
         gl.disable(gl.CULL_FACE);
+        // Distant grass and shoots have just a few texels per chart.
+        // Sample their colour directly, keeping the leaf mask mipmaps
+        // and the full filtering on banks, poppies and other passes.
+        const filter = streamDay && distant && this.aniso;
+        let simple = false;
+        const setFilter = (on) => {
+          if (simple === on) return;
+          simple = on;
+          gl.texParameterf(gl.TEXTURE_2D, filter.TEXTURE_MAX_ANISOTROPY_EXT, on ? 1 : 4);
+          gl.texParameteri(
+            gl.TEXTURE_2D,
+            gl.TEXTURE_MIN_FILTER,
+            on ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR,
+          );
+        };
         rest.forEach((p) => {
           side(p);
+          if (filter) setFilter(P === this.day || p.name === "fringe" || p.name === "sedges");
           this.blow(P, p);
           drawPart(p);
         });
+        if (filter) setFilter(false);
+        if (streamDay) gl.enable(gl.BLEND);
       } else {
         s.parts.forEach((p) => {
           const room = p.name === "shell" || p.name === "pane";

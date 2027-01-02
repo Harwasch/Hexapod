@@ -37,7 +37,18 @@ def export(m, path, uv=None, normals=None):
     if not kit and m.distant:
         for part in parts:
             if part["name"] in m.distant:
-                far = np.array(m.distant[part["name"]]).ravel()
+                far = np.array(m.distant[part["name"]])
+                if far.dtype == bool:
+                    # A subset of opaque triangles can share a prefix with
+                    # the full mesh. Partition after baking to keep the light
+                    # and the complete set of triangles unchanged.
+                    start = part["start"]
+                    faces = np.asarray(m.parts[part["name"]])
+                    ordered = np.vstack((faces[far], faces[~far]))
+                    idx[start : start + part["count"]] = ordered.ravel()
+                    part["distant"] = {"start": start, "count": int(far.sum()) * 3}
+                    continue
+                far = far.ravel()
                 part["distant"] = {"start": len(idx), "count": len(far)}
                 idx.extend(far)
     if kit:

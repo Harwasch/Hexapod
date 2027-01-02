@@ -185,8 +185,47 @@ def heron(m):
         )
 
 
+class CastModel(Model):
+    """Take fewer cross sections of the same garments, bird and tools at a distance."""
+
+    def chart(self, vertices, c, mat, wrap=False, caps=False, size=None):
+        super().chart(vertices, c, mat, wrap, caps, size)
+        name = self.name
+        if name in ("wingpair", "cplug", "plantbox"):
+            return
+        v = np.asarray(vertices)
+        span = np.ptp(v.reshape(-1, 3), axis=0).max()
+        n, k = v.shape[:2]
+        # Keep the long curve of the neck and the brim of each hat. Buttons,
+        # stitching and individual feather streaks are subpixel in the long view.
+        for shadow in (False, True):
+            if span < (0.075 if shadow else 0.038):
+                continue
+            if shadow and mat == "leaf":
+                continue
+            self.part(("far_shadow_" if shadow else "far_") + name)
+            rows = 4 if shadow else 6
+            if name == "wader" and n > 10:
+                rows = 12 if shadow else 16
+            cols = 4 if shadow else 7
+            if name in ("seedflat", "glove", "gloveR", "seedling", "dibble"):
+                cols = 3 if shadow else 5
+                rows = 3
+            j = np.linspace(0, n - 1, min(n, rows)).round().astype(int)
+            i = np.linspace(0, k, min(k, cols), endpoint=False, dtype=int)
+            if not wrap:
+                i[-1] = k - 1
+            hues = color(c)
+            if hues.ndim > 1:
+                hues = hues[j]
+            if hues.ndim > 2:
+                hues = hues[:, i]
+            super().chart(v[j][:, i], hues, mat, wrap, caps, size)
+        self.part(name)
+
+
 def create():
-    m = Model()
+    m = CastModel()
     crew(m)
     seedlings(m)
     tray(m)

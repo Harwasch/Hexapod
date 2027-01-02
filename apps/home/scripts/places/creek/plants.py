@@ -376,7 +376,9 @@ def plant(m, date):
                     )
                 rubbish(m, t + 0.048 * UP, j)
     if date != "mar":
-        kit(m)
+        props = kit(m)
+        if date == "dec":
+            m.distant.update(props)
     if date == "jul":
         stabilize(m, clumps)
     if date in ("dec", "sim"):

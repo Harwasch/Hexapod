@@ -354,3 +354,203 @@ test("the carrier clears both soles even in the two turns", () => {
   expect(closest).toBeGreaterThan(0.122 * W.k);
   expect(low).toBeGreaterThanOrEqual(0);
 });
+
+test("the long view keeps the survey intact and draws fewer triangles for the crowns and props", () => {
+  const { meta, geometry } = load("dec");
+  const index = new Uint32Array(geometry.slice(meta.verts * 10));
+  let full = 0,
+    far = meta.full;
+  for (const p of meta.parts) {
+    expect(p.start).toBe(full);
+    full += p.count;
+    if (!p.distant) continue;
+    const near = new Set(index.subarray(p.start, full));
+    const { start, count } = p.distant;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(p.count);
+    expect(count % 3).toBe(0);
+    // Opaque subsets use a prefix. The willows and equipment have
+    // dedicated ranges so their original draw order stays intact.
+    if (start === p.start) continue;
+    expect(start).toBe(far);
+    far += count;
+    expect(
+      index.subarray(start, far).every((i) => near.has(i)),
+      p.name,
+    ).toBe(true);
+  }
+  expect(meta.full).toBe(full);
+  expect(far).toBe(meta.idx);
+  for (const name of ["keep_01", "keep_03", "flat", "log", "stones", "roots", "sedges", "fringe"])
+    expect(meta.parts.find((p) => p.name === name).distant, name).toBeDefined();
+});
+
+test("both people, the load and the bird have lighter distant and projected shapes", () => {
+  const { parts } = load("gear").meta;
+  for (const [name] of W.cast(0).L) {
+    if (name === "wingpair") continue;
+    for (const prefix of ["far_", "far_shadow_"]) {
+      const range = parts[prefix + name];
+      expect(range?.[1], prefix + name).toBeGreaterThan(0);
+      expect(range[1]).toBeLessThan(parts[name][1]);
+    }
+  }
+});
+
+test("plain daylight keeps the creek flow and leaf masks, while near views and scans use the full indices", () => {
+  const { meta } = load("dec");
+  const parts = meta.parts.map((p) => ({ ...p, off: [0, 0, 0] }));
+  let current,
+    flow,
+    blending,
+    min = "mip",
+    taps = 4;
+  const draws = [];
+  const gl = new Proxy(
+    {
+      BLEND: "blend",
+      LINEAR: "linear",
+      LINEAR_MIPMAP_LINEAR: "mip",
+      enable(mode) {
+        if (mode === this.BLEND) blending = true;
+      },
+      disable(mode) {
+        if (mode === this.BLEND) blending = false;
+      },
+      texParameteri(_target, _key, filter) {
+        min = filter;
+      },
+      texParameterf(_target, _key, n) {
+        taps = n;
+      },
+      uniform2f(name, value) {
+        if (name === "flow") flow = value;
+      },
+      drawElements(_mode, count, _type, offset) {
+        draws.push([current, offset / 4, count, flow, taps, min, blending]);
+      },
+    },
+    { get: (o, n) => o[n] ?? noop },
+  );
+  const shader = (name) => ({ name, u: { flow: "flow" } });
+  const engine = Object.assign(Object.create(P.Engine.prototype), {
+    states: { dec: { parts, mask: true, meta } },
+    gl,
+    aniso: {},
+    trees: shader("full"),
+    bank: shader("bank"),
+    day: shader("leaves"),
+    solid: shader("solid"),
+    bind(_s, p) {
+      current = p.name;
+    },
+    eyes: noop,
+    blow: noop,
+    coverage: () => ({}),
+  });
+  const cam = { eye: [2.5, -6, 2], t: 3 };
+  const near = parts.map((p) => [p.start, p.count]);
+  const far = parts.map((p) => p.distant ?? p).map((p) => [p.start, p.count]);
+  const draw = (camera, opts) => {
+    draws.length = 0;
+    engine.draw("dec", camera, opts);
+    expect(taps).toBe(4);
+    expect(min).toBe("mip");
+    expect(blending).toBe(true);
+    return draws.map((d) => d.slice(1, 3));
+  };
+  expect(draw(cam)).toEqual(far);
+  const part = (name) => draws[parts.findIndex((p) => p.name === name)];
+  expect(part("water")[0]).toBe("bank");
+  expect(part("water")[3]).toBe(1);
+  expect(part("stones")[3]).toBe(3);
+  expect(part("rug")[3]).toBe(2);
+  expect(part("keep_01")[0]).toBe("leaves");
+  expect(part("understory")[0]).toBe("leaves");
+  expect(part("poppies")[0]).toBe("solid");
+  expect(part("keep_01").slice(4)).toEqual([1, "linear", true]);
+  expect(part("sedges").slice(4)).toEqual([1, "linear", false]);
+  expect(part("poppies").slice(4)).toEqual([4, "mip", false]);
+  expect(part("rug").slice(4)).toEqual([4, "mip", false]);
+  expect(draw({ ...cam, eye: [2.5, 1, 2] })).toEqual(near);
+  expect(draws.every((d) => d[4] === 4 && d[5] === "mip")).toBe(true);
+  expect(draw(cam, { pov: 1 })).toEqual(near);
+  for (const opts of [{ cov: "scan" }, { live: { mix: 1 } }]) {
+    expect(draw(cam, opts)).toEqual(near);
+    expect(draws.every(([program]) => program === "full")).toBe(true);
+  }
+  for (const opts of [{ dir: 1 }, { eve: 1 }]) {
+    draw(cam, opts);
+    expect(draws.every(([program]) => program === "full")).toBe(true);
+  }
+});
+
+test("the three shadow layers keep full detail on zoom, including over water", () => {
+  const meta = load("gear").meta;
+  const log = [];
+  const gl = new Proxy(
+    {
+      drawElements(_mode, count, _type, offset) {
+        log.push([offset / 2, count]);
+      },
+    },
+    { get: (o, n) => o[n] ?? noop },
+  );
+  const kit = Object.assign(Object.create(P.Kit.prototype), {
+    E: { gl },
+    meta,
+    S: { a: {}, u: {} },
+    P: { a: {}, u: {} },
+  });
+  kit.E.eyes = noop;
+  for (const [name, m] of W.cast(0).L.filter(([n]) =>
+    ["wader", "crew0chest", "seedflat"].includes(n),
+  )) {
+    for (const close of [true, false]) {
+      const cam = { eye: [m[12], m[13], m[14] + (close ? 2 : 9)] };
+      kit.shade(cam, [[name, m]], 1, W.sun, W.room, name === "wader" ? W.cast(0).waterline : 0);
+      expect(log.splice(0)).toEqual(Array(3).fill(meta.parts[(close ? "" : "far_shadow_") + name]));
+      kit.draw(cam, [[name, m]]);
+      expect(log.splice(0)).toEqual([meta.parts[(close ? "" : "far_") + name]]);
+    }
+  }
+});
+
+test("depth, paint and CPU picking see only the complete survey", () => {
+  const { meta, geometry } = load("dec");
+  const counts = [];
+  const uploaded = [];
+  const gl = new Proxy(
+    {
+      bufferData(_target, data) {
+        if (data instanceof Uint32Array) uploaded.push(data.length);
+      },
+      drawElements(_mode, count, _type, offset) {
+        counts.push([offset, count]);
+      },
+    },
+    { get: (o, n) => o[n] ?? noop },
+  );
+  const shader = { u: {} };
+  const engine = Object.assign(Object.create(P.Engine.prototype), {
+    states: {},
+    gl,
+    tex: noop,
+    leafTexture: noop,
+    bind: noop,
+    coverage: () => ({}),
+    cutPaint: shader,
+  });
+  const ctx = { drawImage: noop, getImageData: () => ({ data: new Uint8Array(512 * 512 * 4) }) };
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => ctx }) });
+  const s = engine.addState("dec", meta, geometry);
+  expect(uploaded).toEqual([meta.idx]);
+  expect(s.idxData.length).toBe(meta.full);
+  const kit = Object.assign(Object.create(P.Kit.prototype), { E: engine, cutDepth: shader });
+  kit.depthPass(s, {});
+  engine.paint("dec", "scan", [0, 0, 0], { rad: [1, 1], amt: [1, 1] });
+  expect(counts).toEqual([
+    [0, meta.full],
+    [0, meta.full],
+  ]);
+});

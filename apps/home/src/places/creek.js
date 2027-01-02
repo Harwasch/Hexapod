@@ -423,6 +423,7 @@ import survey from "./creek/survey.json";
     },
     four: { az: 0.55, el: 0.48, d: 7.9, to: [2.5, 2.22, 1.05] },
     wind: keep,
+    sprigs: [...keep, "understory"],
     solid: [...scenery, "works", "stubble"],
     water: "water",
     section: "section",

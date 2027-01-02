@@ -114,6 +114,9 @@ import { studioDraw, studioShadow } from "./studio.js";
     h: [0.17, 0.12, 0.1],
     t: [1, 0.78, 0.16],
   };
+  // Resolve a part at its own joint, for both the visible and projected mesh.
+  const atDistance = (cam, m) =>
+    Math.hypot(cam.eye[0] - m[12], cam.eye[1] - m[13], cam.eye[2] - m[14]) > 4.3;
   class Kit {
     constructor(E, meta, bytes) {
       const gl = E.gl,
@@ -171,10 +174,7 @@ import { studioDraw, studioShadow } from "./studio.js";
       list.forEach(([name, m, red, look]) => {
         wear(look || LOOK);
         const far = this.meta.parts["far_" + name];
-        const q =
-          far && Math.hypot(cam.eye[0] - m[12], cam.eye[1] - m[13], cam.eye[2] - m[14]) > 4.3
-            ? far
-            : this.meta.parts[name];
+        const q = far && atDistance(cam, m) ? far : this.meta.parts[name];
         gl.uniform1f(P.u.red, red || 0);
         gl.uniformMatrix4fv(P.u.m, false, m);
         gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
@@ -203,16 +203,19 @@ import { studioDraw, studioShadow } from "./studio.js";
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
       const n = this.soft || 3;
       const z = plane == null ? 0.0212 : plane + 0.001;
-      const meshes = plane
-        ? casters.map(([name, m]) => [name, chain(T(0, 0, -plane), m)])
-        : casters;
+      // Pick before translating onto the water plane. Up close the bird and
+      // the crew keep the same shadow contours as their full geometry.
+      const meshes = casters.map(([name, m]) => {
+        const parts = model.meta.parts,
+          far = parts["far_shadow_" + name];
+        const range = far && atDistance(cam, m) ? far : parts["shadow_" + name] || parts[name];
+        return [range, plane ? chain(T(0, 0, -plane), m) : m];
+      });
       Array.from({ length: n }, (_, i) => (i * 2) / (n - 1) - 1).forEach((j, i) => {
         gl.stencilMask(1 << i);
         gl.stencilFunc(gl.NOTEQUAL, 1 << i, 1 << i); // each layer darkens a spot once
         gl.uniform4f(P.u.s, x * (1 + j * 0.1), y + j * 0.05, z + i * 0.0003, k / n);
-        meshes.forEach(([name, m]) => {
-          // An articulated proxy can reuse the same joint transform for all three penumbra samples.
-          const q = model.meta.parts["shadow_" + name] || model.meta.parts[name];
+        meshes.forEach(([q, m]) => {
           gl.uniformMatrix4fv(P.u.m, false, m);
           gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
         });

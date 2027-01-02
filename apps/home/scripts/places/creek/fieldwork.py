@@ -163,9 +163,13 @@ def kit(m):
         True,
         (52, 46),
     )
+    # The main cylinder, outer cut on each end and branch stub suffice
+    # from across the creek. Keep all the rings and bark ribs up close.
+    log = m.parts["log"].copy()
     for s, rad in [(-1, 0.132), (1, 0.107)]:
         base = p + axis * 0.44 * s + UP * rad
         for j in range(10):
+            start = len(m.parts["log"])
             offset = across * 0.0017 * j + UP * 0.0012 * j
             m.rod(
                 base + offset + axis * (0.00076 * j * s),
@@ -174,11 +178,15 @@ def kit(m):
                 ["ae895c", "a47e54", "b28b58", "a78358"][j % 4],
                 20,
             )
+            if j == 0:
+                log.extend(m.parts["log"][start:])
         for a in (1.52, 4.98, 5.62):
             n = UP * cos(a) + across * sin(a)
             v = base + axis * 0.011 * s
             m.rod(v + n * 0.043, v + n * rad * 0.73, [0.001, 0.004], "5c422a", 4)
+    start = len(m.parts["log"])
     m.rod(p + UP * 0.167, p + UP * 0.262 + across * 0.153, [0.046, 0.03], "745540", 8)
+    log.extend(m.parts["log"][start:])
     for j in range(20):
         a = tau * j / 20
         n = UP * cos(a) + across * sin(a)
@@ -196,10 +204,14 @@ def kit(m):
     m.part("flat")
     p = foot(11.24, 3.53)
     m.box(p + UP * 0.024, [0.32, 0.22, 0.024], "443b2e")
+    flat = m.parts["flat"].copy()
     for i in range(6):
         for j in range(4):
             q = p + np.array([0.1 * i - 0.25, 0.1 * j - 0.15, 0.048])
+            start = len(m.parts["flat"])
             m.rod(q, q + 0.153 * UP, [0.036, 0.05], "4c493c", 6)
+            flat.extend(m.parts["flat"][start:])
+            stem = len(m.verts)
             c = m.r.choice(["899838", "728441", "879843"])
             base = q + 0.151 * UP
             h = 0.146 + 0.062 * sin(i * 8 + j)
@@ -208,6 +220,11 @@ def kit(m):
                 a = t * 2.4 + j * 1.49 + i
                 b = base + UP * (0.27 + 0.139 * t) * h
                 m.rod(b, b + xy(a, 0.043, 0.052), [0.014, 0.002], c, 4, mat="leaf")
+            # Each stem and leaf uses two rings of four vertices. Reuse
+            # opposite vertices for one ribbon across each stem or leaf.
+            for v in range(stem, len(m.verts), 8):
+                flat.extend([(v, v + 2, v + 4), (v + 4, v + 2, v + 6)])
+    return {"log": log, "flat": flat}
 
 
 def work(m):
