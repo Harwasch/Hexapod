@@ -987,3 +987,31 @@ same maps. Those equations are pinned to `81e0b7f2a`. Missing state on
 other guards can leave fields absent. No diagnostic is sent to the pilot.
 Run `python3 tools/drone/e2e/charge_replay.py SAVED REPLAY` to check all
 original JSON fields through the first LAND and print the prefix hash.
+
+### Repeating the through-touchdown comparison
+
+From the repository root with the local flight environment installed, use
+`apps/api/.venv/bin/python tools/drone/e2e/draught_replay.py ~/.cache/drone-scan/out/f/guard-REV --guard REV`
+(replace both REVs with the guard commit). This command takes the compile
+queue itself, one 1,140 s slice at a time, four pilots at most and 100 s
+per flight. Run the identical command to resume. Use a clean checkout and
+a fresh output directory for each revision. For a five-case check use
+`--guard 81e0b7f2a --dry` in a separate directory.
+
+`through-archive.jsonl` is the exact numerical archive from 809f7fc8e,
+including all three timeouts. Both historical guards have the same 128
+seeded inputs. The 256 rows of `comparison.md` therefore reuse one new
+flight per pair. The contact list counts distinct candidates. A stopped
+attempt has no result, gets no credit and can be rerun. The legacy picture
+model, tracker ea9853aa5, explorer f66b93ba7, ground 829b2b1cb and simulator
+f302b3e0a stay fixed. Dry comparison checks every unrounded outcome field
+except the source revision identifiers and retrospective warning.
+
+`landings.json` preserves first demand and land commands per case with the
+last accepted launch gap, camera estimate and bound, proof position and
+error, blind and place allowance, seen and proved drift, hull half extents,
+horizontal radius and wide radius. Lengths are metres, drift velocity is
+m/s. The optional reflection fields depend on guard layout. Missing means
+unavailable. The computed drift and sweep shadow the 81e0b7f2a formulas.
+Check those formulas on a new guard before interpreting them. Later
+non-refundable steering and pending leap gaps are included when present.

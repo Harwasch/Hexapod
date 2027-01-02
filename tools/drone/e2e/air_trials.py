@@ -36,15 +36,15 @@ def cases(root, guard, onset):
                     yield base, guard, onset, gust, speed, arm, home
 
 
-def result(case):
+def result(case, guard_ref=None):
     base, guard, onset, gust, speed, arm, home = case
     folder = base / f"homes-{home}"
-    row = dict(guard=GUARDS[guard], start=onset, gust=gust, speed=speed, arm=arm, home=home)
+    row = dict(guard=guard_ref or GUARDS[guard], start=onset, gust=gust, speed=speed, arm=arm, home=home)
     code = exits.code(folder)
     if code != 0:
         return row | {"missing": "timeout" if code in (124, 137) else f"exit {code}"}
     refs = json.loads((base / "refs.json").read_text())
-    for key, ref in (sensitivity.REFS | dict(A=GUARDS[guard], C=TRACKER)).items():
+    for key, ref in (sensitivity.REFS | dict(A=row["guard"], C=TRACKER)).items():
         if not refs[key].startswith(ref):
             raise ValueError(f"Wrong {key} in {base}")
     r = json.loads((folder / "outcome.json").read_text())

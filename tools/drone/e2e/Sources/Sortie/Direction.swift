@@ -561,6 +561,9 @@ final class DescentCharge: Encodable, Sendable {
   typealias V = SIMD3<Double>
   typealias Place = (time: Double, position: V, error: Double,
                      own: [(steered: V, asked: V)], reach: Double)
+  let hullHalfExtents: V
+  let hullRadius, wideRadius: Double
+  let leapGap: V?
   let blind, placeLimit, unseen, placeError, placeTime: Double?
   let placePosition, drift, seenOut: V?
   let seenPaid, acceptedLaunchGap, launchTolerance, tightSince: Double?
@@ -571,10 +574,21 @@ final class DescentCharge: Encodable, Sendable {
   init?(_ input: GuardInputs, after: FlightGuardCore) {
     guard Self.enabled else { return nil }
     let core = Mirror(reflecting: after)
+    let e = input.profile.halfExtents
+    hullHalfExtents = e
+    hullRadius = hypot(e.x, e.z)
+    wideRadius = (e * e).sum().squareRoot() + 0.08
+    leapGap = core.descendant("witness", "leap", "some", "gap") as? V
     if let plus = core.descendant("blind", "plus") as? V,
       let minus = core.descendant("blind", "minus") as? V
     {
-      let extent = pointwiseMax(plus, minus)
+      // Later guards retain non-refundable charges and account for a
+      // pending leap. Neither field exists on the original 81e0b7f2a.
+      let keptPlus = core.descendant("blind", "kept", "plus") as? V ?? .zero
+      let keptMinus = core.descendant("blind", "kept", "minus") as? V ?? .zero
+      let gap = leapGap ?? .zero
+      let extent = pointwiseMax(plus + keptPlus + pointwiseMax(-gap, .zero),
+                                minus + keptMinus + pointwiseMax(gap, .zero))
       blind = (extent * extent).sum().squareRoot()
     } else { blind = nil }
     placeLimit = core.descendant("placeLimit") as? Double
