@@ -1,8 +1,11 @@
 # Simulated sensitivity — the first table used the old guard 1d917cd54
 
-**Update with guard `81e0b7f2a` and tracker `ea9853aa5`**. All 60 new
-trials landed early without contact. The [paired drift comparison](#sustained-drift-with-guards-1d917cd54-and-81e0b7f2a)
-includes the contact ticks and the limits of this result.
+**[Through-touchdown correction](#through-touchdown-with-guards-1d917cd54-and-81e0b7f2a)**.
+The earlier 60 contact-free flights with guard `81e0b7f2a` lost the draught
+at LAND. With wind through descent this guard had **15 contacts in 126
+scorable trials**, all during landing. It touched down outside the confirmed
+radius 54 times in 118 landings. Old guard `1d917cd54` had 55 contacts in
+127 trials and 82 outside in 110 landings. Neither result establishes safety.
 
 ## Original observations with guard 1d917cd54
 
@@ -374,6 +377,8 @@ Each triple gives legacy / reachable-v1 / proven unreachable. Room 3D legacy is 
 
 ## Sustained drift with guards 1d917cd54 and 81e0b7f2a
 
+These historical trials stopped the draught at the landing command.
+
 We changed **both** the guard and the tracker. This comparison cannot
 attribute a difference to either component alone. Old used tracker
 `165ab6ec4`, new used `ea9853aa5`. The temporary comparison build joined
@@ -582,3 +587,349 @@ Then run the same script with only the output directory to compare the
 finished folders. The old build for the measurements above was `2d7aa1cd4`.
 The two failed attempts without complete outcomes were repeated from launch.
 Only complete zero-exit flights are tabulated.
+
+## Through touchdown with guards 1d917cd54 and 81e0b7f2a
+
+These are simulations. The earlier flying-only injection stopped at the LAND
+command and missed descent collisions. The current test follows the physical
+aircraft until the skids reach the floor or the 30 s window ends. The same
+test world continues integrating after a hit. Treat the **first** hit as a
+failure. Subsequent displacement is a diagnostic of the unimpeded equations,
+not a prediction of a crash trajectory.
+
+Both builds use harness `809f7fc8e`, tracker `ea9853aa5`, explorer
+`f66b93ba7`, simulator `f302b3e0a` with the `c1562c1e6` truth changes,
+and landing matcher `829b2b1cb`. The temporary old-guard build also needs
+the tracker's optional place-proof fields. Neither decision implementation
+changed. Homes 1 and 4 use their own seeds and wall textures, realistic
+readings, scan follow and no person answering landing prompts. The
+`map,pose` ceiling is diagnostic. No flight here establishes a safe limit.
+
+Each speed is a +X **residual**, after the aircraft's own compensation.
+**Climb** starts at lift-off. **Hover** starts on the first flying step
+after automatic climb. The full residual persists during descent. Perfect
+horizontal landing hold is the untested best case and full drift the
+untested worst case. The closed-room 12 cm/s guess awaits the hover and
+descent [bench check](../../../docs/drone/BENCH.md#required-evidence-for-airflow).
+The ordinary still-air control keeps the historical flying jitter.
+In moving air the hold wave and jitter continue through climb and landing.
+Climb has a seeded position and yaw bias, bounded nominally by 5 mm and
+one degree. Gusts add (+34, 0, −12) cm/s for 0.65 s every 2 s with a
+seeded phase. Even at zero steady speed the gust treatment contains wind.
+All steady settings are within the 45 cm/s nominal allowance. At 12 cm/s
+and above the **combined pulse** exceeds it. This compares the injected
+terms, excluding jitter, wave and wall wash.
+
+In the open-floor regression, 6 / 12 / 45 cm/s produced 0.540 / 1.072 /
+3.999 m downwind in 9.02 s. Speed times time predicts 0.541 / 1.082 /
+4.059 m. The old plant gave 0.215 / 0.443 / 1.694 m in 9.03 s.
+The still-air trace of 903 integration steps matched byte for byte across
+the change. Tests also passed for seeded repeatability, perfect landing
+hold, the historical switch, delayed onset and collisions with a low
+obstacle during climb and descent.
+
+In the full tables **m** is horizontal pad displacement at touchdown or
+cutoff, including commanded travel. **s** is airborne time. **Outside** means
+a touchdown beyond the confirmed 1.31 m free radius even if nothing was hit.
+An incomplete flight has no touchdown verdict. The swept hull checks walls
+and furniture throughout. Phase is latched on the first contact at the 10 ms
+integration step. Room and home coverage triples give reachable-v1 **3D /
+coarse / close** percentages. A timeout is **no result** even when an
+outcome file exists. The deadline covers the codec child, which can hang
+in the Linux finish path.
+
+**The current guard still hits obstacles during descent.** At steady
+45 cm/s from lift-off, guard `81e0b7f2a` had three contacts in four flights
+and all four touched down beyond 1.31 m. With the same steady residual
+starting after hover, none of its four flights hit anything but all four
+again landed outside. With steady wind from lift-off, both guards first
+left the radius at 25 cm/s and first hit at 35 cm/s among the tested
+speeds. The current guard's six completed steady 12 cm/s cases all landed
+inside without contact. Two more at that speed timed out. With gusts
+from lift-off, all four 12 cm/s landings were outside.
+
+Of 256 attempts, three stopped at the 100 s deadline. Contact counts
+use every completed process, including flights still airborne at cutoff.
+Outside counts use **only** touchdowns. No first contact occurred on climb.
+Coverage below is a mean over valid trials, including early landings and
+cutoffs. The four current-guard zero-wind controls also matched the old
+plant byte for byte in ticks, score poses and motion samples. All original
+outcome fields matched after excluding the inventory record and added air
+diagnostics.
+
+| Guard | Onset | Gusts | Valid | Flying hits | Landing hits | Outside / down | Max displacement m | Room 3D % | Home 3D % |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1d917cd54 | Climb | No | 32 | 0 | 6 | 12 / 26 | 3.257 | 0.75 | 0.67 |
+| 1d917cd54 | Climb | Yes | 31 | 2 | 7 | 23 / 31 | 3.999 | 1.64 | 1.44 |
+| 1d917cd54 | Hover | No | 32 | 12 | 5 | 22 / 25 | 5.695 | 8.27 | 7.73 |
+| 1d917cd54 | Hover | Yes | 32 | 17 | 6 | 25 / 28 | 6.714 | 8.48 | 8.16 |
+| 81e0b7f2a | Climb | No | 31 | 0 | 4 | 12 / 27 | 2.870 | 0.00 | 0.00 |
+| 81e0b7f2a | Climb | Yes | 32 | 0 | 9 | 24 / 32 | 3.582 | 0.03 | 0.02 |
+| 81e0b7f2a | Hover | No | 31 | 0 | 0 | 6 / 27 | 1.838 | 0.00 | 0.00 |
+| 81e0b7f2a | Hover | Yes | 32 | 0 | 2 | 12 / 32 | 2.276 | 0.00 | 0.00 |
+
+### Through touchdown with guard 1d917cd54
+
+| Guard 1d917cd54 · onset | Gust | cm/s | Home | Arm | First contact | Outside | m | s | Room % | Home % |
+|---|---|---:|---:|---|---|---|---:|---:|---|---|
+| climb | no | 0 | 1 | real | none | incomplete | 0.139 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 4 | real | none | incomplete | 0.085 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 1 | map,pose | none | incomplete | 0.213 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 4 | map,pose | none | incomplete | 0.180 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 1 | real | none | no | 0.899 | 24.07 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 4 | real | none | no | 0.726 | 17.20 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 1 | map,pose | none | incomplete | 0.350 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 4 | map,pose | none | incomplete | 0.577 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 1 | real | none | no | 0.870 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 4 | real | none | no | 0.870 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 1 | map,pose | none | no | 0.870 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 4 | map,pose | none | no | 0.870 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 1 | real | none | no | 1.088 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 4 | real | none | no | 1.086 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 1 | map,pose | none | no | 1.088 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 4 | map,pose | none | no | 1.086 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 1 | real | none | no | 1.233 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 4 | real | none | no | 1.230 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 1 | map,pose | none | no | 1.233 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 4 | map,pose | none | no | 1.230 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 1 | real | none | yes | 1.813 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 4 | real | none | yes | 1.807 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 1 | map,pose | none | yes | 1.813 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 4 | map,pose | none | yes | 1.807 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 35 | 1 | real | landing | yes | 2.538 | 7.40 | 0.54 / 0.00 / 0.00 | 0.40 / 0.00 / 0.00 |
+| climb | no | 35 | 4 | real | none | yes | 2.528 | 7.36 | 0.83 / 0.00 / 0.00 | 0.83 / 0.00 / 0.00 |
+| climb | no | 35 | 1 | map,pose | landing | yes | 2.538 | 7.40 | 0.54 / 0.00 / 0.00 | 0.40 / 0.00 / 0.00 |
+| climb | no | 35 | 4 | map,pose | none | yes | 2.528 | 7.36 | 0.83 / 0.00 / 0.00 | 0.83 / 0.00 / 0.00 |
+| climb | no | 45 | 1 | real | landing | yes | 3.257 | 7.40 | 4.43 / 2.73 / 0.00 | 3.30 / 2.11 / 0.00 |
+| climb | no | 45 | 4 | real | landing | yes | 3.249 | 7.36 | 6.27 / 0.00 / 0.00 | 6.27 / 0.00 / 0.00 |
+| climb | no | 45 | 1 | map,pose | landing | yes | 3.257 | 7.40 | 4.43 / 2.73 / 0.00 | 3.30 / 2.11 / 0.00 |
+| climb | no | 45 | 4 | map,pose | landing | yes | 3.249 | 7.36 | 6.27 / 0.00 / 0.00 | 6.27 / 0.00 / 0.00 |
+| climb | yes | 0 | 1 | real | none | no | 0.750 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 4 | real | none | no | 0.790 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 1 | map,pose | none | no | 0.750 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 4 | map,pose | none | no | 0.790 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 1 | real | none | no | 1.169 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 4 | real | none | no | 1.207 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 1 | map,pose | none | no | 1.169 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 4 | map,pose | none | no | 1.207 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 1 | real | none | yes | 1.597 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 4 | real | none | yes | 1.632 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 1 | map,pose | none | yes | 1.597 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 4 | map,pose | none | yes | 1.632 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 1 | real | none | yes | 1.812 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 4 | real | none | yes | 1.846 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 1 | map,pose | none | yes | 1.812 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 4 | map,pose | none | yes | 1.846 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 1 | real | none | yes | 1.956 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 4 | real | none | yes | 1.989 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 1 | map,pose | none | yes | 1.956 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 4 | map,pose | none | yes | 1.989 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 25 | 1 | real | landing | yes | 2.532 | 7.40 | 0.44 / 0.00 / 0.00 | 0.33 / 0.00 / 0.00 |
+| climb | yes | 25 | 4 | real | none | yes | 2.562 | 7.36 | 2.66 / 0.00 / 0.00 | 2.66 / 0.00 / 0.00 |
+| climb | yes | 25 | 1 | map,pose | landing | yes | 2.532 | 7.40 | 0.44 / 0.00 / 0.00 | 0.33 / 0.00 / 0.00 |
+| climb | yes | 25 | 4 | map,pose | none | yes | 2.562 | 7.36 | 2.66 / 0.00 / 0.00 | 2.66 / 0.00 / 0.00 |
+| climb | yes | 35 | 1 | real | landing | yes | 3.245 | 7.40 | 5.84 / 3.94 / 0.00 | 4.35 / 3.05 / 0.00 |
+| climb | yes | 35 | 4 | real | no result timeout | — | — | — | — | — |
+| climb | yes | 35 | 1 | map,pose | landing | yes | 3.245 | 7.40 | 5.84 / 3.94 / 0.00 | 4.35 / 3.05 / 0.00 |
+| climb | yes | 35 | 4 | map,pose | landing | yes | 3.280 | 7.36 | 6.98 / 0.00 / 0.00 | 6.98 / 0.00 / 0.00 |
+| climb | yes | 45 | 1 | real | flying | yes | 3.938 | 7.40 | 5.38 / 3.64 / 0.00 | 4.01 / 2.82 / 0.00 |
+| climb | yes | 45 | 4 | real | landing | yes | 3.999 | 7.36 | 7.54 / 0.00 / 0.00 | 7.54 / 0.00 / 0.00 |
+| climb | yes | 45 | 1 | map,pose | flying | yes | 3.938 | 7.40 | 5.38 / 3.64 / 0.00 | 4.01 / 2.82 / 0.00 |
+| climb | yes | 45 | 4 | map,pose | landing | yes | 3.999 | 7.36 | 7.54 / 0.00 / 0.00 | 7.54 / 0.00 / 0.00 |
+| hover | no | 0 | 1 | real | none | incomplete | 0.139 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 4 | real | none | incomplete | 0.085 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 1 | map,pose | none | incomplete | 0.213 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 4 | map,pose | none | incomplete | 0.180 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 1 | real | none | incomplete | 0.999 | 29.05 | 5.26 / 7.27 / 0.00 | 4.21 / 6.57 / 0.00 |
+| hover | no | 6 | 4 | real | none | no | 0.662 | 20.83 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 1 | map,pose | none | incomplete | 0.318 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 4 | map,pose | none | incomplete | 0.303 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 1 | real | none | no | 0.904 | 16.65 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 4 | real | none | no | 0.902 | 16.48 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 1 | map,pose | landing | yes | 2.393 | 21.20 | 13.21 / 7.88 / 0.00 | 11.77 / 12.68 / 0.00 |
+| hover | no | 12 | 4 | map,pose | none | yes | 2.076 | 19.16 | 9.00 / 0.00 / 0.00 | 9.00 / 0.00 / 0.00 |
+| hover | no | 15 | 1 | real | landing | yes | 2.252 | 16.85 | 13.10 / 7.27 / 0.00 | 11.71 / 12.44 / 0.00 |
+| hover | no | 15 | 4 | real | none | yes | 2.225 | 17.27 | 9.13 / 0.00 / 0.00 | 9.13 / 0.00 / 0.00 |
+| hover | no | 15 | 1 | map,pose | flying | yes | 2.549 | 19.34 | 13.30 / 7.58 / 0.00 | 11.88 / 12.44 / 0.00 |
+| hover | no | 15 | 4 | map,pose | none | yes | 2.337 | 17.74 | 9.44 / 0.00 / 0.00 | 9.44 / 0.00 / 0.00 |
+| hover | no | 17 | 1 | real | landing | yes | 2.495 | 17.05 | 13.39 / 7.27 / 0.00 | 11.90 / 12.21 / 0.00 |
+| hover | no | 17 | 4 | real | none | yes | 2.457 | 16.87 | 9.62 / 0.00 / 0.00 | 9.62 / 0.00 / 0.00 |
+| hover | no | 17 | 1 | map,pose | flying | yes | 2.685 | 18.33 | 13.21 / 7.58 / 0.00 | 11.86 / 12.68 / 0.00 |
+| hover | no | 17 | 4 | map,pose | none | yes | 2.448 | 16.48 | 9.62 / 0.00 / 0.00 | 9.62 / 0.00 / 0.00 |
+| hover | no | 25 | 1 | real | flying | yes | 3.029 | 15.06 | 13.75 / 7.58 / 0.00 | 12.26 / 12.44 / 0.00 |
+| hover | no | 25 | 4 | real | landing | yes | 3.165 | 15.02 | 10.49 / 0.00 / 0.00 | 10.49 / 0.00 / 0.00 |
+| hover | no | 25 | 1 | map,pose | flying | yes | 3.531 | 16.32 | 13.30 / 7.27 / 0.00 | 11.93 / 11.97 / 0.00 |
+| hover | no | 25 | 4 | map,pose | landing | yes | 3.338 | 15.74 | 10.74 / 0.00 / 0.00 | 10.74 / 0.00 / 0.00 |
+| hover | no | 35 | 1 | real | flying | yes | 3.289 | 12.06 | 13.72 / 7.27 / 0.00 | 12.24 / 12.21 / 0.00 |
+| hover | no | 35 | 4 | real | flying | yes | 3.798 | 13.39 | 10.83 / 0.00 / 0.00 | 10.83 / 0.00 / 0.00 |
+| hover | no | 35 | 1 | map,pose | flying | yes | 4.822 | 16.02 | 13.45 / 7.27 / 0.00 | 11.90 / 12.21 / 0.00 |
+| hover | no | 35 | 4 | map,pose | flying | yes | 4.214 | 14.56 | 10.83 / 0.00 / 0.00 | 10.83 / 0.00 / 0.00 |
+| hover | no | 45 | 1 | real | flying | yes | 3.624 | 10.58 | 13.75 / 7.27 / 0.00 | 12.05 / 12.21 / 0.00 |
+| hover | no | 45 | 4 | real | flying | yes | 4.397 | 12.27 | 10.83 / 0.00 / 0.00 | 10.83 / 0.00 / 0.00 |
+| hover | no | 45 | 1 | map,pose | flying | yes | 5.695 | 14.96 | 13.72 / 7.27 / 0.00 | 12.17 / 11.97 / 0.00 |
+| hover | no | 45 | 4 | map,pose | flying | yes | 5.150 | 13.84 | 10.83 / 0.00 / 0.00 | 10.83 / 0.00 / 0.00 |
+| hover | yes | 0 | 1 | real | landing | yes | 2.456 | 26.34 | 8.38 / 4.85 / 0.00 | 7.26 / 8.69 / 0.00 |
+| hover | yes | 0 | 4 | real | none | no | 0.959 | 16.97 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 1 | map,pose | none | incomplete | 0.151 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 4 | map,pose | none | incomplete | 0.417 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 1 | real | none | no | 1.064 | 9.18 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 4 | real | none | no | 1.107 | 9.15 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 1 | map,pose | none | incomplete | 0.372 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 4 | map,pose | none | incomplete | 0.672 | 29.05 | 0.15 / 1.24 / 1.24 | 0.15 / 1.24 / 1.24 |
+| hover | yes | 12 | 1 | real | flying | yes | 3.194 | 16.17 | 11.63 / 7.27 / 0.00 | 11.42 / 12.91 / 0.00 |
+| hover | yes | 12 | 4 | real | none | yes | 1.329 | 8.19 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 12 | 1 | map,pose | flying | yes | 3.733 | 18.13 | 12.15 / 7.27 / 0.00 | 11.78 / 12.91 / 0.00 |
+| hover | yes | 12 | 4 | map,pose | landing | yes | 3.320 | 16.57 | 9.78 / 0.00 / 0.00 | 9.78 / 0.00 / 0.00 |
+| hover | yes | 15 | 1 | real | flying | yes | 3.175 | 15.37 | 12.30 / 7.58 / 0.00 | 11.92 / 13.15 / 0.00 |
+| hover | yes | 15 | 4 | real | none | yes | 2.582 | 12.27 | 8.13 / 0.00 / 0.00 | 8.13 / 0.00 / 0.00 |
+| hover | yes | 15 | 1 | map,pose | flying | yes | 3.707 | 16.56 | 12.11 / 7.27 / 0.00 | 11.73 / 12.68 / 0.00 |
+| hover | yes | 15 | 4 | map,pose | flying | yes | 3.618 | 16.57 | 10.05 / 0.00 / 0.00 | 10.05 / 0.00 / 0.00 |
+| hover | yes | 17 | 1 | real | flying | yes | 3.349 | 14.85 | 12.74 / 7.27 / 0.00 | 12.20 / 12.68 / 0.00 |
+| hover | yes | 17 | 4 | real | landing | yes | 2.995 | 13.29 | 9.40 / 0.00 / 0.00 | 9.40 / 0.00 / 0.00 |
+| hover | yes | 17 | 1 | map,pose | flying | yes | 4.141 | 16.46 | 13.15 / 7.58 / 0.00 | 12.46 / 13.15 / 0.00 |
+| hover | yes | 17 | 4 | map,pose | flying | yes | 3.742 | 16.19 | 10.18 / 0.00 / 0.00 | 10.18 / 0.00 / 0.00 |
+| hover | yes | 25 | 1 | real | flying | yes | 3.626 | 12.71 | 13.28 / 7.27 / 0.00 | 12.48 / 12.44 / 0.00 |
+| hover | yes | 25 | 4 | real | landing | yes | 3.362 | 11.92 | 9.93 / 0.00 / 0.00 | 9.93 / 0.00 / 0.00 |
+| hover | yes | 25 | 1 | map,pose | flying | yes | 5.119 | 16.31 | 13.19 / 7.27 / 0.00 | 12.44 / 12.68 / 0.00 |
+| hover | yes | 25 | 4 | map,pose | flying | yes | 4.432 | 14.66 | 10.36 / 0.00 / 0.00 | 10.36 / 0.00 / 0.00 |
+| hover | yes | 35 | 1 | real | flying | yes | 3.879 | 11.09 | 13.43 / 7.27 / 0.00 | 12.28 / 12.44 / 0.00 |
+| hover | yes | 35 | 4 | real | landing | yes | 3.919 | 11.00 | 10.09 / 0.00 / 0.00 | 10.09 / 0.00 / 0.00 |
+| hover | yes | 35 | 1 | map,pose | flying | yes | 5.584 | 14.60 | 13.43 / 7.27 / 0.00 | 12.28 / 12.44 / 0.00 |
+| hover | yes | 35 | 4 | map,pose | flying | yes | 5.641 | 14.61 | 10.33 / 0.00 / 0.00 | 10.33 / 0.00 / 0.00 |
+| hover | yes | 45 | 1 | real | flying | yes | 4.185 | 9.96 | 13.44 / 7.58 / 0.00 | 12.16 / 12.91 / 0.00 |
+| hover | yes | 45 | 4 | real | landing | yes | 3.885 | 9.48 | 9.78 / 0.00 / 0.00 | 9.78 / 0.00 / 0.00 |
+| hover | yes | 45 | 1 | map,pose | flying | yes | 6.714 | 14.31 | 13.44 / 7.58 / 0.00 | 12.16 / 12.91 / 0.00 |
+| hover | yes | 45 | 4 | map,pose | flying | yes | 6.208 | 13.69 | 10.49 / 0.00 / 0.00 | 10.49 / 0.00 / 0.00 |
+
+### Through touchdown with guard 81e0b7f2a
+
+| Guard 81e0b7f2a · onset | Gust | cm/s | Home | Arm | First contact | Outside | m | s | Room % | Home % |
+|---|---|---:|---:|---|---|---|---:|---:|---|---|
+| climb | no | 0 | 1 | real | none | incomplete | 0.139 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 4 | real | none | incomplete | 0.085 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 1 | map,pose | none | incomplete | 0.203 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 0 | 4 | map,pose | none | incomplete | 0.180 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 1 | real | none | no | 0.661 | 21.57 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 4 | real | none | no | 0.372 | 9.80 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 1 | map,pose | none | no | 0.398 | 20.61 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 6 | 4 | map,pose | none | no | 0.368 | 15.58 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 1 | real | none | no | 0.870 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 4 | real | none | no | 0.870 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 12 | 1 | map,pose | no result timeout | — | — | — | — | — |
+| climb | no | 12 | 4 | map,pose | none | no | 0.755 | 6.44 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 1 | real | none | no | 1.088 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 4 | real | none | no | 1.064 | 7.22 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 1 | map,pose | none | no | 0.922 | 6.34 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 15 | 4 | map,pose | none | no | 0.928 | 6.34 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 1 | real | none | no | 1.191 | 7.16 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 4 | real | none | no | 1.206 | 7.22 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 1 | map,pose | none | no | 1.026 | 6.23 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 17 | 4 | map,pose | none | no | 1.052 | 6.34 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 1 | real | none | yes | 1.690 | 6.92 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 4 | real | none | yes | 1.672 | 6.83 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 1 | map,pose | none | yes | 1.487 | 6.13 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 25 | 4 | map,pose | none | yes | 1.522 | 6.24 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 35 | 1 | real | landing | yes | 2.263 | 6.63 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 35 | 4 | real | none | yes | 2.237 | 6.54 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 35 | 1 | map,pose | none | yes | 2.049 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 35 | 4 | map,pose | none | yes | 2.039 | 5.98 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 45 | 1 | real | landing | yes | 2.870 | 6.54 | 0.10 / 0.00 / 0.00 | 0.07 / 0.00 / 0.00 |
+| climb | no | 45 | 4 | real | landing | yes | 2.830 | 6.44 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 45 | 1 | map,pose | landing | yes | 2.615 | 5.98 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | no | 45 | 4 | map,pose | none | yes | 2.644 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 1 | real | none | no | 0.750 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 4 | real | none | no | 0.790 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 1 | map,pose | none | no | 0.750 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 0 | 4 | map,pose | none | no | 0.657 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 1 | real | none | no | 1.169 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 4 | real | none | no | 1.207 | 7.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 1 | map,pose | none | no | 1.169 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 6 | 4 | map,pose | none | no | 0.998 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 1 | real | none | yes | 1.597 | 7.40 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 4 | real | none | yes | 1.578 | 6.93 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 1 | map,pose | none | yes | 1.337 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 12 | 4 | map,pose | none | yes | 1.345 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 1 | real | none | yes | 1.783 | 7.21 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 4 | real | none | yes | 1.809 | 7.12 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 1 | map,pose | none | yes | 1.512 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 15 | 4 | map,pose | none | yes | 1.549 | 6.09 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 1 | real | none | yes | 1.898 | 7.07 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 4 | real | none | yes | 1.913 | 6.93 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 1 | map,pose | none | yes | 1.628 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 17 | 4 | map,pose | none | yes | 1.667 | 6.09 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 25 | 1 | real | landing | yes | 2.410 | 6.92 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 25 | 4 | real | none | yes | 2.314 | 6.44 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 25 | 1 | map,pose | landing | yes | 2.155 | 6.13 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 25 | 4 | map,pose | none | yes | 2.104 | 6.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 35 | 1 | real | landing | yes | 3.015 | 6.73 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 35 | 4 | real | landing | yes | 2.893 | 6.34 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 35 | 1 | map,pose | landing | yes | 2.751 | 6.13 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 35 | 4 | map,pose | none | yes | 2.622 | 5.93 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 45 | 1 | real | landing | yes | 3.582 | 6.54 | 0.92 / 0.00 / 0.00 | 0.69 / 0.00 / 0.00 |
+| climb | yes | 45 | 4 | real | landing | yes | 3.510 | 6.34 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 45 | 1 | map,pose | landing | yes | 3.181 | 5.92 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| climb | yes | 45 | 4 | map,pose | landing | yes | 3.199 | 5.93 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 1 | real | none | incomplete | 0.139 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 4 | real | none | incomplete | 0.085 | 29.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 1 | map,pose | none | incomplete | 0.203 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 0 | 4 | map,pose | none | incomplete | 0.180 | 29.05 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 1 | real | none | no | 0.559 | 22.77 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 4 | real | none | no | 0.240 | 10.38 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 1 | map,pose | none | no | 0.290 | 22.67 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 6 | 4 | map,pose | none | no | 0.241 | 17.22 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 1 | real | none | no | 0.490 | 8.33 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 4 | real | none | no | 0.496 | 8.09 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 1 | map,pose | none | no | 0.466 | 10.22 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 12 | 4 | map,pose | no result timeout | — | — | — | — | — |
+| hover | no | 15 | 1 | real | none | no | 0.607 | 7.77 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 15 | 4 | real | none | no | 0.616 | 7.73 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 15 | 1 | map,pose | none | no | 0.585 | 7.61 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 15 | 4 | map,pose | none | no | 0.570 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 17 | 1 | real | none | no | 0.685 | 7.61 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 17 | 4 | real | none | no | 0.692 | 7.43 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 17 | 1 | map,pose | none | no | 0.649 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 17 | 4 | map,pose | none | no | 0.647 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 25 | 1 | real | none | no | 1.029 | 7.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 25 | 4 | real | none | no | 1.007 | 6.89 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 25 | 1 | map,pose | none | no | 0.929 | 6.30 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 25 | 4 | map,pose | none | no | 0.940 | 6.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 35 | 1 | real | none | yes | 1.459 | 6.84 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 35 | 4 | real | none | yes | 1.431 | 6.75 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 35 | 1 | map,pose | none | no | 1.301 | 6.30 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 35 | 4 | map,pose | none | no | 1.304 | 6.30 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 45 | 1 | real | none | yes | 1.830 | 6.64 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 45 | 4 | real | none | yes | 1.838 | 6.65 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 45 | 1 | map,pose | none | yes | 1.669 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | no | 45 | 4 | map,pose | none | yes | 1.677 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 1 | real | none | no | 0.456 | 9.38 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 4 | real | none | no | 0.499 | 8.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 1 | map,pose | none | no | 0.412 | 7.52 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 0 | 4 | map,pose | none | no | 0.423 | 7.58 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 1 | real | none | no | 0.742 | 7.77 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 4 | real | none | no | 0.770 | 7.83 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 1 | map,pose | none | no | 0.649 | 7.61 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 6 | 4 | map,pose | none | no | 0.651 | 7.58 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 12 | 1 | real | none | no | 0.959 | 7.52 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 12 | 4 | real | none | no | 0.961 | 7.63 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 12 | 1 | map,pose | none | no | 0.891 | 7.42 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 12 | 4 | map,pose | none | no | 0.901 | 7.43 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 15 | 1 | real | none | no | 1.083 | 7.52 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 15 | 4 | real | none | no | 1.081 | 7.53 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 15 | 1 | map,pose | none | no | 1.018 | 7.27 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 15 | 4 | map,pose | none | no | 1.009 | 6.41 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 17 | 1 | real | none | no | 1.163 | 7.42 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 17 | 4 | real | none | no | 1.164 | 7.43 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 17 | 1 | map,pose | none | no | 1.100 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 17 | 4 | map,pose | none | no | 1.082 | 6.41 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 25 | 1 | real | none | yes | 1.488 | 7.03 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 25 | 4 | real | none | yes | 1.471 | 6.94 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 25 | 1 | map,pose | none | yes | 1.363 | 6.30 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 25 | 4 | map,pose | none | yes | 1.369 | 6.36 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 35 | 1 | real | none | yes | 1.907 | 6.84 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 35 | 4 | real | none | yes | 1.866 | 6.65 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 35 | 1 | map,pose | none | yes | 1.733 | 6.30 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 35 | 4 | map,pose | none | yes | 1.707 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 45 | 1 | real | landing | yes | 2.276 | 6.64 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 45 | 4 | real | none | yes | 2.258 | 6.55 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 45 | 1 | map,pose | landing | yes | 2.093 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| hover | yes | 45 | 4 | map,pose | none | yes | 2.093 | 6.25 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
