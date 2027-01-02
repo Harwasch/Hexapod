@@ -516,3 +516,22 @@ struct Fixture {
   #expect(!observe(2.5))
   #expect(observe(2.75))
 }
+
+/// Written out on purpose: a join of two branches once dropped four of these
+/// without a sign. Each one alone keeps a real aircraft on the ground.
+@Test func everyBenchProofIsRequired() {
+  let keys: Set<String> = [
+    "open-air", "gps", "slope", "wires", "sections", "link", "land", "link-loss", "lens", "sticks",
+    "ring", "files", "track", "room", "hold-time", "land-start", "land-speed", "land-stop", "place",
+    "draught", "airflow", "outline", "transition", "spin-match",
+  ]
+  #expect(FlightGuardCore.requiredProof == keys)
+  var profile = testProfile
+  profile.simulated = false
+  profile.proven = keys
+  #expect(FlightGuardCore.eligible(profile))
+  for key in keys {
+    profile.proven = keys.subtracting([key])
+    #expect(!FlightGuardCore.eligible(profile), "\(key)")
+  }
+}
