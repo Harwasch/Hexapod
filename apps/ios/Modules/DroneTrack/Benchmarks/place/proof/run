@@ -10,7 +10,16 @@ mkdir -p "$PYTHONPATH"
 for file in phone tum; do
   git show "74e7bade8:tools/drone/real/$file.py" > "$PYTHONPATH/$file.py"
 done
+git show 74e7bade8:tools/drone/real/aerial.py | sed -e "/^from aerial_fetch/d" -e "/^class Tower/,\$ d" > "$PYTHONPATH/aerial.py"
 case "$1" in
+  cause) exec "$D/bin/compile" timeout 1100 bash -euc '
+    if ! test -x "$A/trace/program/.build/release/Replay"; then
+      BUILD_ONLY=1 bash "$P/rotation" "$A" "$PYTHONPATH"
+    fi
+    "$PY" -B "$P/swaps.py" "$A" dev
+    bash "$P/rotation" "$A" "$PYTHONPATH"
+    "$PY" -B "$P/diagnose.py" "$A" > "$A/why"
+  ' ;;
   rotation) exec "$D/bin/compile" timeout 450 bash "$P/rotation" "$A" "$PYTHONPATH" ;;
   dev) exec "$D/bin/compile" timeout 650 bash -euc '
     clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$P/../Propose.cpp" -o "$A/proposal"

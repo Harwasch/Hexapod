@@ -144,3 +144,36 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(row["gap"], 0.4)
         self.assertEqual(row["nearStep"], 1)
+
+    def test_sparse_sites_and_scale(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from swaps import components, encode, variants
+
+        t = np.array(
+            [
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                [1.0, 1.02, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            ]
+        )
+        images = np.zeros((2, 480, 640), np.uint8)
+        z = images.astype(np.float32)
+        z[:, :4] = 2.04
+        mono = encode(t, images, z)
+        d = np.full_like(z, 2.0)
+        d[:, 0] = 0
+        scan = SimpleNamespace(
+            keys={False: encode(t, images, d)}, intrinsics=lambda _: (None, None)
+        )
+        with patch("swaps.rgb", return_value=mono):
+            v = {name: (keys, sigma) for name, keys, sigma in variants(scan)}
+        a, _, b = components(v["scale"][0])
+        self.assertAlmostEqual(a[1, 1] - a[0, 1], 1.0)
+        self.assertTrue(np.allclose(b[z > 0], 2.0))
+        self.assertEqual(v["sigma"][0], mono)
+        self.assertTrue(
+            np.array_equal(
+                components(v["common"][0])[2] > 0, components(v["depth"][0])[2] > 0
+            )
+        )

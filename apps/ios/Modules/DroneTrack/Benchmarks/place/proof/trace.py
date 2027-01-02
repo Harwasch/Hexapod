@@ -52,6 +52,18 @@ before("return carried;", "carried", "carried.position carried.turn")
 file.write_text(code)
 file = src / "Tracking.cpp"
 code = file.read_text()
+before("if (points.size() < 12)", "key", "points.size()")
+before("if (place::inconsistentScale", "finish", "s->spin.size()")
+before(
+    "if (!fit.support() || s->drift",
+    "fit",
+    "time fit.support() fit.cells fit.rms s->drift",
+)
+before(
+    "bool hold = confirming;",
+    "quality",
+    "time quality error confidence spinSigma range",
+)
 before(
     "if (extra && fit.count()",
     "veto",

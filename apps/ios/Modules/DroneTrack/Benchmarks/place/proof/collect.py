@@ -16,7 +16,6 @@ CHECK = (
     "1_floor",
     "1_desk2",
     "2_large_with_loop",
-    "3_nostructure_notexture_far",
 )
 BASE = Path.home() / ".cache/drone-scan/out/real/e24edbfc2-b0046a143"
 

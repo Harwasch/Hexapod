@@ -3,10 +3,15 @@
 set -euo pipefail
 bench=$(dirname "$0")/..
 root=$1/trace
+if [[ ! -x "$root/program/.build/release/Replay" ]]; then
 sed '/^MODULES=/d' "$bench/compose" > "$1/stage"
 bash "$1/stage" "$root" 34caf0c40
 python3 -B "$bench/proof/trace.py" "$root"
 MODULES="$root/apps/ios/Modules" "$bench/replay" "$root/program"
+fi
+if [[ "${BUILD_ONLY:-0}" == 1 ]]; then exit 0; fi
+# Superseded place4 invocation may finish the build, never measure.
+if [[ "$2" == "$HOME/.cache/drone-scan/out/place/bench" ]]; then exit 0; fi
 export PLACE_EVERY=1 PLACE_CAP=1 PYTHONPATH=$2
 "$HOME/.cache/drone-scan/real-env/bin/python" -B - "$root" <<'PY'
 import cv2,subprocess,sys,io,numpy as np,tum
