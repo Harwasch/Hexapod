@@ -1604,9 +1604,9 @@ See [the paired picture measurements](PICTURES.md). The pilot processes
 480×270 indoor frames after exposure and before HEVC, using one luminance
 transform for the RGB and raw tracking paths. The pre-processing meter still
 drives automatic exposure. Outdoor frames and the phone scan are unchanged.
-Set `{"legacy_picture":1}` with `--assumptions FILE` to bypass both the
-signal adjustment and the spatial filter. For the old wind and picture
-models together use `{"legacy_picture":1,"legacy_air":1}`.
+Set `{"legacy_picture":1}` with `--assumptions FILE` to bypass the
+signal adjustment and both temporal and spatial filtering. For the old
+wind and picture models together use `{"legacy_picture":1,"legacy_air":1}`.
 
 With an existing comparison pilot, a home seed 2 trace from the historical
 perfect-readings experiment and an unused output file, run the following

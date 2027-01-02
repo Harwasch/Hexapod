@@ -15,7 +15,7 @@ typedef struct {
   float white, readNoise;
 } Optics;
 typedef struct {
-  float smear, skew, mean;
+  float smear, skew, mean, frameMotion;
 } OpticalStats;
 
 OpticalStats exposeRGB(Optics, const float *matrix, const float *depth,

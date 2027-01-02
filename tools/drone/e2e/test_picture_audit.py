@@ -29,3 +29,13 @@ def test_turn_control_keeps_the_source_delivery_schedule():
     assert a[:41] == sample[:41]
     assert a[41]["camera"] != a[40]["camera"]
     assert sample[41]["rawTelemetry"] == {}
+
+
+def test_still_stretches_need_adjacent_valid_steps():
+    from still_audit import stretches
+
+    step = dict(dt=.1, speed=.04, turn=2)
+    for dropout in [dict(speed="nan"), dict(turn="nan"), dict(dt=.2), dict(speed=.2), dict(turn=6)]:
+        rows = [step, step | dropout, step, step]
+        assert list(stretches(rows, .01, .5)) == [[step, step]]
+    assert not list(stretches([step, step], .001, .1))

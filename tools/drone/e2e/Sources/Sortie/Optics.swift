@@ -16,6 +16,7 @@ struct VirtualCamera {
   let seed: UInt64
   private(set) var disabled: Set<Effect>
   private var previous: (Pose, Double)?
+  private var history = IndoorHistory()
   private var adaptation = 1.0
   private var sequence: UInt32 = 0
 
@@ -77,6 +78,11 @@ struct VirtualCamera {
     let stats = exposeRGB(optics, m, image.depth.metres, pixels, &rgb, &gray)
     // The empirical comparison was at 480×270 indoors. Meter the original
     // signal so the optical exposure loop is identical in both replays.
+    if indoor && noise {
+      history.update(rgb: &rgb, gray: &gray, motion: Double(stats.frameMotion), dt: dt)
+    } else {
+      history = IndoorHistory()
+    }
     if indoor {
       indoorPicture(Int32(w), Int32(h), Int32(Trial.int("tone_radius")),
         Float(Trial.value("tone_floor")), Float(Trial.value("tone_detail")),
@@ -95,5 +101,29 @@ struct VirtualCamera {
         shutterMS: 1000 * shutter, readoutMS: 1000 * readout, gain: gain, light: light,
         smearPixels: Double(stats.smear), skewPixels: Double(stats.skew), mean: mean, noise: noise)
     )
+  }
+}
+
+/// Simulated temporal denoising before nonlinear local contrast. History
+/// belongs to the sensor alone. No rendered motion reaches the tracker.
+struct IndoorHistory {
+  private var luma = [UInt8]()
+  private var color = [UInt8]()
+
+  mutating func update(rgb: inout [UInt8], gray: inout [UInt8], motion: Double, dt: Double) {
+    let fraction = max(0, 1 - motion / Trial.value("still_motion"))
+    let weight = Int((256 * Trial.value("still_weight") * fraction).rounded())
+    let delta = Trial.int("still_delta")
+    if weight > 0, dt < 1.5 / Trial.value("video_hz"), gray.count == luma.count {
+      func blend(_ a: UInt8, _ b: UInt8) -> UInt8 {
+        UInt8(((256 - weight) * Int(a) + weight * Int(b) + 128) / 256)
+      }
+      for i in gray.indices where abs(Int(gray[i]) - Int(luma[i])) <= delta {
+        gray[i] = blend(gray[i], luma[i])
+        for j in (3 * i)..<(3 * i + 3) { rgb[j] = blend(rgb[j], color[j]) }
+      }
+    }
+    luma = gray
+    color = rgb
   }
 }

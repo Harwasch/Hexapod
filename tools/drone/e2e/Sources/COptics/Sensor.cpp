@@ -46,6 +46,7 @@ OpticalStats exposeRGB(Optics o, const float *m, const float *depth,
         dy = (ray(4) / w - v) * o.fy / o.dt;
       }
       float speed = std::sqrt(dx * dx + dy * dy);
+      stats.frameMotion = std::max(stats.frameMotion, speed * o.dt);
       stats.smear = std::max(stats.smear, speed * o.exposure);
       stats.skew = std::max(stats.skew, std::abs(row) * speed);
       // Midpoint quadrature. Static scene, linear optical flow over the

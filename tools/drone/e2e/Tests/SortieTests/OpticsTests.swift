@@ -109,6 +109,26 @@ private func target(time: Double, yaw: Double = 0) -> SpinScan.Keyframe {
   #expect(a.luma[80] == a.rgb?[3 * 80])
 }
 
+@Test func indoorHistoryRejectsMotionGapsAndNewObjects() {
+  func second(_ motion: Double, _ dt: Double, _ level: UInt8 = 120) -> UInt8 {
+    var filter = IndoorHistory()
+    var rgb = [UInt8](repeating: 100, count: 3)
+    var gray: [UInt8] = [100]
+    filter.update(rgb: &rgb, gray: &gray, motion: 0, dt: 0.1)
+    rgb = [level, level, level]
+    gray = [level]
+    filter.update(rgb: &rgb, gray: &gray, motion: motion, dt: dt)
+    #expect(rgb == [gray[0], gray[0], gray[0]])
+    return gray[0]
+  }
+  let still = second(0, 0.1)
+  #expect(100 < still && still < 120)
+  #expect(second(0.1, 0.1) > still)
+  #expect(second(0.25, 0.1) == 120)
+  #expect(second(0, 0.2) == 120)
+  #expect(second(0, 0.1, 200) == 200)
+}
+
 @Test func translationUsesDepthAndRowsRunTopToBottom() throws {
   let a = target(time: 0)
   var b = target(time: 0.1)
