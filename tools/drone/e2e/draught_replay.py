@@ -147,6 +147,8 @@ def read(root, config, indices):
 def fields(row):
     if "missing" in row:
         return "NO RESULT " + row["missing"]
+    if row["seconds"] == 0:
+        return "NO LAUNCH"
     scores = [" / ".join(f"{v:.2%}" for v in row["scores"][i:i + 3]) for i in (0, 3)]
     outside = {True: "outside", False: "inside", None: "unfinished"}[row["outside"]]
     return (f"{scores[0]} · {scores[1]} · {row['contact'] or 'clear'} · {outside} · "
@@ -180,9 +182,10 @@ def report(root, config, found):
             landings.append(dict(case=i, guard=guard, input=key(row), charge=charge,
                                  positionWarning=position_notice.WARNING))
     missing = [i for i, s in found.items() if "missing" in s["row"]]
+    grounded = [i for i, s in found.items() if s["row"].get("seconds") == 0]
     out.extend(["", f"## Candidate contacts with seeds ({len(contacts)})", *contacts,
                 "", f"Distinct candidates with results {len(found)-len(missing)} of {len(found)}.",
-                f"NO RESULT indices {missing}.", ""])
+                f"NO LAUNCH indices {grounded}.", f"NO RESULT indices {missing}.", ""])
     save(root / "landings.json", landings)
     text = "\n".join(out)
     (root / "comparison.md").write_text(text)

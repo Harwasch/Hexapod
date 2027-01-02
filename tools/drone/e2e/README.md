@@ -1686,3 +1686,12 @@ motion for the 10, 20 and 30 cm/s steps (within 20% on the requested axis),
 turn (over 0.1 rad/s) or descent (over 10 cm/s). Missed triggers are
 unexercised. The pilot requests stop 5 s after climb. The onset time,
 velocity and turn rate are in the outcome.
+
+The pinned simulator f302b3e0a predates the optional simulated
+`takeOffSeconds`. When the selected guard expects this field the joined
+pilot takes 2.3 s from that revision's own simulated World.swift, records
+the source in `climb-profile.txt` and refuses an unreviewed value. The
+aircraft equations stay fixed. Without the field 533e4627a budgets
+0.45 × 8 = 3.60 m of sideways clearance instead of 0.45 × 2.3 = 1.035 m.
+All four initial smoke cases stayed grounded. Neither historical guard
+in the 256 rows has this field.

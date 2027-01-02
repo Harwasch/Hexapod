@@ -30,3 +30,7 @@ def test_charges_keep_earlier_gap_and_do_not_invent_position(tmp_path):
     decision, = replay.charges(tmp_path)
     assert decision["acceptedLaunchGap"] == .1 and decision["blind"] == .2
     assert decision["estimate"] is None
+
+
+def test_grounded_is_not_a_clear_flight():
+    assert replay.fields(dict(seconds=0)) == "NO LAUNCH"

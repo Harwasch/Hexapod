@@ -211,6 +211,27 @@ def aircraft(root):
     sensor_file(source.parent / bridge, root / bridge)
 
 
+def climb_duration(root, guard):
+    """Keep the paired simulator's stated climb time on the pinned older plant."""
+    sim = root / "DroneSimulated"
+    if not guard or not (sim / "HomePlans.swift").is_file():
+        return
+    kit = root / "DroneKit/Drone.swift"
+    if not kit.exists() or "public var takeOffSeconds:" not in kit.read_text():
+        return
+    world = sim / "World.swift"
+    current = world.read_text()
+    if "takeOffSeconds:" in current:
+        return
+    paired = source(guard, "DroneKit/Sources/Simulated/World.swift").decode()
+    old = "takeOffExcursion: 1.32)"
+    new = "takeOffExcursion: 1.32, takeOffSeconds: 2.3)"
+    if current.count(old) != 1 or new not in " ".join(paired.split()):
+        raise ValueError("Review the selected guard's simulated take-off duration")
+    world.write_text(current.replace(old, new))
+    return 2.3
+
+
 def check_walls(simulator, kind):
     if kind == "own" and b"public enum WallTextures:" not in source(
         simulator, "DroneKit/Sources/Simulated/World.swift"
@@ -391,6 +412,10 @@ def build(
         sources(root, "DroneKit", guard)
     aircraft(root)
     truth.install(root)
+    if duration := climb_duration(root, guard):
+        (output / "climb-profile.txt").write_text(
+            f"Simulated profile from {guard} · takeOffSeconds {duration}\n"
+        )
     sources(root, "DroneTrack", tracker)
     rotation_fields(root, tracker)
     sources(root, "DroneExplore", explorer)
