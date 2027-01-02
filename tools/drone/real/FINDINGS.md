@@ -282,3 +282,7 @@ export HEAVY_CPUS=4 HEAVY_MEM=7G OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NU
 "$d/bin/compile" timeout -k 5 1150 "$d/real-env/bin/python" -IB tools/drone/real/audit_tum.py prefix
 "$d/bin/compile" timeout -k 5 1150 "$d/real-env/bin/python" -IB tools/drone/real/audit_tum.py blocks
 ```
+
+## Counterfactual rules for scan clearance
+
+The [frozen experiment and results](AIR.md) compare all seven policies by recording half, split and sensor, including upper limits, hull cost, synthetic passage connectivity and correlated failure cases. Both selected thresholds had zero observed public conflicts. Common errors defeated both on invented scenes. No guard rule was changed.

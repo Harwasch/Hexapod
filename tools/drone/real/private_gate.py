@@ -108,6 +108,7 @@ def replay(source, exe, work):
     import numpy as np
 
     import air
+    import air_report
     import capture
     import diagnosis
     import faults
@@ -214,6 +215,11 @@ def replay(source, exe, work):
                             rec, mono, initial, audit, references
                         )
                         for label in references:
+                            for rule in scan["policies"].values():
+                                counts = rule[label]
+                                counts["cell_upper95_pct"] = air_report.upper(
+                                    counts["wrong"], rule["free"]
+                                )
                             require(
                                 scan["policies"]["current"][label]["wrong"]
                                 == scan[label]["count"]

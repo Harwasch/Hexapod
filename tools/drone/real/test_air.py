@@ -62,6 +62,26 @@ class Tests(unittest.TestCase):
             self.assertEqual(passages.room(100, length, False)["simple"], 1)
             self.assertEqual(passages.room(80, length, True)["four_45"], 0)
 
+    def test_selection(self):
+        def row(failed, gap, hull, free):
+            return {
+                "failed": failed,
+                "gap": gap,
+                "prefix": {"hull": hull, "free": free},
+                "blocks": {"hull": 0, "free": 0},
+            }
+
+        rows = {
+            "two_5": row(1, 5, 100, 500),
+            "two_15": row(0, 1.99, 70, 90),
+            "three_15": row(0, 2, 50, 80),
+            "three_30": row(0, None, 50, 70),
+            "four_45": row(0, None, 0, 0),
+        }
+        self.assertEqual(air_report.choose(rows), "three_15")
+        rows["three_15"]["failed"] = rows["three_30"]["failed"] = 1
+        self.assertEqual(air_report.choose(rows), "simple")
+
     def test_votes(self):
         trace = {"targets": set(), "all_votes": True}
         score.parse([b"b 0 0 0", b"c 0 0 0 1 1 2 7", b"end 0"], [], 0, trace)
