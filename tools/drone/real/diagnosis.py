@@ -87,6 +87,9 @@ def causes(locks, covered, valid, fast, weak, reasons):
             yield "d"
 
 
+ORIGINS = ("unknown_source", "phone_scan", "later_map", "carried_flow", "relative_only")
+
+
 def frames(rec, overlap, out, trace):
     raw, _, _, refused = out
     ids = rec.sample
@@ -105,16 +108,30 @@ def frames(rec, overlap, out, trace):
     matches = np.zeros(n, int)
     reasons = ["scan-refused"] * n
     supports = np.zeros(n, int)
+    inliers = np.zeros(n, int)
+    match_area = np.zeros(n)
+    fit_area = np.zeros(n)
+    source = [ORIGINS[0]] * n
+    fits = {
+        float(stamp): (int(count), int(area), int(origin))
+        for stamp, count, area, origin in trace.get("g", [])
+    }
     if not refused:
         if len(trace["r"]) != n or len(trace["v"]) != n:
             raise ValueError("missing tracker events")
-        for i, ((stamp, c, m), v) in enumerate(
+        for i, ((stamp, c, m, *area), v) in enumerate(
             zip(trace["r"], trace["v"], strict=True)
         ):
             if abs(float(stamp) - t[i] - tum.LAG) > 1e-6:
                 raise ValueError("time mismatch")
             corners[i] = int(c)
             matches[i] = int(m)
+            if area:
+                match_area[i] = int(area[0]) * 100 / 48
+            count, bins, origin = fits.get(float(stamp), (0, 0, 0))
+            inliers[i], fit_area[i] = count, bins * 100 / 48
+            if lock[i] and v[0] == "candidate":
+                source[i] = ORIGINS[origin]
             reasons[i] = "post-fit" if v[0] == "candidate" and not lock[i] else v[0]
             if len(v) > 1:
                 supports[i] = int(v[1])
@@ -146,6 +163,10 @@ def frames(rec, overlap, out, trace):
             "corners": corners[i],
             "pairs": matches[i],
             "support": supports[i],
+            "inliers": inliers[i],
+            "match_area_pct": match_area[i],
+            "inlier_area_pct": fit_area[i],
+            "origin": source[i],
             "lifted": sum(lifted),
             "accepted_keys": sum(v >= 12 for v in lifted),
             "keys": len(lifted),
@@ -244,3 +265,48 @@ def ablation(rec, exe):
                 "common": len(common),
                 "common_lock": sum(common),
             }
+
+
+def opportunities(rec, losses, correct):
+    """Offline-correct subset. Reference poses are used only in the scorer."""
+    from faults import quant
+
+    indices = np.flatnonzero(correct)
+    placed = [losses[i] for i in indices if losses[i]["lock"]]
+    missed = [i for i in indices if not losses[i]["lock"]]
+    dist = []
+    angle = []
+    if missed:
+        keys = [keyview(k) for k in rec.keys[False]]
+        centers = np.array([k[0] for k in keys])
+        p, q, _ = rec.pose
+        for i in missed:
+            j = rec.sample[i]
+            d = np.linalg.norm(centers - p[j], axis=1)
+            key = d.argmin()
+            dist.append(d[key])
+            angle.append(np.degrees((keys[key][1].inv() * q[j] * tum.FLIP).magnitude()))
+    stats = {
+        key: quant([losses[i][field] for i in missed])
+        for key, field in (
+            ("features", "corners"),
+            ("matches", "pairs"),
+            ("inliers", "inliers"),
+            ("match_area_pct", "match_area_pct"),
+            ("inlier_area_pct", "inlier_area_pct"),
+            ("laplacian_variance", "lap"),
+        )
+    }
+    stats.update(
+        nearest_cm=quant(dist, 100),
+        view_deg=quant(angle),
+        brightness=quant([rec.feed[i].mean() for i in missed]),
+    )
+    return {
+        "correct": len(indices),
+        "placed": len(placed),
+        "within": sum(int(x["error"] <= x["limit"]) for x in placed),
+        "missed": len(missed),
+        "miss": stats,
+        "source": {name: sum(x["origin"] == name for x in placed) for name in ORIGINS},
+    }

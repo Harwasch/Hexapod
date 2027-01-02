@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import resource
 import shutil
 import stat
@@ -15,6 +16,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 QUEUE = Path.home() / ".cache/drone-scan/bin/compile"
 sys.path.insert(0, str(HERE))
+
+
+DEFAULT_TRACKER = "f1ab79924"
+
+
+def tracker_commit(ref):
+    """Accept only a trusted local commit ID. Never send a private path to git."""
+    import compose
+
+    require(re.fullmatch("[0-9a-fA-F]{8,40}", ref))
+    digest = compose.resolve(ref)
+    require(digest.startswith(ref.lower()))
+    return digest
 
 
 def require(ok):
@@ -146,6 +160,10 @@ def replay(source, exe, work):
                 "error_cm",
                 "limit_cm",
                 "offline_correct",
+                "inliers",
+                "match_area_pct",
+                "inlier_area_pct",
+                *diagnosis.ORIGINS,
                 *CHECKS,
             ]
         )
@@ -210,6 +228,13 @@ def replay(source, exe, work):
                         and active["count"] + evidence["flight_only_reference_wrong"]
                         == data["wrong"]
                     )
+                    data["offline_subset"] = diagnosis.opportunities(
+                        rec, losses, correct
+                    )
+                    data["position_sources"] = {
+                        label: sum(r["lock"] and r["origin"] == label for r in losses)
+                        for label in diagnosis.ORIGINS
+                    }
                     data["diagnosis"] = evidence
                     group[
                         ("pictures_" if mono else "depth_")
@@ -232,6 +257,13 @@ def replay(source, exe, work):
                                 row["support"],
                                 *(round(x, 3) if np.isfinite(x) else "" for x in tail),
                                 int(ok),
+                                row["inliers"],
+                                round(row["match_area_pct"], 3),
+                                round(row["inlier_area_pct"], 3),
+                                *(
+                                    int(row["lock"] and row["origin"] == label)
+                                    for label in diagnosis.ORIGINS
+                                ),
                                 *(int(row["check"] == c) for c in CHECKS),
                             ]
                         )
@@ -245,7 +277,7 @@ def replay(source, exe, work):
 phase = "input"
 
 
-def run(kind, source, poses, dest):
+def run(kind, source, poses, dest, tracker):
     global phase
     import cv2
 
@@ -263,7 +295,7 @@ def run(kind, source, poses, dest):
         # No media is open or resident during compilation.
         phase = "build"
         compose.CACHE = work / "build"
-        exe = compose.build(compose.resolve("e24edbfc2"), compose.resolve("b0046a143"))
+        exe = compose.build(tracker_commit(tracker), compose.resolve("b0046a143"))
         budget(work)
         if kind == "own":
             phase = "input"
@@ -282,8 +314,10 @@ def main():
             os.dup2(null.fileno(), 1)
             os.dup2(null.fileno(), 2)
         try:
-            kind, source, poses, dest = json.load(sys.stdin)
-            result = run(kind, Path(source), Path(poses) if poses else None, Path(dest))
+            kind, tracker, source, poses, dest = json.load(sys.stdin)
+            result = run(
+                kind, Path(source), Path(poses) if poses else None, Path(dest), tracker
+            )
             require(numeric(result))
             output = json.dumps(result, allow_nan=False)
             code = 1 - result["passed"]
@@ -299,6 +333,9 @@ def main():
     parser.add_argument("--private", required=True, type=Path)
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--poses", type=Path)
+    parser.add_argument(
+        "--tracker", default=DEFAULT_TRACKER if kind == "own" else "e24edbfc2"
+    )
     opts = parser.parse_args(sys.argv[2:])
     if opts.list:
         require(opts.source is None and opts.poses is None)
@@ -308,7 +345,7 @@ def main():
     dest = opts.private
     require(not dest.is_symlink())
     dest = dest.resolve()
-    args = [kind]
+    args = [kind, tracker_commit(opts.tracker)]
     for path in (opts.source, opts.poses):
         if path:
             require(not path.is_symlink())

@@ -171,14 +171,14 @@ def evaluate(rec, mono, initial, trace, references):
     original_hull = faults.local_hull(initial)
     for name, opened, n, angle in policies(initial, near, mono, support):
         hull = original_hull if opened == initial else faults.local_hull(opened)
-        row = result[name] = dict(
-            free=len(opened),
-            lost=len(initial) - len(opened),
-            hull=len(hull),
-            hull_lost=len(original_hull) - len(hull),
-            views=n,
-            angle_deg=angle,
-        )
+        row = result[name] = {
+            "free": len(opened),
+            "lost": len(initial) - len(opened),
+            "hull": len(hull),
+            "hull_lost": len(original_hull) - len(hull),
+            "views": n,
+            "angle_deg": angle,
+        }
         for ref, (total, bad) in surface.items():
             remaining = opened & bad.keys()
             rivals = [
@@ -188,12 +188,12 @@ def evaluate(rec, mono, initial, trace, references):
                 for v, a in [support[cell]]
                 if n and v >= n and a is not None
             ]
-            row[ref] = dict(
-                wrong=len(remaining),
-                hull_wrong=len(hull & remaining),
-                surfaces=total,
-                wrong_surfaces=len({bad[c] for c in remaining}),
-                challengers=len(rivals),
-                gap_deg=round(angle - max(rivals), 5) if rivals else None,
-            )
+            row[ref] = {
+                "wrong": len(remaining),
+                "hull_wrong": len(hull & remaining),
+                "surfaces": total,
+                "wrong_surfaces": len({bad[c] for c in remaining}),
+                "challengers": len(rivals),
+                "gap_deg": round(angle - max(rivals), 5) if rivals else None,
+            }
     return result

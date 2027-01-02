@@ -128,7 +128,7 @@ def cell_vote(row, audit):
 def parse(log, trace, n, audit=None):
     meta = {}
     for row in trace:
-        if audit is not None and row[:2] in (b"k ", b"r ", b"v "):
+        if audit is not None and row[:2] in (b"k ", b"r ", b"v ", b"g "):
             tag, *vals = row.decode().split()
             audit.setdefault(tag, []).append(vals)
             continue

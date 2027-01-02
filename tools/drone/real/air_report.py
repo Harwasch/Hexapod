@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scipy.stats import beta
-from air_plan import CHOOSE, REPORT, CANDIDATES
+
+from air_plan import CANDIDATES, CHOOSE, REPORT
 
 
 def upper(k, n):
@@ -34,12 +35,12 @@ def table(lines, mono):
         gaps = [
             d["original"]["gap_deg"] for s, b, d in rows if d["original"]["challengers"]
         ]
-        row = result[name] = dict(
-            recordings=len(recs),
-            failed=len(failed),
-            gap=min(gaps, default=None),
-            recording_upper=upper(len(failed), len(recs)),
-        )
+        row = result[name] = {
+            "recordings": len(recs),
+            "failed": len(failed),
+            "gap": min(gaps, default=None),
+            "recording_upper": upper(len(failed), len(recs)),
+        }
         for split in (False, True):
             subset = [d for s, b, d in rows if b == split]
             data = row["blocks" if split else "prefix"] = {

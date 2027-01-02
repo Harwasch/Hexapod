@@ -11,6 +11,18 @@ def instrument(src):
         """if (std::getenv("REPLAY_TRACE")) std::fprintf(stderr,"k %zu\\n",points.size());
   if (points.size() < 12)""",
     )
+    # Preserve flow separately. It can carry points of either origin.
+    for marker, replacement in (
+        ("bool mapped = false", "bool replayFlow = false;\n  bool mapped = false"),
+        ("s.ephemeral = false;", "s.replayFlow = false;\n  s.ephemeral = false;"),
+        (
+            "error = std::max(error, s.spinError);",
+            "s.replayFlow = !found;\n  error = std::max(error, s.spinError);",
+        ),
+    ):
+        if text.count(marker) != 1:
+            raise ValueError("review tracker source probes")
+        text = text.replace(marker, replacement)
     a = text.index("DTResult dt_track(")
     b = text.index("return {fit.pose.ar()", a)
     body = text[a:b]
@@ -18,12 +30,36 @@ def instrument(src):
         "Image frame(l, y);",
         """Image frame(l, y);
   const bool tracing = std::getenv("REPLAY_TRACE");
+  auto replayArea = [&](const Matches &matches) {
+    unsigned long long occupied = 0;
+    for (const auto &m : matches) {
+      int x = int((m.pixel.x + .5) * 8 / frame.k.w);
+      int y = int((m.pixel.y + .5) * 6 / frame.k.h);
+      if (x >= 0 && x < 8 && y >= 0 && y < 6)
+        occupied |= 1ULL << (y * 8 + x);
+    }
+    return __builtin_popcountll(occupied);
+  };
   if (tracing) {
     auto corners = frame.corners();
-    size_t pairs = 0;
-    for (const auto &ref : s->spin)
-      pairs = std::max(pairs, associate(ref, corners).size());
-    std::fprintf(stderr, "r %.17g %zu %zu\\n",time,corners.size(),pairs);
+    Matches best;
+    for (const auto &ref : s->spin) {
+      auto matches = associate(ref, corners);
+      if (matches.size() > best.size()) best = std::move(matches);
+    }
+    std::fprintf(stderr, "r %.17g %zu %zu %d\\n",time,corners.size(),best.size(),replayArea(best));
+  }""",
+    )
+    marker = "auto fit = update(*s, frame, time, error, guess);"
+    if body.count(marker) != 1:
+        raise ValueError("review fit probe")
+    body = body.replace(
+        marker,
+        marker
+        + r"""
+  if (tracing) {
+    int origin = s->ephemeral ? 4 : s->mapped ? 2 : s->replayFlow ? 3 : 1;
+    std::fprintf(stderr,"g %.17g %d %d %d\n", time, fit.count(), replayArea(fit.inliers), origin);
   }""",
     )
     reasons = [
