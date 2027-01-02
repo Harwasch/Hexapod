@@ -28,15 +28,20 @@ def recorded(name, root):
     rec = tum.Recording(name, controls=True)
     with (BASE / f"{name}-joint.csv").open() as f:
         rows = list(csv.DictReader(f))
-    if name in CHECK:
+    table = root / f"swaps-{name}.csv"
+    if name in CHECK and table.exists():
+        with table.open() as f:
+            saved = list(csv.DictReader(f))
+        assert len(saved) == 20 and all(r["seq"] == name for r in saved)
+    elif name in CHECK:
         # Reuse this single decode for all predeclared interventions.
         from swaps import trial
 
-        rows = trial((root, name), rec)
-        with (root / f"swaps-{name}.csv").open("x") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        swaps = trial((root, name), rec)
+        with table.open("x") as f:
+            writer = csv.DictWriter(f, fieldnames=list(swaps[0]))
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(swaps)
     t = rec.times[rec.sample]
     assert np.allclose(t, [float(row["t"]) for row in rows], rtol=0, atol=1e-6)
     cover = np.array([float(row["covered"]) >= 0.2 for row in rows])
@@ -132,4 +137,13 @@ if __name__ == "__main__":
         batch(root, CHECK)
     else:
         assert (root / "all-views/dev.csv").exists()
+        if int(group) == 78 and not (root / "check.csv").exists():
+            # Resume the unmeasured channel after a completed swap pass.
+            # Never run a second optical pass or repeat interventions.
+            import report
+
+            assert all((root / f"swaps-{seq}.csv").exists() for seq in CHECK)
+            assert not any((root / f"{seq}.npz").exists() for seq in CHECK)
+            batch(root, CHECK)
+            report.main(root, "check")
         batch(root, range(int(group), int(sys.argv[3])))

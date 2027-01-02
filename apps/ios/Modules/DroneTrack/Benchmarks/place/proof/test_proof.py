@@ -216,3 +216,32 @@ class Tests(unittest.TestCase):
                     ^ (np.frombuffer(w, np.uint8)[64:] == 1)
                 )
             )
+
+    def test_resume_after_swaps(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import collect
+
+        fake = SimpleNamespace(
+            times=np.array([2.0]),
+            sample=np.array([0]),
+            pose=(np.zeros((1, 3)), R.identity(1), np.ones(1, bool)),
+            feed=None,
+            helpers=np.zeros((1, 9)),
+            intrinsics=lambda _: None,
+            keys={False: []},
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "1_room-joint.csv").write_text("t,covered\n2,.4\n")
+            with (
+                patch.object(collect, "BASE", root),
+                patch("tum.Recording", return_value=fake),
+                patch("swaps.trial", return_value=[{"seq": "1_room"}] * 20) as spy,
+            ):
+                for _ in range(2):
+                    self.assertTrue(collect.recorded("1_room", root)[3]["cover"][0])
+                spy.assert_called_once()
