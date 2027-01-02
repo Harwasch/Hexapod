@@ -1,6 +1,8 @@
 # Place search experiments
 
-Start from tracker e24edbfc2. Run `apps/ios/Modules/DroneTrack/Benchmarks/place/run-cost`
+See [results, versions and remaining failures](RESULTS.md) for the measured comparison.
+
+The original tracker is e24edbfc2. From this branch run `apps/ios/Modules/DroneTrack/Benchmarks/place/run-cost`
 at the repository root with the local real recording environment. This extracts
 only the two feed helpers from 74e7bade8. No downloads. Keep all results in
 `~/.cache/drone-scan/out/place`.
@@ -26,13 +28,13 @@ deterministic robust 2D–3D pose solver.
 Uncapped, up to 384 points per view. Thread CPU in ms, p95 per stage and for
 the complete pass. Stage percentiles need not add up.
 
-| Views | Points | Bytes | Extract | Search | Fit | Total |
-| ----: | -----: | ----: | ------: | -----: | --: | ----: |
-| 8 | 3043 | 535760 | 6.16 | 4.05 | 1.79 | 10.90 |
-| 26 | 9833 | 1731232 | 6.30 | 11.95 | 5.13 | 21.03 |
-| 47 | 17525 | 3085528 | 6.49 | 20.71 | 10.15 | 34.10 |
-| 72 | 26509 | 4667312 | 6.31 | 30.63 | 13.39 | 47.10 |
-| 79 | 28972 | 5100968 | 6.27 | 31.52 | 14.05 | 49.71 |
+| Views | Points |   Bytes | Extract | Search |   Fit | Total |
+| ----: | -----: | ------: | ------: | -----: | ----: | ----: |
+|     8 |   3043 |  535760 |    6.16 |   4.05 |  1.79 | 10.90 |
+|    26 |   9833 | 1731232 |    6.30 |  11.95 |  5.13 | 21.03 |
+|    47 |  17525 | 3085528 |    6.49 |  20.71 | 10.15 | 34.10 |
+|    72 |  26509 | 4667312 |    6.31 |  30.63 | 13.39 | 47.10 |
+|    79 |  28972 | 5100968 |    6.27 |  31.52 | 14.05 | 49.71 |
 
 iPhone **ESTIMATE** uses 3× desktop CPU time for both tracking and search,
 a stress assumption to allow for slower sustained execution and contention.
@@ -80,13 +82,13 @@ uses four hash tables over 128 byte bins and reflects the bins analytically.
 Capped at 4,096 descriptors spread over all scan views. Same cost method
 and CPU as above in a separate run. P95 thread CPU time in ms.
 
-| Views | Points | Bytes | Extract | Search | Fit | Total |
-| ----: | -----: | ----: | ------: | -----: | --: | ----: |
-| 8 | 3043 | 535760 | 5.82 | 3.47 | 1.41 | 9.94 |
-| 26 | 4082 | 719056 | 5.58 | 4.53 | 3.52 | 13.06 |
-| 47 | 4089 | 720792 | 4.97 | 5.17 | 4.62 | 13.72 |
-| 72 | 4032 | 711360 | 4.90 | 4.57 | 5.46 | 13.80 |
-| 79 | 4029 | 711000 | 4.81 | 4.33 | 5.13 | 13.16 |
+| Views | Points |  Bytes | Extract | Search |  Fit | Total |
+| ----: | -----: | -----: | ------: | -----: | ---: | ----: |
+|     8 |   3043 | 535760 |    5.82 |   3.47 | 1.41 |  9.94 |
+|    26 |   4082 | 719056 |    5.58 |   4.53 | 3.52 | 13.06 |
+|    47 |   4089 | 720792 |    4.97 |   5.17 | 4.62 | 13.72 |
+|    72 |   4032 | 711360 |    4.90 |   4.57 | 5.46 | 13.80 |
+|    79 |   4029 | 711000 |    4.81 |   4.33 | 5.13 | 13.16 |
 
 The two 8-view measurements run identical algorithms. Use the slower one
 for both candidates. In addition to about 40 ms of tracking, reserve 20 ms
@@ -98,11 +100,11 @@ the optical transfer or a phone running the entire pipeline.
 
 | Views | Full CPU ms | Capped CPU ms | Full service ms | Capped service ms |
 | ----: | ----------: | ------------: | --------------: | ----------------: |
-| 8 | 32.7 | 32.7 | 82 | 82 |
-| 26 | 63.1 | 39.2 | 158 | 98 |
-| 47 | 102.3 | 41.2 | 256 | 103 |
-| 72 | 141.3 | 41.4 | 353 | 103 |
-| 79 | 149.1 | 39.5 | 373 | 99 |
+|     8 |        32.7 |          32.7 |              82 |                82 |
+|    26 |        63.1 |          39.2 |             158 |                98 |
+|    47 |       102.3 |          41.2 |             256 |               103 |
+|    72 |       141.3 |          41.4 |             353 |               103 |
+|    79 |       149.1 |          39.5 |             373 |                99 |
 
 ## Reproduction
 
@@ -133,3 +135,25 @@ and `pads` are inner commands that must run inside the queue.
   scoring proxy only. Longest silence includes each missing picture through
   the next timestamp, with 100 ms at the end. Covered gaps break at every
   picture outside the fixed 20% overlap mask.
+
+### Simulator inputs
+
+Export `O=$HOME/.cache/drone-scan/out/place` and
+`B=apps/ios/Modules/DroneTrack/Benchmarks/place` at the repository root.
+Use `HEAVY_CPUS=4` and wrap each build or test command in
+`~/.cache/drone-scan/bin/compile timeout 1700`. No other simulations
+are needed.
+
+- `"$B/flight" NAME` stages the base and current tracker from Git, adds
+  reference columns to the long-flight test output, and runs only routes
+  0–7. With NAME equal to `gate` it reuses the existing baseline and runs
+  only the merged candidates. Compare completed CSVs with
+  `python3 "$B/flight.py" "$O"/NAME-{before,full,cap}`, replacing NAME
+  with the actual run label. The original long-flight assertions can
+  fail even when every usable lock is inside the limit.
+- For `"$B/pads"`, stage DroneKit and DroneTrack from e24edbfc2 under
+  `$O/base/apps/ios/Modules` with git archive. Build the baseline with
+  `MODULES="$O/base/apps/ios/Modules" "$B/replay" "$O/base-replay"`, copy
+  `$O/base-replay/.build/release/Replay` to `$O/before`, and build the
+  candidate via `"$B/replay" "$O/replay"`. Both consumers receive the
+  same simulated camera and packet stream.
