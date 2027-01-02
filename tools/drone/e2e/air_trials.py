@@ -19,6 +19,7 @@ SPEEDS = (0, 6, 12, 15, 17, 25, 35, 45)
 DEADLINE = 100
 ONSET = ("climb", "hover")
 TRACKER = "ea9853aa5"
+HISTORICAL = "b04fb824135145f3d33612762cc8d183f50578a8db4516a3679ee921319dede7"
 
 
 def inputs(speed, onset, gust):
@@ -47,7 +48,13 @@ def result(case):
             raise ValueError(f"Wrong {key} in {base}")
     r = json.loads((folder / "outcome.json").read_text())
     air = r["air"]
-    expected = {"sha256": assumptions.settings()["sha256"], "overrides": inputs(speed, onset, gust)}
+    # Reproduce the original trials after the indoor picture model changed.
+    old = refs["F"].startswith("809f7fc8e")
+    overrides = inputs(speed, onset, gust)
+    if not old:
+        overrides["legacy_picture"] = 1
+    expected = {"sha256": HISTORICAL if old else assumptions.settings()["sha256"],
+                "overrides": overrides}
     if (r["assumptions"] != expected or air["model"] != "through-touchdown-v1"
             or r["seed"] != home or r["requestedSeconds"] != 30 or r["readings"] != "realistic"
             or r.get("ceiling") != (ceilings.label(arm) if arm != "real" else None)
@@ -90,7 +97,7 @@ def fly(root, guard, onset, budget):
             elif not link.samefile(dest / name):
                 raise ValueError(f"Mixed builds in {base}")
         path = base / "inputs.json"
-        expected = inputs(speed, onset, gust)
+        expected = inputs(speed, onset, gust) | {"legacy_picture": 1}
         if path.exists() and json.loads(path.read_text()) != expected:
             raise ValueError(f"Input mismatch in {base}")
         path.write_text(json.dumps(expected))

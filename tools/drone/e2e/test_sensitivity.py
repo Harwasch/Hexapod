@@ -110,3 +110,23 @@ def test_report_names_early_descent_and_keeps_cutoff_separate():
     assert "45.40 s, landed" in sensitivity.flight_label(data)
     assert "cutoff" in sensitivity.flight_label(data | dict(landed=False))
     assert "no launch" in sensitivity.flight_label(data | dict(landed=False, launched=False))
+
+
+def test_historical_proof_selects_the_old_picture_path(tmp_path):
+    import check_defaults
+    options = sensitivity.treatments(True)["legacy-picture"]
+    assert options == {"legacy_picture": 1}
+    old, new = tmp_path / "then", tmp_path / "now"
+    for path in (old, new):
+        path.mkdir()
+        (path / "exit").write_text("0")
+        for name in ("ticks.jsonl", "score-poses.json", "score-motion.json"):
+            (path / name).write_bytes(b"reference")
+    record = dict(sha256=assumptions.settings()["sha256"], overrides=options)
+    (old / "outcome.json").write_text('{"contact":false}')
+    (new / "outcome.json").write_text(json.dumps(
+        dict(air={"airborneSeconds": 2}, assumptions=record, contact=False),
+        sort_keys=True, separators=(",", ":")))
+    check_defaults.compare(old, new, legacy_picture=True)
+    with pytest.raises(ValueError, match="Unexpected calibration"):
+        check_defaults.compare(old, new)

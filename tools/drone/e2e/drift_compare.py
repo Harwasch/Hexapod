@@ -38,7 +38,7 @@ def fly(root, guard, seconds):
                     elif not link.samefile(dest / filename):
                         raise ValueError(f"Mixed builds in {base}")
                 inputs = base / "inputs.json"
-                inputs.write_text(json.dumps({"wind": speed, "legacy_air": 1}))
+                inputs.write_text(json.dumps({"wind": speed, "legacy_air": 1, "legacy_picture": 1}))
                 for site in ("homes:1", "homes:4"):
                     job = pool.submit(batch.fly, base, site, seconds, scan_person="follow",
                                       land_person="none", ceiling=ceiling, inputs=inputs,
@@ -100,6 +100,7 @@ def measure(folder, arm, site, guard, seconds, speed):
         if outcome["air"]["model"] != "legacy-flying-only":
             raise ValueError("Use air_trials.py for through-touchdown results")
         treatment["legacy_air"] = 1
+        treatment["legacy_picture"] = 1
     row = sensitivity.observe(folder, site, arm, "wind", treatment)
     if (outcome["requestedSeconds"] != seconds or outcome["seed"] != int(site.split(":")[1])
             or outcome["readings"] != "realistic"):

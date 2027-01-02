@@ -17,7 +17,7 @@ import sensitivity
 BEFORE = "9e85b3b3e"
 
 
-def compare(old, new):
+def compare(old, new, *, legacy_picture=False):
     for folder in (old, new):
         if exits.code(folder) != 0:
             raise ValueError(f"Pilot failed {folder}")
@@ -26,13 +26,14 @@ def compare(old, new):
             raise ValueError(f"Different {name} in {new}")
     outcome = (new / "outcome.json").read_bytes()
     record = json.loads(outcome)["assumptions"]
-    if record != {"overrides": {}, "sha256": assumptions.settings()["sha256"]}:
+    expected = {"legacy_picture": 1} if legacy_picture else {}
+    if record != {"overrides": expected, "sha256": assumptions.settings()["sha256"]}:
         raise ValueError(f"Unexpected calibration in {new}")
     # Only the added flat flight diagnostics and inventory are absent from
     # the historical pilot. The original contact and landing values remain.
     outcome = re.sub(rb'"air":\{[^{}]*\},', b"", outcome, count=1)
     without, count = re.subn(
-        rb'"assumptions":\{"overrides":\{\},"sha256":"[a-f0-9]{64}"\},', b"", outcome
+        rb'"assumptions":\{"overrides":\{(?:"legacy_picture":1)?\},"sha256":"[a-f0-9]{64}"\},', b"", outcome
     )
     if count != 1 or without != (old / "outcome.json").read_bytes():
         raise ValueError(f"Different outcomes in {new}")
@@ -71,7 +72,7 @@ for n in (1,4):
                 cwd=work, check=True, env=dict(os.environ, PYTHONPATH=str(before), GIT_DIR=git),
             )
             for name in ("homes-1", "homes-4"):
-                compare(out / name, root / "default" / arm / name)
+                compare(out / name, root / "legacy-picture" / arm / name, legacy_picture=True)
                 print("Same tick, pose, motion and prior outcome bytes", name, arm, flush=True)
 
 

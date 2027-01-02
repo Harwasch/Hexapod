@@ -26,6 +26,7 @@ def treatments(proof=False):
     single = {k: {k: v} for k, v in worst.items() if not proof or k in PROOF}
     return {
         "default": {},
+        "legacy-picture": {"legacy_picture": 1},
         **single,
         "closed-room": {"wind": rows["closed_room"]["value"]},
         "all": worst,
