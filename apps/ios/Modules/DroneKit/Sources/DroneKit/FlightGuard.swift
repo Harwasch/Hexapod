@@ -140,7 +140,7 @@ public struct FlightGuardCore: Sendable {
   private var standAt: SIMD3<Double>?
   private var quietFrom = -Double.infinity
   private var offSince: Double?
-  private var tight: (time: Double, off: Double)?
+  private var tight: (time: Double, off: Double, place: SIMD3<Double>)?
   /// No way down fits any more. Since when it fits again, and whether this
   /// alone made the emergency or the landing.
   private var noRoom = false
@@ -182,6 +182,10 @@ public struct FlightGuardCore: Sendable {
   private var checked = false
   var blindCharge: Double { blind.most }
   func placeSure(at time: Double) -> Bool { places.confirms(at: time) }
+  /// For the attacks: what is charged, and what the two checks believe.
+  private(set) var auditUnseen = 0.0
+  var auditDrift: SIMD3<Double> { wander.drift }
+  var auditLeap: Bool { witness.leap != nil }
   private var climbs = PadClimbs()
   private var lastCommandSpeed = 0.0
   // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
@@ -540,11 +544,10 @@ public struct FlightGuardCore: Sendable {
     }
     if flying, let far = witness.carried, let start,
       far > Self.draught * (time - start) + 0.1 + min(0.15, 3 * pose.error) { overdrawn = true }
-    // Places from before a leap are no drift, and no air flown through.
+    // A leap is no drift, and no air flown through. The wind from before it
+    // still blows.
     if flying, witness.leapt {
-      let old = wander
-      wander = ProvedDrift()
-      (wander.command, wander.leaning) = (old.command, old.leaning)
+      wander.shift(witness.jump)
       flown = FlownAir()
     }
     if flying, let gap = witness.owed {
@@ -660,6 +663,7 @@ public struct FlightGuardCore: Sendable {
     // every side, so one later lost frame does not start from an old proof.
     // A leap counts from its first moment, refused or not.
     let unseen = max(blind.most(adding: -(witness.leap?.gap ?? .zero)), placeLimit)
+    auditUnseen = unseen
     // Proofs need another view. Ask for one before the charge runs out.
     let scan = profile.simulated && places.offered && flying && !coarse && candidate && !emergency
       && (!acceptedPose || leant || blind.most > placeLimit + 0.1 || slowSum.speed != .zero)
@@ -850,26 +854,30 @@ public struct FlightGuardCore: Sendable {
     // A landing cannot steer. Whatever carries the aircraft now also carries it
     // on the way down, so that way must still fit from the last place it was
     // seen at. Time without a place counts in full, short fixes do not restart
-    // it. One check for every state that stands still, at any distance. Half a
+    // it. One check for every state, at any distance, in flight as well. Half a
     // second of evidence is part of the sum, and more of it while even a later
-    // LAND would fit. A hold that wins ground may go on.
+    // LAND would fit. A hold or a step that wins ground may go on.
     var late = false
-    if watched, time >= quietFrom, let last = wander.last, let h = t.height, h.isFinite {
+    let moving = time < quietFrom
+    if watched, let last = wander.last, let h = t.height, h.isFinite {
+      let drift = moving ? wander.pushed : wander.drift
       func fits(_ wait: Double) -> Bool {
-        fitsDown(from: last.position, drift: wander.drift, after: time - last.time + wait + Self.landStart,
+        fitsDown(from: last.position, drift: drift, after: time - last.time + wait + Self.landStart,
           height: max(0, h) + readings.heightError, error: last.error, blind: unseen, space: space)
       }
       if fits(0.5) {
         tight = nil
-        roomSince = roomSince ?? time
+        // Only standing still proves that it fits again.
+        roomSince = moving ? nil : roomSince ?? time
       } else {
         roomSince = nil
         if let since = tight, time - since.time >= 0.5 {
           if !fits(0.1) {
-            late = !(leant && off.map { $0 < since.off - 0.01 } == true)
-            tight = (time, off ?? 0)
+            let won = moving && ((last.position - since.place) * drift).sum() < -0.01 * drift.length
+            late = !(won || leant && off.map { $0 < since.off - 0.01 } == true)
+            tight = (time, off ?? 0, last.position)
           }
-        } else if tight == nil { tight = (time, off ?? 0) }
+        } else if tight == nil { tight = (time, off ?? 0, last.position) }
       }
     } else { (tight, roomSince) = (nil, nil) }
     let strayed = live && offSince.map { placed || time - $0 >= 0.5 } == true
@@ -1174,6 +1182,18 @@ public struct FlightGuardCore: Sendable {
     let free = travel(requested, limit)
     var blocked = !mapCeiling.isFinite || cap <= 0 || free <= 0
     if coarse && (velocity.y < 0 || turning) { blocked = true }
+    // No step after which the way down no longer fits, with the second it may
+    // take to notice that. Stopping costs no room then. A step that wins ground
+    // against the wind may always go on.
+    func lands(after step: SIMD3<Double>) -> Bool {
+      guard profile.simulated, flying, !coarse, let last = wander.last else { return true }
+      let wind = wander.pushed, push = (step * wind).sum()
+      guard wind != .zero, push > -(wind * wind).sum() else { return true }
+      return fitsDown(from: last.position, drift: wind, after: age + 1 + Self.landStart,
+        height: max(0, altitude) + readings.heightError, error: last.error, blind: unseen, space: space,
+        ahead: step * (reaction + step.length / (2 * brake)))
+    }
+    if speed > 0, !launching, !lands(after: direction * min(speed, cap)) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
       !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
     for actual in measured {
@@ -1584,12 +1604,14 @@ public struct FlightGuardCore: Sendable {
   /// counts. Unproved air closes a height. Straight below it does not: there
   /// the drift takes nothing away, and coming down sooner proves no more.
   private func fitsDown(from p: SIMD3<Double>, drift: SIMD3<Double>, after: Double, height: Double,
-    error: Double, blind: Double, space: any FreeSpace) -> Bool {
+    error: Double, blind: Double, space: any FreeSpace, ahead: SIMD3<Double> = .zero) -> Bool {
     let pace = drift.length
     guard pace > 0 else { return true }
+    // It may stop anywhere on the rest of its step. One box holds all of it.
+    let p = p + SIMD3(ahead.x / 2, 0, ahead.z / 2)
     let along = drift / pace
     let maps = [holdProof?.map, space].compactMap { $0 }, areas = [holdProof?.boundary, boundary].compactMap { $0 }
-    let e = profile.halfExtents, aside = SIMD3(blind, 0, blind)
+    let e = profile.halfExtents, aside = SIMD3(blind + abs(ahead.x) / 2, 0, blind + abs(ahead.z) / 2)
     let wide = SIMD3(repeating: e.length + 0.08 + error) + aside
     // Where the margins are closed already, ask for the body and its error.
     let body = SIMD3(hypot(e.x, e.z), e.y, hypot(e.x, e.z)) + SIMD3(repeating: error) + aside
@@ -2222,6 +2244,10 @@ struct ProvedDrift: Sendable {
     let (a, b) = (trail[i], trail[i + 1]), part = (at - a.time) / (b.time - a.time)
     return (a.steered + (b.steered - a.steered) * part, a.asked + (b.asked - a.asked) * part)
   }
+  /// The camera leapt by this, known as well as a second of readings tells.
+  mutating func shift(_ jump: SIMD3<Double>) {
+    places = places.map { ($0.time, $0.position + jump, $0.error + 0.07, $0.own, $0.reach) }
+  }
   /// `age` is how old the picture is that gave the place.
   mutating func add(_ time: Double, _ p: SIMD3<Double>, error: Double, age: Double = 0) {
     guard time > (places.last?.time ?? -.infinity) else { return }
@@ -2243,7 +2269,11 @@ struct ProvedDrift: Sendable {
   /// The pair that proves the most drift sets the bound, because an older calm
   /// may fit too and would hide a wind that has just begun. Zero unless the
   /// errors cannot explain the travel.
-  var drift: SIMD3<Double> {
+  var drift: SIMD3<Double> { speed(steps: false) }
+  /// The same in flight, where the steps are under way: they count as flown,
+  /// within the scale error. What is left over is the wind.
+  var pushed: SIMD3<Double> { speed(steps: true) }
+  private func speed(steps: Bool) -> SIMD3<Double> {
     guard let last = places.last else { return .zero }
     var out = SIMD3<Double>.zero
     for i in [0, 2] {
@@ -2253,7 +2283,8 @@ struct ProvedDrift: Sendable {
         var least = Double.infinity, most = -Double.infinity, leant = 0.0
         let reach = Int((max(last.reach, old.reach) / 0.05).rounded(.up))
         for (new, was) in zip(last.own, old.own).prefix(reach + 1) {
-          let own = new.steered[i] - was.steered[i], step = new.asked[i] - was.asked[i]
+          let step = steps ? 0 : new.asked[i] - was.asked[i]
+          let own = new.steered[i] - was.steered[i] + (steps ? new.asked[i] - was.asked[i] : 0)
           (least, most) = (min(least, own + min(0, step)), max(most, own + max(0, step)))
           leant = max(leant, abs(own))
         }
@@ -2419,6 +2450,8 @@ private struct MotionWitness: Sendable {
   private(set) var leap: (time: Double, gap: SIMD3<Double>)?
   /// It leapt, or came back, with this fix.
   private(set) var leapt = false
+  /// How far, as the last second showed it.
+  private(set) var jump = SIMD3<Double>.zero
   /// A leap that now agrees with the controller by drift alone.
   private(set) var owed: SIMD3<Double>?
   /// The controller's own way sideways since lift-off, where no stick acts,
@@ -2540,7 +2573,7 @@ private struct MotionWitness: Sendable {
         rejected = true
         if !coarse {
           if leap != nil || grown.length > 0.07 {
-            leapt = leap == nil
+            (leapt, jump) = (leap == nil, grown)
             // Real drift may shorten what is left of it. Keep the longest.
             let longest = [aligned - position, leap?.gap ?? grown].max { $0.length < $1.length }
             leap = (leap?.time ?? pose.time, longest ?? grown)
@@ -2565,7 +2598,7 @@ private struct MotionWitness: Sendable {
       if let old = leap {
         // Only a leap back, or a short one, ends it. Real drift that brings
         // the refused camera back into reach leaves all of it owed.
-        if pose.time - old.time < 1.2 || (grown + old.gap).length <= tolerance { leapt = true } else { owed = old.gap }
+        if pose.time - old.time < 1.2 || (grown + old.gap).length <= tolerance { (leapt, jump) = (true, -old.gap) } else { owed = old.gap }
         leap = nil
       }
       // Both sensors must report progress before refreshing the reference.

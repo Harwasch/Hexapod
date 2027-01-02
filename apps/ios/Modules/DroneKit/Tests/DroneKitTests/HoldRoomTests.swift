@@ -886,9 +886,9 @@ private struct Pause {
       if what != "ground" { far = widest }
       #expect(far < 1.5 - 0.1, "\(what) wind \(wind) gap \(gap): touched at \(far)")
       if gap == 0 { best = far }
-      // In a draught a leap of 10 cm can hide inside the 9 cm that the check
-      // of the place lets pass. The fixed margins have to hold those.
-      #expect(far <= best + (wind > 0 && gap == 0.1 ? 0.11 : 0.02), "\(what) wind \(wind) twin \(twin) gap \(gap): \(far) instead of \(best)")
+      // After a leap the place is proved anew: up to 4 s further in the draught.
+      // And 10 cm can hide inside the 9 cm that the check of the place lets pass.
+      #expect(far <= best + 0.02 + 4 * wind + (wind > 0 && gap == 0.1 ? 0.11 : 0), "\(what) wind \(wind) twin \(twin) gap \(gap): \(far) instead of \(best)")
     }
     #expect(best > 0.5, "\(what): \(best)")
   } }
