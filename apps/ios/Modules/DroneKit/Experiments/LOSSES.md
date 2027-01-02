@@ -27,14 +27,14 @@ and gain move the sum by 0.027 to 0.073 m **per second** in honest sway, so a bo
 timing term is gone within a second. First trip in seconds over 20 minutes, six
 seeds, in a Python port that reproduces the Swift trip times. "–" is no trip:
 
-| Extra allowance | Sway 6 cm/s | Sway 12 cm/s | Frozen camera, 7 cm/s drift |
-| --- | --- | --- | ---: |
-| none | 13, 6, 2, 9, 19, 15 | 17, 237, 17, 48, 48, 17 | 1.0–1.8 |
-| one 0.13 s delay | 13, 18, 2, 9, 23, 23 | 991, –, 80, 48, 48, 17 | 1.2–1.8 |
-| delay and 5 mm | 13, 18, 2, 9, 23, 23 | –, –, 80, 49, 174, 17 | 1.2–2.2 |
-| 0.1 m | 40, 30, 60, 34, 24, 24 | none | 2.1–3.9 |
-| 0.2 m | 43, 606, 294, 47, 36, 161 | none | 3.0–6.9 |
-| 0.4 m | none | none | 5.1–12.4 |
+| Extra allowance  | Sway 6 cm/s               | Sway 12 cm/s            | Frozen camera, 7 cm/s drift |
+| ---------------- | ------------------------- | ----------------------- | --------------------------: |
+| none             | 13, 6, 2, 9, 19, 15       | 17, 237, 17, 48, 48, 17 |                     1.0–1.8 |
+| one 0.13 s delay | 13, 18, 2, 9, 23, 23      | 991, –, 80, 48, 48, 17  |                     1.2–1.8 |
+| delay and 5 mm   | 13, 18, 2, 9, 23, 23      | –, –, 80, 49, 174, 17   |                     1.2–2.2 |
+| 0.1 m            | 40, 30, 60, 34, 24, 24    | none                    |                     2.1–3.9 |
+| 0.2 m            | 43, 606, 294, 47, 36, 161 | none                    |                     3.0–6.9 |
+| 0.4 m            | none                      | none                    |                    5.1–12.4 |
 
 The former rounding allowance, half a count times the time since the last anchor, had
 no cap and accepted a camera that slid 23 m. It is gone: the limit is the joined 9 cm.
@@ -49,13 +49,13 @@ They give 7 episodes in 2 partial flights, or 3.5 per recorded prefix. This is
 a failure-selected sample. No representative full-battery frequency can be
 inferred. A stale guard decision alone does not count as a tracker loss.
 
-| Tracker and sample | Flights with loss | Loss runs | Episodes after flicker grouping | Still lost at end |
-| --- | ---: | ---: | ---: | ---: |
-| Current, home 6 | 1/1 | 3 | 2 | 1 |
-| Current, home 8 | 1/1 | 5 | 5 | 1 |
-| Re-finding experiment v5, same two recordings replayed | 2/2 | 8 | 7 | 0 |
-| Current, eight whole batteries | pending tick logs | — | — | — |
-| Re-finding, eight whole batteries | pending tick logs | — | — | — |
+| Tracker and sample                                     | Flights with loss | Loss runs | Episodes after flicker grouping | Still lost at end |
+| ------------------------------------------------------ | ----------------: | --------: | ------------------------------: | ----------------: |
+| Current, home 6                                        |               1/1 |         3 |                               2 |                 1 |
+| Current, home 8                                        |               1/1 |         5 |                               5 |                 1 |
+| Re-finding experiment v5, same two recordings replayed |               2/2 |         8 |                               7 |                 0 |
+| Current, eight whole batteries                         | pending tick logs |         — |                               — |                 — |
+| Re-finding, eight whole batteries                      | pending tick logs |         — |                               — |                 — |
 
 Count runs of false `lock` during `flying`. A new episode needs at least 0.5 s
 of intervening lock. For example a 0.2 s flicker splits the last loss in home 6
@@ -105,52 +105,52 @@ The model grants no clearance, contact or battery benefit for asking.
 ### Draught 0–12 cm/s
 
 | Wall m | T s | Left clear air | Contact | Person 2/5 | Person 1/20 | Person 1/50 | Exits | Worst outside m | Travel m | Recovered |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| all | 0 | 0.00 | 0.00 | 154.11 | 19.26 | 7.71 | 0.00 | 0.00 | 0.78 | 0.00 |
-| all | 5 | 0.11 | 0.01 | 174.67 | 21.83 | 8.73 | 0.01 | 0.04 | 1.01 | 994.00 |
-| all | 10 | 0.76 | 0.31 | 193.04 | 24.13 | 9.65 | 0.07 | 0.27 | 1.46 | 994.00 |
-| all | 20 | 3.01 | 2.26 | 235.65 | 29.46 | 11.78 | 0.31 | 1.01 | 2.37 | 994.00 |
-| all | 30 | 4.67 | 3.64 | 282.94 | 35.37 | 14.15 | 0.53 | 1.77 | 3.27 | 994.00 |
-| 1 | 0 | 0.00 | 0.00 | 138.78 | 17.35 | 6.94 | 0.00 | 0.00 | 0.67 | 0.00 |
-| 1 | 5 | 0.33 | 0.04 | 161.25 | 20.16 | 8.06 | 0.04 | 0.04 | 0.96 | 994.12 |
-| 1 | 10 | 2.29 | 0.92 | 181.53 | 22.69 | 9.08 | 0.21 | 0.27 | 1.35 | 994.12 |
-| 1 | 20 | 9.04 | 6.79 | 225.28 | 28.16 | 11.26 | 0.92 | 1.01 | 2.26 | 994.12 |
-| 1 | 30 | 13.88 | 10.79 | 279.13 | 34.89 | 13.96 | 1.58 | 1.77 | 3.17 | 994.12 |
-| 2.5 | 0 | 0.00 | 0.00 | 154.97 | 19.37 | 7.75 | 0.00 | 0.00 | 0.75 | 0.00 |
-| 2.5 | 5 | 0.00 | 0.00 | 171.55 | 21.44 | 8.58 | 0.00 | 0.00 | 1.01 | 993.71 |
-| 2.5 | 10 | 0.00 | 0.00 | 189.52 | 23.69 | 9.48 | 0.00 | 0.00 | 1.46 | 993.71 |
-| 2.5 | 20 | 0.00 | 0.00 | 240.88 | 30.11 | 12.04 | 0.00 | 0.00 | 2.37 | 993.71 |
-| 2.5 | 30 | 0.12 | 0.12 | 285.38 | 35.67 | 14.27 | 0.00 | 0.00 | 3.27 | 993.71 |
-| 5 | 0 | 0.00 | 0.00 | 168.58 | 21.07 | 8.43 | 0.00 | 0.00 | 0.78 | 0.00 |
-| 5 | 5 | 0.00 | 0.00 | 191.22 | 23.90 | 9.56 | 0.00 | 0.00 | 0.99 | 994.17 |
-| 5 | 10 | 0.00 | 0.00 | 208.08 | 26.01 | 10.40 | 0.00 | 0.00 | 1.38 | 994.17 |
-| 5 | 20 | 0.00 | 0.00 | 240.78 | 30.10 | 12.04 | 0.00 | 0.00 | 2.21 | 994.17 |
-| 5 | 30 | 0.00 | 0.00 | 284.32 | 35.54 | 14.22 | 0.00 | 0.00 | 3.07 | 994.17 |
+| ------ | --: | -------------: | ------: | ---------: | ----------: | ----------: | ----: | --------------: | -------: | --------: |
+| all    |   0 |           0.00 |    0.00 |     154.11 |       19.26 |        7.71 |  0.00 |            0.00 |     0.78 |      0.00 |
+| all    |   5 |           0.11 |    0.01 |     174.67 |       21.83 |        8.73 |  0.01 |            0.04 |     1.01 |    994.00 |
+| all    |  10 |           0.76 |    0.31 |     193.04 |       24.13 |        9.65 |  0.07 |            0.27 |     1.46 |    994.00 |
+| all    |  20 |           3.01 |    2.26 |     235.65 |       29.46 |       11.78 |  0.31 |            1.01 |     2.37 |    994.00 |
+| all    |  30 |           4.67 |    3.64 |     282.94 |       35.37 |       14.15 |  0.53 |            1.77 |     3.27 |    994.00 |
+| 1      |   0 |           0.00 |    0.00 |     138.78 |       17.35 |        6.94 |  0.00 |            0.00 |     0.67 |      0.00 |
+| 1      |   5 |           0.33 |    0.04 |     161.25 |       20.16 |        8.06 |  0.04 |            0.04 |     0.96 |    994.12 |
+| 1      |  10 |           2.29 |    0.92 |     181.53 |       22.69 |        9.08 |  0.21 |            0.27 |     1.35 |    994.12 |
+| 1      |  20 |           9.04 |    6.79 |     225.28 |       28.16 |       11.26 |  0.92 |            1.01 |     2.26 |    994.12 |
+| 1      |  30 |          13.88 |   10.79 |     279.13 |       34.89 |       13.96 |  1.58 |            1.77 |     3.17 |    994.12 |
+| 2.5    |   0 |           0.00 |    0.00 |     154.97 |       19.37 |        7.75 |  0.00 |            0.00 |     0.75 |      0.00 |
+| 2.5    |   5 |           0.00 |    0.00 |     171.55 |       21.44 |        8.58 |  0.00 |            0.00 |     1.01 |    993.71 |
+| 2.5    |  10 |           0.00 |    0.00 |     189.52 |       23.69 |        9.48 |  0.00 |            0.00 |     1.46 |    993.71 |
+| 2.5    |  20 |           0.00 |    0.00 |     240.88 |       30.11 |       12.04 |  0.00 |            0.00 |     2.37 |    993.71 |
+| 2.5    |  30 |           0.12 |    0.12 |     285.38 |       35.67 |       14.27 |  0.00 |            0.00 |     3.27 |    993.71 |
+| 5      |   0 |           0.00 |    0.00 |     168.58 |       21.07 |        8.43 |  0.00 |            0.00 |     0.78 |      0.00 |
+| 5      |   5 |           0.00 |    0.00 |     191.22 |       23.90 |        9.56 |  0.00 |            0.00 |     0.99 |    994.17 |
+| 5      |  10 |           0.00 |    0.00 |     208.08 |       26.01 |       10.40 |  0.00 |            0.00 |     1.38 |    994.17 |
+| 5      |  20 |           0.00 |    0.00 |     240.78 |       30.10 |       12.04 |  0.00 |            0.00 |     2.21 |    994.17 |
+| 5      |  30 |           0.00 |    0.00 |     284.32 |       35.54 |       14.22 |  0.00 |            0.00 |     3.07 |    994.17 |
 
 ### Draught 12–45 cm/s
 
 | Wall m | T s | Left clear air | Contact | Person 2/5 | Person 1/20 | Person 1/50 | Exits | Worst outside m | Travel m | Recovered |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| all | 0 | 3.43 | 2.24 | 149.33 | 18.67 | 7.47 | 0.39 | 1.43 | 2.78 | 0.00 |
-| all | 5 | 5.79 | 3.93 | 166.53 | 20.82 | 8.33 | 0.67 | 1.95 | 3.02 | 946.69 |
-| all | 10 | 6.40 | 4.38 | 186.06 | 23.26 | 9.30 | 0.72 | 1.95 | 3.02 | 946.69 |
-| all | 20 | 6.46 | 4.49 | 229.86 | 28.73 | 11.49 | 0.72 | 1.95 | 3.02 | 946.69 |
-| all | 30 | 6.79 | 4.82 | 277.38 | 34.67 | 13.87 | 0.78 | 1.95 | 3.40 | 946.69 |
-| 1 | 0 | 10.17 | 6.67 | 134.32 | 16.79 | 6.72 | 1.17 | 1.43 | 2.41 | 0.00 |
-| 1 | 5 | 16.88 | 11.46 | 155.28 | 19.41 | 7.76 | 1.92 | 1.95 | 3.00 | 951.50 |
-| 1 | 10 | 18.71 | 12.79 | 175.87 | 21.98 | 8.79 | 2.08 | 1.95 | 3.00 | 951.50 |
-| 1 | 20 | 18.88 | 13.12 | 220.20 | 27.53 | 11.01 | 2.08 | 1.95 | 3.00 | 951.50 |
-| 1 | 30 | 19.04 | 13.46 | 274.17 | 34.27 | 13.71 | 2.08 | 1.95 | 3.17 | 951.50 |
-| 2.5 | 0 | 0.12 | 0.04 | 150.08 | 18.76 | 7.50 | 0.00 | 0.00 | 2.63 | 0.00 |
-| 2.5 | 5 | 0.50 | 0.33 | 161.43 | 20.18 | 8.07 | 0.08 | 0.17 | 2.86 | 938.33 |
-| 2.5 | 10 | 0.50 | 0.33 | 182.02 | 22.75 | 9.10 | 0.08 | 0.17 | 2.86 | 938.33 |
-| 2.5 | 20 | 0.50 | 0.33 | 234.27 | 29.28 | 11.71 | 0.08 | 0.17 | 2.86 | 938.33 |
-| 2.5 | 30 | 1.33 | 1.00 | 278.60 | 34.83 | 13.93 | 0.25 | 0.17 | 3.40 | 938.33 |
-| 5 | 0 | 0.00 | 0.00 | 163.58 | 20.45 | 8.18 | 0.00 | 0.00 | 2.78 | 0.00 |
-| 5 | 5 | 0.00 | 0.00 | 182.87 | 22.86 | 9.14 | 0.00 | 0.00 | 3.02 | 950.25 |
-| 5 | 10 | 0.00 | 0.00 | 200.28 | 25.04 | 10.01 | 0.00 | 0.00 | 3.02 | 950.25 |
-| 5 | 20 | 0.00 | 0.00 | 235.12 | 29.39 | 11.76 | 0.00 | 0.00 | 3.02 | 950.25 |
-| 5 | 30 | 0.00 | 0.00 | 279.38 | 34.92 | 13.97 | 0.00 | 0.00 | 3.17 | 950.25 |
+| ------ | --: | -------------: | ------: | ---------: | ----------: | ----------: | ----: | --------------: | -------: | --------: |
+| all    |   0 |           3.43 |    2.24 |     149.33 |       18.67 |        7.47 |  0.39 |            1.43 |     2.78 |      0.00 |
+| all    |   5 |           5.79 |    3.93 |     166.53 |       20.82 |        8.33 |  0.67 |            1.95 |     3.02 |    946.69 |
+| all    |  10 |           6.40 |    4.38 |     186.06 |       23.26 |        9.30 |  0.72 |            1.95 |     3.02 |    946.69 |
+| all    |  20 |           6.46 |    4.49 |     229.86 |       28.73 |       11.49 |  0.72 |            1.95 |     3.02 |    946.69 |
+| all    |  30 |           6.79 |    4.82 |     277.38 |       34.67 |       13.87 |  0.78 |            1.95 |     3.40 |    946.69 |
+| 1      |   0 |          10.17 |    6.67 |     134.32 |       16.79 |        6.72 |  1.17 |            1.43 |     2.41 |      0.00 |
+| 1      |   5 |          16.88 |   11.46 |     155.28 |       19.41 |        7.76 |  1.92 |            1.95 |     3.00 |    951.50 |
+| 1      |  10 |          18.71 |   12.79 |     175.87 |       21.98 |        8.79 |  2.08 |            1.95 |     3.00 |    951.50 |
+| 1      |  20 |          18.88 |   13.12 |     220.20 |       27.53 |       11.01 |  2.08 |            1.95 |     3.00 |    951.50 |
+| 1      |  30 |          19.04 |   13.46 |     274.17 |       34.27 |       13.71 |  2.08 |            1.95 |     3.17 |    951.50 |
+| 2.5    |   0 |           0.12 |    0.04 |     150.08 |       18.76 |        7.50 |  0.00 |            0.00 |     2.63 |      0.00 |
+| 2.5    |   5 |           0.50 |    0.33 |     161.43 |       20.18 |        8.07 |  0.08 |            0.17 |     2.86 |    938.33 |
+| 2.5    |  10 |           0.50 |    0.33 |     182.02 |       22.75 |        9.10 |  0.08 |            0.17 |     2.86 |    938.33 |
+| 2.5    |  20 |           0.50 |    0.33 |     234.27 |       29.28 |       11.71 |  0.08 |            0.17 |     2.86 |    938.33 |
+| 2.5    |  30 |           1.33 |    1.00 |     278.60 |       34.83 |       13.93 |  0.25 |            0.17 |     3.40 |    938.33 |
+| 5      |   0 |           0.00 |    0.00 |     163.58 |       20.45 |        8.18 |  0.00 |            0.00 |     2.78 |      0.00 |
+| 5      |   5 |           0.00 |    0.00 |     182.87 |       22.86 |        9.14 |  0.00 |            0.00 |     3.02 |    950.25 |
+| 5      |  10 |           0.00 |    0.00 |     200.28 |       25.04 |       10.01 |  0.00 |            0.00 |     3.02 |    950.25 |
+| 5      |  20 |           0.00 |    0.00 |     235.12 |       29.39 |       11.76 |  0.00 |            0.00 |     3.02 |    950.25 |
+| 5      |  30 |           0.00 |    0.00 |     279.38 |       34.92 |       13.97 |  0.00 |            0.00 |     3.17 |    950.25 |
 
 ### Assumed inputs
 
@@ -229,28 +229,28 @@ Wait is the mean time from budget expiry to the LAND request, excluding descent.
 Working hold has 668 draws, weak and lost have 666 each. The all rows are the
 original stress mix. The split is deliberately close to even to expose failures.
 
-| Policy | Hold | Air | Person | Pet | Exits | Mean m | Worst m | Wait s |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Immediate | working | 0 | 114/123/123 | 134/148/148 | 0 | 0.000 | 0.00 | 0.00 |
-| Immediate | weak | 31 | 74/80/80 | 34/35/35 | 11 | 0.004 | 0.47 | 0.00 |
-| Immediate | lost | 94 | 19/20/20 | 6/6/6 | 41 | 0.027 | 1.29 | 0.00 |
-| Immediate | all | 125 | 207/223/223 | 174/189/189 | 52 | 0.010 | 1.29 | 0.00 |
-| Reserve | working | 0 | 0/28/123 | 0/31/148 | 0 | 0.000 | 0.00 | 216.61 |
-| Reserve | weak | 425 | 0/0/0 | 0/0/0 | 100 | 2.629 | 77.79 | 211.95 |
-| Reserve | lost | 442 | 0/0/0 | 0/0/0 | 99 | 4.542 | 112.97 | 203.90 |
-| Reserve | all | 867 | 0/28/123 | 0/31/148 | 199 | 2.388 | 112.97 | 210.83 |
-| Search | working | 0 | 104/123/123 | 116/148/148 | 0 | 0.000 | 0.00 | 3.00 |
-| Search | weak | 74 | 20/24/24 | 4/4/4 | 42 | 0.019 | 0.98 | 3.00 |
-| Search | lost | 145 | 0/0/0 | 0/0/0 | 63 | 0.083 | 2.48 | 3.00 |
-| Search | all | 219 | 124/147/147 | 120/152/152 | 105 | 0.034 | 2.48 | 3.00 |
-| Drift | working | 0 | 3/29/123 | 2/33/148 | 0 | 0.000 | 0.00 | 212.40 |
-| Drift | weak | 52 | 59/66/66 | 24/25/25 | 20 | 0.073 | 14.00 | 10.77 |
-| Drift | lost | 100 | 12/13/13 | 4/4/4 | 46 | 0.036 | 1.57 | 0.30 |
-| Drift | all | 152 | 74/108/202 | 30/62/177 | 66 | 0.036 | 14.00 | 74.63 |
-| Drift + fence | working | 0 | 41/58/123 | 44/72/148 | 0 | 0.000 | 0.00 | 140.30 |
-| Drift + fence | weak | 52 | 64/70/70 | 29/30/30 | 11 | 0.004 | 0.47 | 7.16 |
-| Drift + fence | lost | 100 | 18/19/19 | 5/5/5 | 41 | 0.027 | 1.29 | 0.15 |
-| Drift + fence | all | 152 | 123/147/212 | 78/107/183 | 52 | 0.010 | 1.29 | 49.29 |
+| Policy        | Hold    | Air |      Person |         Pet | Exits | Mean m | Worst m | Wait s |
+| ------------- | ------- | --: | ----------: | ----------: | ----: | -----: | ------: | -----: |
+| Immediate     | working |   0 | 114/123/123 | 134/148/148 |     0 |  0.000 |    0.00 |   0.00 |
+| Immediate     | weak    |  31 |    74/80/80 |    34/35/35 |    11 |  0.004 |    0.47 |   0.00 |
+| Immediate     | lost    |  94 |    19/20/20 |       6/6/6 |    41 |  0.027 |    1.29 |   0.00 |
+| Immediate     | all     | 125 | 207/223/223 | 174/189/189 |    52 |  0.010 |    1.29 |   0.00 |
+| Reserve       | working |   0 |    0/28/123 |    0/31/148 |     0 |  0.000 |    0.00 | 216.61 |
+| Reserve       | weak    | 425 |       0/0/0 |       0/0/0 |   100 |  2.629 |   77.79 | 211.95 |
+| Reserve       | lost    | 442 |       0/0/0 |       0/0/0 |    99 |  4.542 |  112.97 | 203.90 |
+| Reserve       | all     | 867 |    0/28/123 |    0/31/148 |   199 |  2.388 |  112.97 | 210.83 |
+| Search        | working |   0 | 104/123/123 | 116/148/148 |     0 |  0.000 |    0.00 |   3.00 |
+| Search        | weak    |  74 |    20/24/24 |       4/4/4 |    42 |  0.019 |    0.98 |   3.00 |
+| Search        | lost    | 145 |       0/0/0 |       0/0/0 |    63 |  0.083 |    2.48 |   3.00 |
+| Search        | all     | 219 | 124/147/147 | 120/152/152 |   105 |  0.034 |    2.48 |   3.00 |
+| Drift         | working |   0 |    3/29/123 |    2/33/148 |     0 |  0.000 |    0.00 | 212.40 |
+| Drift         | weak    |  52 |    59/66/66 |    24/25/25 |    20 |  0.073 |   14.00 |  10.77 |
+| Drift         | lost    | 100 |    12/13/13 |       4/4/4 |    46 |  0.036 |    1.57 |   0.30 |
+| Drift         | all     | 152 |  74/108/202 |   30/62/177 |    66 |  0.036 |   14.00 |  74.63 |
+| Drift + fence | working |   0 |   41/58/123 |   44/72/148 |     0 |  0.000 |    0.00 | 140.30 |
+| Drift + fence | weak    |  52 |    64/70/70 |    29/30/30 |    11 |  0.004 |    0.47 |   7.16 |
+| Drift + fence | lost    | 100 |    18/19/19 |       5/5/5 |    41 |  0.027 |    1.29 |   0.15 |
+| Drift + fence | all     | 152 | 123/147/212 |  78/107/183 |    52 |  0.010 |    1.29 |  49.29 |
 
 ## Expected events per 1,000 losses
 
@@ -268,23 +268,23 @@ working hold and permanent visitors, all five policies eventually overlap
 the same 123 people and 148 pets. Waiting helps only if the visitor leaves,
 the aircraft moves clear or some other intervention occurs.
 
-| Policy | Working / weak / lost % | Air | Person | Pet | Exits | Mean m | Worst m | Wait s |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Immediate | 95/4/1 | 3.27 | 166.86/180.03/180.03 | 192.70/212.67/212.67 | 1.28 | 0.000 | 1.29 | 0.00 |
-| Reserve | 95/4/1 | 32.16 | 0.00/39.82/174.93 | 0.00/44.09/210.48 | 7.49 | 0.151 | 112.97 | 216.30 |
-| Search | 95/4/1 | 6.62 | 149.11/176.37/176.37 | 165.21/210.72/210.72 | 3.47 | 0.002 | 2.48 | 3.00 |
-| Drift | 95/4/1 | 4.62 | 7.99/45.40/179.08 | 4.35/48.49/212.04 | 1.89 | 0.003 | 14.00 | 202.22 |
-| Drift + fence | 95/4/1 | 4.62 | 62.42/86.97/179.41 | 64.39/104.27/212.36 | 1.28 | 0.000 | 1.29 | 133.57 |
-| Immediate | 99/0.9/0.1 | 0.56 | 169.98/183.40/183.40 | 199.06/219.82/219.82 | 0.21 | 0.000 | 1.29 | 0.00 |
-| Reserve | 99/0.9/0.1 | 6.41 | 0.00/41.50/182.29 | 0.00/45.94/219.34 | 1.50 | 0.028 | 112.97 | 216.56 |
-| Search | 99/0.9/0.1 | 1.22 | 154.40/182.61/182.61 | 171.97/219.40/219.40 | 0.66 | 0.000 | 2.48 | 3.00 |
-| Drift | 99/0.9/0.1 | 0.85 | 5.26/43.89/183.20 | 3.29/49.25/219.69 | 0.34 | 0.001 | 14.00 | 210.38 |
-| Drift + fence | 99/0.9/0.1 | 0.85 | 61.66/86.93/183.26 | 65.61/107.12/219.75 | 0.21 | 0.000 | 1.29 | 138.96 |
-| Immediate | 80/15/5 | 14.04 | 154.62/166.82/166.82 | 168.59/185.58/185.58 | 5.56 | 0.002 | 1.29 | 0.00 |
-| Reserve | 80/15/5 | 128.90 | 0.00/33.53/147.31 | 0.00/37.13/177.25 | 29.95 | 0.622 | 112.97 | 215.28 |
-| Search | 80/15/5 | 27.55 | 129.06/152.71/152.71 | 139.82/178.15/178.15 | 14.19 | 0.007 | 2.48 | 3.00 |
-| Drift | 80/15/5 | 19.22 | 17.78/50.57/163.15 | 8.10/45.45/183.18 | 7.96 | 0.013 | 14.00 | 171.55 |
-| Drift + fence | 80/15/5 | 19.22 | 64.87/86.65/164.50 | 59.60/93.36/184.38 | 5.56 | 0.002 | 1.29 | 113.32 |
+| Policy        | Working / weak / lost % |    Air |               Person |                  Pet | Exits | Mean m | Worst m | Wait s |
+| ------------- | ----------------------- | -----: | -------------------: | -------------------: | ----: | -----: | ------: | -----: |
+| Immediate     | 95/4/1                  |   3.27 | 166.86/180.03/180.03 | 192.70/212.67/212.67 |  1.28 |  0.000 |    1.29 |   0.00 |
+| Reserve       | 95/4/1                  |  32.16 |    0.00/39.82/174.93 |    0.00/44.09/210.48 |  7.49 |  0.151 |  112.97 | 216.30 |
+| Search        | 95/4/1                  |   6.62 | 149.11/176.37/176.37 | 165.21/210.72/210.72 |  3.47 |  0.002 |    2.48 |   3.00 |
+| Drift         | 95/4/1                  |   4.62 |    7.99/45.40/179.08 |    4.35/48.49/212.04 |  1.89 |  0.003 |   14.00 | 202.22 |
+| Drift + fence | 95/4/1                  |   4.62 |   62.42/86.97/179.41 |  64.39/104.27/212.36 |  1.28 |  0.000 |    1.29 | 133.57 |
+| Immediate     | 99/0.9/0.1              |   0.56 | 169.98/183.40/183.40 | 199.06/219.82/219.82 |  0.21 |  0.000 |    1.29 |   0.00 |
+| Reserve       | 99/0.9/0.1              |   6.41 |    0.00/41.50/182.29 |    0.00/45.94/219.34 |  1.50 |  0.028 |  112.97 | 216.56 |
+| Search        | 99/0.9/0.1              |   1.22 | 154.40/182.61/182.61 | 171.97/219.40/219.40 |  0.66 |  0.000 |    2.48 |   3.00 |
+| Drift         | 99/0.9/0.1              |   0.85 |    5.26/43.89/183.20 |    3.29/49.25/219.69 |  0.34 |  0.001 |   14.00 | 210.38 |
+| Drift + fence | 99/0.9/0.1              |   0.85 |   61.66/86.93/183.26 |  65.61/107.12/219.75 |  0.21 |  0.000 |    1.29 | 138.96 |
+| Immediate     | 80/15/5                 |  14.04 | 154.62/166.82/166.82 | 168.59/185.58/185.58 |  5.56 |  0.002 |    1.29 |   0.00 |
+| Reserve       | 80/15/5                 | 128.90 |    0.00/33.53/147.31 |    0.00/37.13/177.25 | 29.95 |  0.622 |  112.97 | 215.28 |
+| Search        | 80/15/5                 |  27.55 | 129.06/152.71/152.71 | 139.82/178.15/178.15 | 14.19 |  0.007 |    2.48 |   3.00 |
+| Drift         | 80/15/5                 |  19.22 |   17.78/50.57/163.15 |    8.10/45.45/183.18 |  7.96 |  0.013 |   14.00 | 171.55 |
+| Drift + fence | 80/15/5                 |  19.22 |   64.87/86.65/164.50 |   59.60/93.36/184.38 |  5.56 |  0.002 |    1.29 | 113.32 |
 
 ## How the hull ended 14 m outside
 
@@ -352,24 +352,24 @@ Ordinary LAND needs a tracked camera and pad evidence as defined in
 sticks and help on a latched landing. A person's **Land here** is a single press.
 No rule here overrides a protective confirmation on the basis of bottom sensing.
 
-| Path | Action and upper bound | Evidence or authority |
-| --- | --- | --- |
-| Explorer LAND or done | Revocable until proved. One 3 s lateral look, one 1 s steep look, no restart from flicker. | Full proof and room to brake, inside confirmed area |
-| No route | Stop translation. Search in place at up to 0.04 rad/s until a route or return threshold. | Both yaw histories, stationary sweep, two speed sources |
-| Battery threshold | Recheck the proved return every tick. Fall back to asking by hard reserve. | Whole route plus inspection and descent priced before reserve |
-| Outside | Brake and prove reentry before route refusal or explorer LAND. If trapped ask by reserve. | Independent fresh reports, checked inward path. Only recovery may request a proved landing when trapped. |
-| Stop | Latch immediately and stay neutral. Ask by reserve. | Ordinary pad evidence or independent emergency |
-| Person Land, seeking | Only a proved diversion while affordable. Otherwise ask by reserve. | Current shaft at diversion target, ordinary pad proof for LAND |
-| Locked, timeout, bad wish | Neutral. Lock immediately, takeoff timeout at 8 s, bad planner input after 2 s. Ask by reserve. | Ordinary pad evidence |
-| Camera lost, readings live | Level, neutral except height hold, ask on expiry. LAND 5 s after expiry, or sooner on net motion over 2 s. Resume after 0.5 s stable fixes. | Last proved clearance, confirmed area, rounded speed, new draught and pose error. Unproved ground allowed. Flag driftEmergency. |
-| Failed neutral hold, camera good | After 8 s of net movement above the rounding on both channels, ordinary LAND, including unproved. | Movement refused, reports ≤0.2 s apart, projected descent no longer fits. Flag driftEmergency. |
-| Dead readings or lost radio | LAND after 2 s of invalid readings. Motion freshness remains 0.5 s. | Independent emergency, even unproved |
-| App silent | Neutral after 0.25 s, LAND at 3 s even after Stop. Nobody can press any more. | Independent emergency, even unproved |
-| Aircraft demand, unattended flight, hard reserve | LAND immediately, retry at most once per second without progress. | Independent emergency, even unproved |
-| Land here | Act on the press, including protected confirmation or override after acknowledgement. | Person accepts site |
-| Protected confirmation | Require fresh request ≤0.5 s and prior acknowledgement. | Current proof, bounded 4 s low confirmation or person |
-| Stalled descent | After acknowledgement and 3 s continuous stall, override only with current proof. | Eligible profile, stationary, no pending confirmation |
-| Ground | Finish after ≥3 independent reports over ≥0.5 s and plausible descent. | Grounded, motors off, low height and speed |
+| Path                                             | Action and upper bound                                                                                                                      | Evidence or authority                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Explorer LAND or done                            | Revocable until proved. One 3 s lateral look, one 1 s steep look, no restart from flicker.                                                  | Full proof and room to brake, inside confirmed area                                                                             |
+| No route                                         | Stop translation. Search in place at up to 0.04 rad/s until a route or return threshold.                                                    | Both yaw histories, stationary sweep, two speed sources                                                                         |
+| Battery threshold                                | Recheck the proved return every tick. Fall back to asking by hard reserve.                                                                  | Whole route plus inspection and descent priced before reserve                                                                   |
+| Outside                                          | Brake and prove reentry before route refusal or explorer LAND. If trapped ask by reserve.                                                   | Independent fresh reports, checked inward path. Only recovery may request a proved landing when trapped.                        |
+| Stop                                             | Latch immediately and stay neutral. Ask by reserve.                                                                                         | Ordinary pad evidence or independent emergency                                                                                  |
+| Person Land, seeking                             | Only a proved diversion while affordable. Otherwise ask by reserve.                                                                         | Current shaft at diversion target, ordinary pad proof for LAND                                                                  |
+| Locked, timeout, bad wish                        | Neutral. Lock immediately, takeoff timeout at 8 s, bad planner input after 2 s. Ask by reserve.                                             | Ordinary pad evidence                                                                                                           |
+| Camera lost, readings live                       | Level, neutral except height hold, ask on expiry. LAND 5 s after expiry, or sooner on net motion over 2 s. Resume after 0.5 s stable fixes. | Last proved clearance, confirmed area, rounded speed, new draught and pose error. Unproved ground allowed. Flag driftEmergency. |
+| Failed neutral hold, camera good                 | After 8 s of net movement above the rounding on both channels, ordinary LAND, including unproved.                                           | Movement refused, reports ≤0.2 s apart, projected descent no longer fits. Flag driftEmergency.                                  |
+| Dead readings or lost radio                      | LAND after 2 s of invalid readings. Motion freshness remains 0.5 s.                                                                         | Independent emergency, even unproved                                                                                            |
+| App silent                                       | Neutral after 0.25 s, LAND at 3 s even after Stop. Nobody can press any more.                                                               | Independent emergency, even unproved                                                                                            |
+| Aircraft demand, unattended flight, hard reserve | LAND immediately, retry at most once per second without progress.                                                                           | Independent emergency, even unproved                                                                                            |
+| Land here                                        | Act on the press, including protected confirmation or override after acknowledgement.                                                       | Person accepts site                                                                                                             |
+| Protected confirmation                           | Require fresh request ≤0.5 s and prior acknowledgement.                                                                                     | Current proof, bounded 4 s low confirmation or person                                                                           |
+| Stalled descent                                  | After acknowledgement and 3 s continuous stall, override only with current proof.                                                           | Eligible profile, stationary, no pending confirmation                                                                           |
+| Ground                                           | Finish after ≥3 independent reports over ≥0.5 s and plausible descent.                                                                      | Grounded, motors off, low height and speed                                                                                      |
 
 The loss deadline and the net-motion rule are **unverified LAND authorities**.
 Neither promises that the aircraft stays inside the area when station keeping

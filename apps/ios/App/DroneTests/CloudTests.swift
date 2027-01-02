@@ -89,11 +89,13 @@ import Testing
 /// What the phone saw is grey until the drone has been there, and no grey is left between colours.
 @Test func aColourTakesThePlaceOfTheGreyAroundIt() {
   var cloud = DroneCloud()
+  // Neighbouring pixels 2.5 cm apart at 2 m, as in a real picture.
+  let lens = Lens(fx: 10, fy: 10, cx: 0.5, cy: 0.5, calibrated: true)
   func look(_ time: Double, at x: Double, before: Bool) {
     let frame = CameraFrame(
-      time: time, width: 8, height: 8, luma: Array(repeating: 128, count: 64), lens: testLens)
+      time: time, width: 8, height: 8, luma: Array(repeating: 128, count: 64), lens: lens)
     let view = DepthView(
-      time: time, width: 8, height: 8, metres: Array(repeating: 2, count: 64), lens: testLens,
+      time: time, width: 8, height: 8, metres: Array(repeating: 2, count: 64), lens: lens,
       camera: Pose(position: World(x, 0, 0), rotation: .init(0, 0, 0, 1)), relativeError: 0.01)
     cloud.add(view, frame: frame, before: before)
   }

@@ -39,9 +39,9 @@ both d9b72dbfb and 494b258d9. Each completed all 2,400 ticks with usable camera
 lock, zero contact, zero position-bound overruns and zero LAND commands.
 
 | Window | Ticks | Nonzero forward | Explorer | Stale | Blocked | Takeoff | Landing flag |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Hover | 1,200 | 0 | 1,005 | 147 | 47 | 1 | 21 |
-| Legs | 1,200 | 303 | 303 | 566 | 331 | 0 | 204 |
+| ------ | ----: | --------------: | -------: | ----: | ------: | ------: | -----------: |
+| Hover  | 1,200 |               0 |    1,005 |   147 |      47 |       1 |           21 |
+| Legs   | 1,200 |             303 |      303 |   566 |     331 |       0 |          204 |
 
 Hover moved at most 3.76 cm horizontally. Each 100-tick leg received 6, 2, 4, 2,
 7, 11, 11, 20, 25, 57, 71 and 87 nonzero forward-axis commands respectively.
