@@ -127,6 +127,12 @@ private let known: [String: Int] = [
   "XG as assumed wind 0.09 refused never | to the wall at 0.3 |": 6,
   "XG as assumed wind 0.12 refused never | to the wall at 0.3 |": 6,
   "XG as assumed wind 0.12 refused 0.5 s each 3 s | to the wall at 0.3 |": 4,
+  // The guard's own doubt at the first place: 7 or 8 mm more than the 10 cm of
+  // the row are steered uncharged. No contact.
+  "XC climb draught 0.05 camera off -0.2 blind false |": 5,
+  "XC climb draught 0.05 camera off -0.2 blind true |": 5,
+  "XC climb draught 0.05 camera off -0.15 blind false |": 5,
+  "XC climb draught 0.05 camera off -0.15 blind true |": 5,
 ]
 private func check(_ name: [String], _ q: Row, _ more: String = "", wrong: Int = 0) {
   let name = name.joined(separator: " "), count = known[name] ?? 0
@@ -146,6 +152,14 @@ private func check(_ name: [String], _ q: Row, _ more: String = "", wrong: Int =
       q.add(sortie(c), seed) } } }
     q.lands = [q.lands.filter { $0 >= 0 }.min() ?? -1, q.lands.max() ?? -1]
     check(["XA", explore ? "explores at \(v)" : "hovers", slow ? "| landing as assumed (1.5 s, 25 cm/s)" : "| quick landing (0.3 s, 42 cm/s)", "| wind \(s) |"], q) } } } } }
+@Test(.enabled(if: attacks)) func tenC_first() {
+  for s in [0.0, 0.03, 0.05, 0.08, 0.12] { for err in [-0.4, -0.35, -0.3, -0.25, -0.2, -0.15, 0.0, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4] { for blind in [false, true] {
+    var q = Row(), flew = 0, who = [Int]()
+    for seed in 0...15 { var c = Cfg(); c.seed = UInt64(seed); c.world = seed % 2 == 1; c.blind = blind; c.w = 1.5; c.wide = 4; c.seconds = 60; c.wind = { _, h, _ in h == nil ? [s,0,0] : .zero }
+      c.camera = { h, p in h != nil || p.y > 0.6 ? [err,0,0] : .zero }
+      c.wish = { t, _ in .init(phase: .explore, velocity: t < 3 ? .zero : [err < 0 ? 0.2 : -0.2, 0, 0]) }
+      let o = sortie(c); q.add(o, seed); if o.steer > 20 { flew += 1; if o.unpaid > 0.1 { who.append(seed) } } }
+    check(["XC climb draught \(s) camera off \(err) blind \(blind) |"], q, "flew on \(flew) | charged too little in \(who) |", wrong: who.count) } } } }
 @Test(.enabled(if: attacks)) func tenG_steps() {
   for slow in [true, false] { for s in [0.0, 0.02, 0.03, 0.04, 0.06, 0.09, 0.12] { for (name, on, every) in [("never", 0.0, 9.0), ("0.5 s each 3 s", 0.5, 3)] { for way in ["to the wall", "to and fro", "across"] { for speed in [0.1, 0.15, 0.2, 0.3] {
     var q = Row()

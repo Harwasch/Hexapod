@@ -2617,8 +2617,8 @@ private struct MotionWitness: Sendable {
       // initialize a fresh coordinate frame from the first airborne answer.
       // A draught may have carried it the whole climb. The controller felt
       // that too, so its own way is added. But its rounding can hide as much
-      // of a wrong place as it can explain. So unless both say that it stayed
-      // over the pad, the difference and that whole error stay charged.
+      // of a wrong place as it can explain. So the difference stays charged,
+      // and that whole error too unless both say that it stayed over the pad.
       guard let launch, pose.source == .camera else { return false }
       let fixed = 0.1 + min(0.15, 3 * pose.error)
       // Its packets come up to the latency late. Take the middle of that.
@@ -2627,7 +2627,7 @@ private struct MotionWitness: Sendable {
       let gap = SIMD3(p.x - launch.x, 0, p.z - launch.z) - path
       guard gap.length <= fixed + min(0.1, off) else { return false }
       carried = hypot(p.x - launch.x, p.z - launch.z)
-      if max(carried ?? 0, path.length) > fixed { started = gap.length + off }
+      started = gap.length + (max(carried ?? 0, path.length) > fixed ? off : 0)
     }
     self.reference = pose
     anchorTime = time
