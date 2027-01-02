@@ -111,11 +111,15 @@ public struct StickCalibration: Sendable, Equatable, Codable {
   public var right, up, forward, turn: Double
   /// Lower bound on braking (m/s²) and upper bound on automatic climb (m).
   public var braking, takeOffExcursion: Double?
+  /// The longest an automatic take-off takes, seconds. No stick acts in it.
+  /// Nil counts as long as the guard waits for the hover.
+  public var takeOffSeconds: Double?
   public init(right: Double, up: Double, forward: Double, turn: Double,
-    braking: Double? = nil, takeOffExcursion: Double? = nil)
+    braking: Double? = nil, takeOffExcursion: Double? = nil, takeOffSeconds: Double? = nil)
   {
     (self.right, self.up, self.forward, self.turn) = (right, up, forward, turn)
     (self.braking, self.takeOffExcursion) = (braking, takeOffExcursion)
+    self.takeOffSeconds = takeOffSeconds
   }
 }
 

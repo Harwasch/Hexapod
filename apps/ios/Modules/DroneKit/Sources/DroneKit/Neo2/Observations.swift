@@ -2,6 +2,9 @@ import Foundation
 
 /// DUML sequence controls source order. Receipt time controls age, even after SWUDP gap repair.
 struct Observations {
+  static let countsPerUnit = 10.0
+  static let linearStep = 1 / countsPerUnit
+  static let angleStep = Double.pi / 1800
   private var battery: Double?
   private var batteryTime = -Double.infinity
   private var critical = false
@@ -59,7 +62,7 @@ struct Observations {
     case (4, 4, 5):
       guard b.count == 50, now >= pitchTime else { return nil }
       pitchTime = now
-      pitch = abs(b.signed(0)) <= 1800 ? b.signed(0) * .pi / 1800 : nil
+      pitch = abs(b.signed(0)) <= 1800 ? b.signed(0) * Self.angleStep : nil
     case (_, 0x24, 8):
       guard (10...728).contains(b.count), b.count == 8 + 2 * Int(b.word(6)) else { return nil }
       ring = Data(b) // Archive raw units only. Never populate Telemetry.proximity from this.
@@ -77,13 +80,13 @@ struct Observations {
       order += 1
       let flags = b[32] & 14
       let motors = flags & 8 != 0
-      let height = b.signed(16) / 10
+      let height = b.signed(16) / Self.countsPerUnit
       let mode = b[30] & 127
-      let angles = SIMD3(b.signed(24), b.signed(28), b.signed(26)) * (Double.pi / 1800)
+      let angles = SIMD3(b.signed(24), b.signed(28), b.signed(26)) * Self.angleStep
       let yaw = angles.y
       // SDK GroundToUAV rotation. Axis assignment assumes forward/right/down, to be bench checked.
-      let x = b.signed(18) / 10, y = b.signed(20) / 10
-      let velocity = SIMD3(cos(yaw) * y - sin(yaw) * x, -b.signed(22) / 10,
+      let x = b.signed(18) / Self.countsPerUnit, y = b.signed(20) / Self.countsPerUnit
+      let velocity = SIMD3(cos(yaw) * y - sin(yaw) * x, -b.signed(22) / Self.countsPerUnit,
         -cos(yaw) * x - sin(yaw) * y)
       let flight: Telemetry.Flight
       if motors && mode == 12 { flight = .landing }

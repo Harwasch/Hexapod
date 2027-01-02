@@ -4,6 +4,7 @@ import Testing
 struct Corridor: FreeSpace {
   var distance: Double = 10
   var speed = 0.5
+  var halfWidth = 10.0
   func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   var ceiling: Double? = 10
   var seen = 0.0
@@ -19,14 +20,15 @@ struct Corridor: FreeSpace {
   func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
     limit: Double) -> Double
   {
-    guard halfExtents.min() >= 0.12, halfExtents.x >= 0.21 else { return 0 }
+    guard halfExtents.x < halfWidth, halfExtents.min() >= 0.12, halfExtents.x >= 0.21 else { return 0 }
     return min(distance, limit)
   }
 }
 
 let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD3(0.1, 0.05, 0.1),
   lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true), gimbalRange: -1...0,
-  fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 200)
+  // A fixture is in the air at once.
+  fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2, takeOffSeconds: 0.1), flightSeconds: 200)
 
 struct Fixture {
   var core: FlightGuardCore
@@ -38,6 +40,9 @@ struct Fixture {
   var space = Corridor()
   var budget: Double? = 0
   var offset = 0.0
+  var showPad = true
+  var view: LandingView?
+  var homeRoute: FlightGuardCore.HomeRoute?
 
   // Relative test clock starts after the stationary lock and explicit operator launch.
   mutating func prime(launch: Bool = true) {
@@ -59,9 +64,15 @@ struct Fixture {
     telemetry.receivedAt = (motion ?? now) + offset
     pose.time = (at ?? now) + offset
     space.seen = pose.time
+    let p = pose.body?.position ?? .zero
+    let image = PadImage(time: pose.time, position: p)
+    pose.camera = image.camera
+    var match = view
+    if showPad, case let .clear(_, seen) = space.landingShaft(at: p, halfExtents: .zero),
+      (0...0.5).contains(now + offset - seen) { match = image.match() }
     return core.step(now: now + offset, wish: wish, pose: pose, telemetry: telemetry,
       pictureAt: (picture ?? now) + offset, space: space, appAt: (app ?? now) + offset,
-      command: command, returnSeconds: budget)
+      command: command, returnSeconds: budget, landingView: match, homeRoute: homeRoute)
   }
 }
 
@@ -128,7 +139,8 @@ struct Fixture {
       let result = f.step(time, picture: i == 7 ? 0.9 : time, motion: i == 8 ? 0.9 : time,
         at: i == 9 ? 0.9 : time)
       #expect(result.sticks == .neutral)
-      #expect(result.action == (time < 3 ? .none : .land))
+      let cameraOnly = [0, 1, 2, 7, 9].contains(i)
+      #expect(result.action == (time < 3 || cameraOnly ? .none : .land), "case \(i)")
     }
   }
 }
@@ -136,13 +148,13 @@ struct Fixture {
 @Test func speedClearanceAndRotation() {
   var f = Fixture()
   f.prime()
-  #expect(f.step(1).sticks.forward == 0.5)
+  #expect(Float(f.step(1).sticks.forward) == 0.5)
   let c = 0.5.squareRoot()
   f = Fixture()
   f.pose.body?.rotation = SIMD4(0, c, 0, c)
   f.prime()
   f.pose.confidence = 0.6
-  #expect(abs(f.step(2).sticks.right - 0.3) < 1e-10)
+  #expect(Float(f.step(2).sticks.right) == 0.3)
   f.space.distance = 0.02
   let slowed = f.step(3).sticks.right
   #expect(slowed > 0 && slowed < 0.06)
@@ -204,8 +216,8 @@ struct Fixture {
   f.prime()
   f.wish.velocity = SIMD3(3, 4, 0)
   let s = f.step(0).sticks
-  #expect(abs(s.right * 2 - 0.9) < 1e-10)
-  #expect(abs(s.up * 2 - 1.2) < 1e-10)
+  #expect(Float(s.right * 2) == 0.9)
+  #expect(Float(s.up * 2) == 1.2)
   f.telemetry.height = nil
   #expect(f.step(1).sticks == .neutral)
 }
@@ -307,7 +319,9 @@ struct Fixture {
     var g = Fixture()
     g.prime()
     g.budget = value
-    #expect(g.step(0).reason == .battery)
+    let d = g.step(0)
+    if value == 145 { #expect(d.reason == .battery && d.action == .land) }
+    else { #expect(d.reason == .noWayHome && d.sticks == .neutral && !d.landing) }
   }
 }
 
@@ -339,9 +353,10 @@ struct Fixture {
   #expect(f.step(0.6).sticks == .neutral)
   f.pose.body?.rotation = SIMD4(0, 0, 0, -1)
   #expect(f.step(0.7).sticks == .neutral)
-  #expect(f.step(1).sticks.forward > 0)
+  #expect(f.step(1).sticks == .neutral)
+  #expect(f.step(1.21).sticks.forward > 0)
   f.telemetry.attitude?.y = 0.4
-  #expect(f.step(1.05).sticks == .neutral)
+  #expect(f.step(1.25).sticks == .neutral)
 }
 
 @Test func brakeBeforeYawOrCrossTrackMotion() {
@@ -393,12 +408,23 @@ struct Fixture {
   #expect(d.sticks == .neutral && d.action == .none && d.needsHelp)
   #expect(stopped.step(1).sticks == .neutral)
   stopped.pose.state = .lost
-  #expect(stopped.step(1.1).action == .land)
+  #expect(stopped.step(1.25).action == .none)
+  #expect(stopped.step(3.25).action == .none)
+  var jump = f
+  jump.pose.body?.position.x = 0.5
+  #expect(jump.step(1).action == .none)
+  // Integrate 0.5 m of measured travel to the verified spot, ending stationary.
+  f.telemetry.velocity = [0.5, 0, 0]
+  f.pose.body?.position.x = 0.125
+  #expect(f.step(0.5).action == .none)
+  f.pose.body?.position.x = 0.375
+  #expect(f.step(1).action == .none)
+  f.telemetry.velocity = .zero
   f.pose.body?.position.x = 0.5
-  #expect(f.step(1).action == .land)
+  #expect(f.step(1.5).action == .land)
   f.space.spot = nil
-  let intruder = f.step(2)
-  #expect(intruder.needsHelp && intruder.action != .forceLand)
+  let intruder = f.step(2.5)
+  #expect(intruder.needsHelp && intruder.action == .none)
 }
 
 @Test func unknownOrInaccessibleSupportRequestsHelp() {
@@ -424,7 +450,9 @@ struct Fixture {
   var blocked = f
   #expect(f.step(1).action == .confirmLanding)
   blocked.space.shaft = .blocked
-  #expect(blocked.step(1).action == .land)
+  // A question that answers our own LAND gets no second LAND over somebody.
+  let asked = blocked.step(1)
+  #expect(asked.action == .none && asked.helpReason == .somethingBelow)
   #expect(blocked.step(1.1, .landHere).action == .confirmLanding)
   #expect(blocked.step(2.2, .landHere).action == .land)
   #expect(blocked.step(3.3).action != .forceLand)

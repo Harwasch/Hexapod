@@ -115,7 +115,7 @@ public struct SimulationState: Sendable {
 /// Virtual time advances only on request. Real time uses phone uptime.
 /// Video is already decoded, so subscribe to frames() instead of faking Annex B packets.
 public actor SimulatedDrone: Drone {
-  public nonisolated let profile = SimulatedWorld.profile
+  public nonisolated let profile: DroneProfile
   public enum Clock: Sendable { case virtual, realTime }
   private let clock: Clock
   private var task: Task<Void, Never>?
@@ -149,7 +149,10 @@ public actor SimulatedDrone: Drone {
   private var contact = false
   private var minimum = Double.infinity
 
-  public init(world: SimulatedWorld = .init(), clock: Clock = .virtual, readings: AircraftReadings.Mode = .selected) {
+  public init(world: SimulatedWorld = .init(), clock: Clock = .virtual, readings: AircraftReadings.Mode = .selected,
+    profile: DroneProfile = SimulatedWorld.profile
+  ) {
+    self.profile = profile
     self.readings = AircraftReadings(world: world, mode: readings)
     self.world = world
     self.clock = clock

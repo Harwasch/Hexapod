@@ -27,7 +27,7 @@ import Testing
       return made
     }
     let safety = try #require(watched.withLock { $0 })
-    var lastReason = ""
+    var lastReason = "", tries = 0
     var said = [String]()
     func say(_ text: String) {
       said.append(text)
@@ -66,7 +66,8 @@ import Testing
       }
       if now.flow.stage == .ready, now.canLaunch, !slid, let area = now.area {
         slid = await mission.slide(1, shown: area)
-        say("\(Int(clock())) slide \(slid) \(String(describing: await safety.decision))")
+        if !slid, tries == 0 { say("\(Int(clock())) refused \(String(describing: await safety.decision?.reason))") }
+        tries += 1
       }
       if let offer = now.offer, offer.question.id != answered {
         answered = offer.question.id

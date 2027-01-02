@@ -144,3 +144,34 @@ private actor OfflineRadio: Neo2BLE, Neo2UDP {
   try await rival.confirmGroundByPersonPress(later)
 }
 #endif
+
+@Test func resumedUpdateCannotEraseSilenceDuringStopHold() async throws {
+  let time = TestTime()
+  let drone = PhoneDrone()
+  let pilot = FlightGuard(drone: drone, controls: testControls, clock: time.now)
+  let draft = testDraft()
+  let shown = try #require(await pilot.previewMission(draft))
+  _ = try #require(await pilot.confirmByPersonPress(shown, current: draft, using: testControls))
+
+  func feed(flying: Bool) async {
+    let now = time.now()
+    await pilot.observe(.init(receivedAt: now, flight: flying ? .flying : .grounded, motorsOn: flying,
+      batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero))
+    await pilot.update(wish: .init(phase: .hover), pose: .init(time: now, state: .locked,
+      body: .init(position: .zero, rotation: [0,0,0,1]), error: 0.01, confidence: 1),
+      pictureAt: now, space: Corridor(shaft: .unknown), returnSeconds: 1)
+  }
+  await feed(flying: false)
+  time.advance(0.25)
+  await feed(flying: false)
+  try await pilot.takeOff()
+  time.advance(0.25)
+  await feed(flying: true)
+  await pilot.stop()
+  #expect(await drone.lands == 0)
+  time.advance(3)
+  await feed(flying: true)
+  await pilot.tick()
+  #expect(await drone.lands == 1)
+  #expect(await pilot.decision?.helpReason == .landingSiteUnverified)
+}

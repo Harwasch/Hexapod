@@ -70,7 +70,8 @@ public struct SimulatedWorld: Sendable {
       halfExtents: DroneProfile.neo2HalfExtents, lens: lens, gimbalRange: -1.48...1.05,
       // At 3 m/s the model needs 1.05 m to react and 3.75 m to brake at 1.2 m/s².
       // Retain the outdoor residual floor. Door gusts apply acceleration separately.
-      fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
+      fullStick: .init(right: 3, up: 0.8, forward: 3, turn: 1, braking: 1.2, takeOffExcursion: 1.32,
+        takeOffSeconds: 2.3),
       flightSeconds: 720, speedCap: 3, wind: 0.45)
     profile.rotorDrag = Draught.nominal
     return profile

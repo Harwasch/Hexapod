@@ -20,8 +20,11 @@ actor SimulatedFlight: Drone, DroneDecoder, DroneTracking {
 
   init(_ world: SimulatedWorld) {
     self.world = world
-    drone = SimulatedDrone(world: world, clock: .realTime)
-    profile = drone.profile
+    // The rooms are still: windows shut and fans off, as the app asks for before a real flight.
+    var still = SimulatedWorld.profile
+    still.wind = 0.12
+    profile = still
+    drone = SimulatedDrone(world: world, clock: .realTime, profile: still)
   }
 
   // MARK: The drone
@@ -101,7 +104,18 @@ struct SimulatedPlace: Sendable {
 
   init(_ world: SimulatedWorld) throws {
     self.world = world
-    let scan = world.spinScan(extended: true)
+    var scan = world.spinScan(extended: true)
+    // The person puts the drone down with the phone in hand, which shows the air over that spot.
+    for i in 0...5 {
+      let time = Double(scan.keyframes.count) / 2
+      let hand = world.launch.position + World(0.008, 1.205 - 0.24 * Double(i), 0.008)
+      var frame = world.render(camera: SimulatedWorld.pose(at: hand, yaw: 0), time: time)
+      frame.depth = world.depth(
+        camera: frame.depth.camera, lens: frame.depth.lens, width: 96, height: 54, time: time)
+      frame.depth.relativeError = 0.012
+      frame.depth.positionBound = 0.012
+      scan.keyframes.append(frame)
+    }
     // The phone's own mesh of the room around it, without the furniture. A doorway ends the room.
     let low = World(world.space.outline[0].x, world.space.floor, world.doorway?.z ?? world.space.outline[0].y)
     let high = World(world.space.outline[2].x, world.space.ceiling, world.space.outline[2].y)
