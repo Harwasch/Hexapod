@@ -131,7 +131,7 @@ def test_restore(s3: Any, engine: Engine, db: Session, tmp_path: Path) -> None:
                     == GUEST_ACCOUNT_ID
                 )
                 assert (
-                    c.scalar(text("select version_num from alembic_version")) == "0082_tenant_scope"
+                    c.scalar(text("select version_num from alembic_version")) == "0083_shared_guard"
                 )
         finally:
             restored.dispose()

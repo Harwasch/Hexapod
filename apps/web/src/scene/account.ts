@@ -1,3 +1,5 @@
+import { choose, resumeSelection } from "../account/selection";
+import { googleTrip } from "../account/returnTrip";
 import type { Schema } from "../account/access";
 /** Customer sign-in with Neon Auth (email code). Loaded only when someone signs in.
  *
@@ -127,6 +129,7 @@ export async function restore(): Promise<boolean> {
     if (!(await connection().resume())) await forget();
     return !!jwt;
   }
+  const start = generation;
   // Past the client's own cache, which hands back the old JWT until it has all but expired.
   const client = await auth();
   const data = await answer(
@@ -147,6 +150,12 @@ export async function restore(): Promise<boolean> {
       set("");
       return false;
     }
+  }
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") {
+    if (start !== generation) return false;
+    if (token) await resumeSelection(token);
+    else choose();
+    if (start !== generation) return false;
   }
   if (!token && jwt) {
     await forget();
@@ -371,6 +380,7 @@ export async function signInGoogle(): Promise<void> {
     callback.hash = "";
     callback.searchParams.set(BRIDGE_RETURN, "1");
   }
+  const save = import.meta.env.VITE_ORGANIZATIONS === "true" ? googleTrip(callback) : undefined;
   const data = (await post("/sign-in/social", {
     provider: "google",
     callbackURL: callback.href,
@@ -378,6 +388,7 @@ export async function signInGoogle(): Promise<void> {
     disableRedirect: true,
   })) as { url?: string } | null;
   if (!data?.url) throw Error("Google sign-in unavailable");
+  save?.();
   location.assign(data.url);
 }
 
@@ -450,20 +461,26 @@ if (hosted)
       return "";
     }
     if (info.ageConfirmed !== true) throw Error();
-    const response = await fetch((import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/people/me", {
-      headers: { Authorization: "Bearer " + token },
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-    });
-    if (
-      response.status === 403 &&
-      import.meta.env.VITE_DATA_EXPORT === "true" &&
-      import.meta.env.VITE_LEGAL_LIVE === "true"
-    )
-      return recover("terms");
-    if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
-    const profile = (await response.json()) as Schema["MyProfile"];
+    let profile = await resumeSelection(token);
+    if (!profile) {
+      const response = await fetch(
+        (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/people/me",
+        {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+        },
+      );
+      if (
+        response.status === 403 &&
+        import.meta.env.VITE_DATA_EXPORT === "true" &&
+        import.meta.env.VITE_LEGAL_LIVE === "true"
+      )
+        return recover("terms");
+      if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
+      profile = (await response.json()) as Schema["MyProfile"];
+    }
     if (start !== generation || expected !== identity()) throw Error();
     if (typeof profile.id !== "string" || !profile.id || (expected && profile.id !== expected)) {
       await forget();
@@ -479,6 +496,7 @@ if (hosted)
 
 async function forget() {
   generation++;
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") choose();
   clearSession();
   pending = nothing;
   founder = false;

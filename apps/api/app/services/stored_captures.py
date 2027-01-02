@@ -54,14 +54,17 @@ def confirmed(
     *,
     phone: bool,
     owner: UUID,
+    named: set[UUID] | None = None,
 ) -> list[s.StoredCapture]:
     if not device or not capture_ids:
         return []
     query = s.HistoryQuery(capture_ids=list(capture_ids))
-    visits = phone_history.rows(db, device, query, phone=phone, owner=owner)
+    visits = phone_history.rows(db, device, query, phone=phone, owner=owner, named=named)
     captures = {row.capture_id for row in visits}
     scans = {row.scan_id for row in visits if row.scan_id}
-    rows = select(Capture).where(Capture.id.in_(set(capture_ids)), Capture.owner_id == owner)
+    rows = select(Capture).where(
+        Capture.id.in_(set(capture_ids)), Capture.owner_id.in_({owner} | (named or set()))
+    )
     claims = [
         claim
         for capture in db.scalars(rows).all()

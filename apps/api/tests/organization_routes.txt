@@ -489,6 +489,7 @@ viewer PATCH /api/v1/people/me
 viewer POST /api/v1/invites/accept
 viewer POST /api/v1/live/wake
 viewer POST /api/v1/me/age
+viewer POST /api/v1/me/verify
 viewer POST /api/v1/organization/leave
 viewer POST /api/v1/organizations
 viewer POST /api/v1/places/phone/history

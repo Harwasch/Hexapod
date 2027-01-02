@@ -1,3 +1,4 @@
+import { directPlaces, selected, resumeSelection } from "../account/selection";
 import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
@@ -14,17 +15,37 @@ export function isBrowserSession() {
 
 /** The account's own credential: the sign-in, else the key saved in this browser. */
 export function accountHeaders(): Record<string, string> {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") {
+    const tenant = selected();
+    if (tenant && customerToken())
+      return { Authorization: "Bearer " + customerToken(), "X-Organization": tenant };
+  }
   const token = customerToken() || useSettings.getState().writeToken.trim();
   return token ? { Authorization: "Bearer " + token } : {};
+}
+
+let openPlace = "";
+export function opening(id: string) {
+  if (id !== openPlace) directPlaces.delete(openPlace);
+  openPlace = id;
 }
 
 let placeKey = "";
 /** While a visitor's own scan is open, its key speaks for this page and the account doesn't. */
 export function setPlaceKey(key: string) {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") opening("");
   placeKey = key;
 }
 
+export function placeHeaders(id: string): Record<string, string> {
+  if (placeKey) return { Authorization: "Bearer " + placeKey };
+  const headers = accountHeaders();
+  if (directPlaces.has(id)) delete headers["X-Organization"];
+  return headers;
+}
+
 export function sceneHeaders(): Record<string, string> {
+  if (import.meta.env.VITE_ORGANIZATIONS === "true") return placeHeaders(openPlace);
   return placeKey ? { Authorization: "Bearer " + placeKey } : accountHeaders();
 }
 
@@ -45,10 +66,43 @@ export class SceneError extends Error {
   }
 }
 
+/** Only an opening read may try the object's own membership or email grant.
+ * Edits, credentials and uploads use the scope established by that read. */
+export async function readPlace(id: string, path: string, signal: AbortSignal) {
+  const headers = placeHeaders(id);
+  const team = headers["X-Organization"];
+  const response = await fetch(path, { signal, cache: "no-store", headers });
+  if (response.status !== 404 || !team || !headers.Authorization) return response;
+  signal.throwIfAborted();
+  const direct = await fetch(path, {
+    signal,
+    cache: "no-store",
+    headers: { Authorization: headers.Authorization },
+  });
+  signal.throwIfAborted();
+  if (direct.ok && selected() === team && headers.Authorization === "Bearer " + customerToken())
+    directPlaces.add(id);
+  return direct;
+}
+
+async function teamRead(path: string, signal: AbortSignal) {
+  const match = /^\/scenes\/([^/]+)\/(?:snapshot|sensors)$/.exec(path.slice(apiBase.length));
+  if (match?.[1]) return readPlace(decodeURIComponent(match[1]), path, signal);
+  const list = /^\/scenes(?:\/(?:active|starts))?(?:\?|$)/.test(path.slice(apiBase.length));
+  const headers = list ? accountHeaders() : sceneHeaders();
+  const response = await fetch(path, { signal, cache: "no-store", headers });
+  if (response.status === 404 && headers["X-Organization"] === selected() && selected())
+    await resumeSelection(customerToken());
+  return response;
+}
+
 export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const ready = accountReady();
   if (ready) await ready;
-  const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
+  const response =
+    import.meta.env.VITE_ORGANIZATIONS === "true" && !placeKey && selected() && customerToken()
+      ? await teamRead(path, signal)
+      : await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
   if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as T;
 }

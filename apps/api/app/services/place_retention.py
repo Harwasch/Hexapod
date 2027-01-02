@@ -8,14 +8,14 @@ mark. Only `purge` removes rows, and only after RETENTION.
 
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models.account import FOUNDER_ACCOUNT_ID, Account
+from app.models.account import FOUNDER_ACCOUNT_ID, Account, Membership
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.privacy import AccountErasure
@@ -26,6 +26,30 @@ from app.services.sign_in_erasure import Eraser
 from app.storage import ObjectStorage
 
 RETENTION = timedelta(days=7)
+
+
+def hold_team(db: Session, owner: UUID, *, hold: bool) -> None:
+    """Keep team places and visits outside personal retention during rollback.
+
+    Older workers select by deletion time alone, including for storage. Translate
+    the dates together so cancellation preserves independently trashed visits.
+    The account itself always carries the real start of the recovery window.
+    """
+    db.flush()
+    boundary = datetime(2500, 1, 1, tzinfo=UTC)
+    shift = timedelta(days=365000 if hold else -365000)
+    places = select(Scene.id).where(Scene.owner_id == owner)
+    for model, scope in (
+        (Scene, Scene.owner_id == owner),
+        (SceneScan, SceneScan.scene_id.in_(places)),
+    ):
+        date = model.deleted_at
+        db.execute(
+            update(model)
+            .where(scope, date < boundary if hold else date >= boundary)
+            .values(deleted_at=date + shift)
+            .execution_options(synchronize_session="fetch")
+        )
 
 
 def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None:
@@ -185,6 +209,39 @@ def purge(
         or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
     blocked = full_delete.retire_billing(db, cutoff, keep_owner) if write else set()
+    from app.services import account_deletion
+
+    pending_accounts = (
+        select(Account)
+        .where(
+            Account.deleted_at.is_not(None),
+            or_(
+                Account.settings["ownerDeletion"].as_boolean().is_(True),
+                select(Membership.person_id).where(Membership.account_id == Account.id).exists(),
+            ),
+        )
+        .order_by(Account.id)
+    )
+    if write:
+        pending_accounts = pending_accounts.with_for_update().execution_options(
+            populate_existing=True
+        )
+    released = []
+    for account in db.scalars(pending_accounts):
+        if account_deletion.protected(db, account):
+            blocked.add(account.id)
+        elif (
+            write
+            and account.kind == "team"
+            and account.settings.get("ownerDeletion")
+            and account.deleted_at
+            and account.deleted_at < cutoff
+            and account.id != keep_owner
+            and account.id not in blocked
+        ):
+            account_deletion.authorize_team_deletion(db, account.id)
+            hold_team(db, account.id, hold=False)
+            released.append(account.id)
     requests = select(AccountErasure.account_id).union(
         select(Account.id).where(Account.sweep_requested)
     )
@@ -266,6 +323,8 @@ def purge(
             .returning(PlaceShare.account_id, PlaceShare.id)
         ):
             audit.record(db, tenant, "link.expired", link)
+        for owner in released:
+            hold_team(db, owner, hold=True)
         counts["accounts"] = full_delete.finish_accounts(
             db,
             now,

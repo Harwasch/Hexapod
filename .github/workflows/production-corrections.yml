@@ -23,8 +23,10 @@ name: Production corrections
 # (`python -m app.scripts.photo_poses --job <id>...`) reads a build's kept files and adds rows;
 # its rollback is the same run with `undo` ticked. `delete-request`
 # (`python -m app.scripts.delete_request --request <id>`) deletes one scan request and its video:
-# no rollback. Guarded three ways:
-# * `ids` must name the epochs or sites. Never "all": a boundary drawn by hand before
+# no rollback. `sync-organizations` (`python -m app.scripts.sync_organizations`) matches every
+# sign-in with its owner before Teams is switched on, takes no ids and prints counts only. The
+# release without Teams ignores what it adds. Guarded three ways:
+# * Otherwise `ids` must name the epochs or sites. Never "all": a boundary drawn by hand before
 #   migration 0038 can look like registration's (docs/DATA_MODEL.md, sites).
 # * It is a dry run, listing before and after, unless `apply` is ticked, and `apply` needs
 #   `confirm` typed out.
@@ -51,10 +53,12 @@ on:
           - offload-previews
           - photo-poses
           - delete-request
+          - sync-organizations
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, cut-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan, fill-photos), place ids (repaint-models, cut-models, offload-previews) build ids (photo-poses) or one scan request id (delete-request), space-separated. Empty for sync-organizations
         type: string
-        required: true
+        required: false
+        default: ""
       undo:
         description: photo-poses, cut-models; remove those builds' photo positions or those places' cuts instead
         type: boolean
@@ -120,6 +124,8 @@ jobs:
             photo-poses) module=app.scripts.photo_poses; flag=--job ;;
             # One scan request and its video, for good. Refuses more than one id.
             delete-request) module=app.scripts.delete_request; flag=--request ;;
+            # Before ORGANIZATIONS goes on: the API does not start with unmatched sign-ins.
+            sync-organizations) module=app.scripts.sync_organizations; flag="" ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
           if [ "$UNDO" = "true" ] && [ "$CORRECTION" != "photo-poses" ] && [ "$CORRECTION" != "cut-models" ]; then
@@ -140,7 +146,12 @@ jobs:
             fi
             flags="${flags} ${flag} ${id}"
           done
-          if [ -z "$flags" ]; then
+          if [ "$CORRECTION" = "sync-organizations" ]; then
+            if [ -n "$flags" ]; then
+              echo "::error::sync-organizations takes no ids; nothing was run."
+              exit 1
+            fi
+          elif [ -z "$flags" ]; then
             echo "::error::name at least one id; this workflow never runs on everything."
             exit 1
           fi

@@ -276,7 +276,11 @@ def link_founder(db: Session, account_id: uuid.UUID) -> None:
     for owned in (Scene, Capture, Site):
         if db.scalar(select(owned.id).where(owned.owner_id == account_id).limit(1)):
             raise ConflictError("This sign-in already has places of its own.")
+    from app.services.account_deletion import protected
+
     account = db.get_one(Account, account_id, with_for_update=True)
+    if protected(db, account):
+        raise ConflictError("Choose a new Owner or delete the team.", code="shared_organization")
     principal, email = account.principal_id, account.email
     db.delete(account)
     db.flush()  # principal_id is unique: let go of it before the founder takes it

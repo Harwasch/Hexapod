@@ -110,8 +110,9 @@ def test_choose_owner(api: TestClient, db: Session, sent: list[str]) -> None:
 
 def test_delete_requires_proof(api: TestClient) -> None:
     sub = uuid4().hex
-    login(api, "a", subject=sub)
-    assert api.delete(V + "/me", headers=signed("a", sub)).status_code == 403
+    h = login(api, "a", subject=sub)
+    named = signed("a", sub) | {"X-Organization": profile(api, h)["homeOrganizationId"]}
+    assert api.delete(V + "/me", headers=named).status_code == 403
 
 
 @pytest.mark.parametrize("reason", ["suspended", "rollback", "scim", "leave"])

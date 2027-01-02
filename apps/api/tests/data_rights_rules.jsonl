@@ -27,8 +27,8 @@
 {"id": "R26", "rule": "support hours", "path": "app/api/v1/privacy.py", "old": "Literal[24, 72]", "new": "int", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R27", "rule": "retention options", "path": "app/api/v1/privacy.py", "old": "Literal[30, 90, 365]", "new": "int", "test": "privacy::test_grants_and_policy", "nth": 1}
 {"id": "R28", "rule": "support names", "path": "app/api/v1/privacy.py", "old": "Scene.owner_id == org.id, ", "new": "", "test": "privacy::test_grants_and_policy", "nth": 1}
-{"id": "R29", "rule": "fresh deletion", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
-{"id": "R30", "rule": "legacy fresh", "path": "app/api/v1/account.py", "old": "require_fresh_sign_in(caller)", "new": "", "test": "rights_deletion::test_freshness", "nth": 1}
+{"id": "R29", "rule": "fresh deletion", "path": "app/api/v1/account.py", "old": "return require_fresh_sign_in(caller, db)", "new": "return None", "test": "rights_deletion::test_freshness", "nth": 1}
+{"id": "R30", "rule": "legacy fresh", "path": "app/api/v1/account.py", "old": "return require_fresh_sign_in(caller, db)", "new": "return None", "test": "rights_deletion::test_freshness", "nth": 1}
 {"id": "R31", "rule": "pending only", "path": "app/api/gate.py", "old": "if pending:", "new": "if False:", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R32", "rule": "pending org", "path": "app/api/gate.py", "old": "len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id)", "new": "False", "test": "rights_deletion::test_delete_permission", "nth": 1}
 {"id": "R33", "rule": "pending cancel deadline", "path": "app/services/account_deletion.py", "old": "now >= ticket.requested_at + place_retention.RETENTION", "new": "False", "test": "rights_deletion::test_exact_deadline", "nth": 1}

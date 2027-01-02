@@ -63,6 +63,7 @@ def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
     migration = Places()
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        load("alembic/versions/0083_shared_guard.py").downgrade()
         migration.downgrade()
         keys = dict(
             place=uuid4(), scan=uuid4(), sensor=uuid4(), other=uuid4(), capture=uuid4(), job=uuid4()

@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
  * keep state, so a step the server didn't store shows up as one that never ends.
  */
 const base = process.env.E2E_SIGN_IN_URL!;
+const teams = process.env.VITE_ORGANIZATIONS === "true";
 test.use({
   viewport: { width: 390, height: 844 },
   hasTouch: true,
@@ -89,10 +90,25 @@ async function open(page: Page, start: Partial<World> = {}, key = ""): Promise<W
       case "/me/founder":
         world.founder = world.age = true;
         break;
+      case "/people/me":
+        return route.fulfill({
+          json: {
+            id: "member",
+            email: EMAIL,
+            name: "Sam",
+            homeOrganizationId: "home",
+            organization: { id: "home", kind: "personal", name: "Home", role: "owner" },
+          },
+        });
+      case "/entitlements":
+        return route.fulfill({ json: { activityLog: false, sso: false } });
       case "/me":
         if (request.method() !== "DELETE") break;
         world.deleted = true;
-        return route.fulfill({ status: 202, json: {} });
+        return route.fulfill({
+          status: 202,
+          json: { purgeAfter: new Date(Date.now() + 7 * 86400000).toISOString() },
+        });
       case "/scenes":
         return (await request.headerValue("authorization"))?.startsWith("Bearer e30.")
           ? route.fulfill({ json: world.founder ? [OFFICE] : [] })
@@ -116,7 +132,8 @@ async function fits(page: Page, name: string) {
   const faults = await page.evaluate(() => {
     const out: string[] = [];
     if (document.documentElement.scrollWidth > innerWidth) out.push("page scrolls sideways");
-    const area = ".sign-in, .account-menu, .account-sign-in, .scene-confirm";
+    const area =
+      ".sign-in, .account-menu, .account-sign-in, .scene-confirm, .tv-frame, .tv-actions";
     for (const root of document.querySelectorAll(area))
       for (const el of root.matches("button") ? [root] : root.querySelectorAll("button,input")) {
         const box = el.getBoundingClientRect();
@@ -241,6 +258,15 @@ test("a password account is verified by code, and a wrong password says so", asy
   await home(page);
 });
 
+test("signing out clears the open place list", async ({ page }) => {
+  const world = await open(page, { session: true, age: true, founder: true });
+  await expect(page.getByText("Office")).toBeVisible();
+  await button(page, "Account").tap();
+  await button(page, "Sign out").tap();
+  await expect.poll(() => world.session).toBe(false);
+  await expect(page.getByText("Office")).toHaveCount(0);
+});
+
 test("a new password account and a forgotten password both end signed in", async ({ page }) => {
   const world = await open(page, { age: true });
   await button(page, "Use password").tap();
@@ -255,6 +281,7 @@ test("a new password account and a forgotten password both end signed in", async
   await button(page, "Account").tap();
   await button(page, "Sign out").tap();
   await expect.poll(() => world.session).toBe(false);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await button(page, "Use password").tap();
   await button(page, "Forgot password").tap();
   await page.getByLabel("Email").fill(EMAIL);
@@ -273,12 +300,20 @@ test("sign out and delete account work by touch, and say when they don't", async
   await fits(page, "account");
   world.broken.set("/sign-out", 0);
   await button(page, "Sign out").tap();
-  await expect(page.getByRole("alert")).toHaveText("Couldn't connect. Try again.");
+  await expect(page.getByRole("alert")).toHaveText(
+    teams ? "Couldn’t complete" : "Couldn't connect. Try again.",
+  );
   world.broken.clear();
   await button(page, "Delete account").tap();
-  await expect(page.getByText("Delete your account and every place?")).toBeVisible();
+  await expect(
+    page.getByText(teams ? "Delete account?" : "Delete your account and every place?", {
+      exact: true,
+    }),
+  ).toBeVisible();
   await fits(page, "delete");
-  await button(page, "Delete").tap();
+  if (teams)
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete account" }).tap();
+  else await button(page, "Delete").tap();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   expect(world.deleted).toBe(true);
   expect(world.session).toBe(false);

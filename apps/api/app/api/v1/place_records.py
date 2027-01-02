@@ -1,8 +1,10 @@
 """Owner deletion and restore, phone history, upload diffs and coarse-first reads."""
 
+from collections.abc import Iterator
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -10,11 +12,12 @@ from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, S
 from app.api.scene_access import viewer
 from app.api.v1.captures import STORAGE_RESPONSES
 from app.api.v1.scenes import SnapshotReader, describe, save, scene
+from app.models.account import Account, Membership
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
 from app.services import phone_history as phone_history_service
-from app.services import place_lod, place_retention, stored_captures, usage
+from app.services import place_lod, place_retention, stored_captures, tenant_scope, usage
 from app.services.errors import NotFoundError
 from app.services.phone_device import device_hash
 
@@ -31,14 +34,72 @@ def visit(db: Session, place_id: UUID, scan_id: UUID, *, lock: bool = True) -> S
     return row
 
 
+def named_owners(request: Request, db: Session) -> set[UUID]:
+    """Additional memberships apply only to IDs offered by this installation."""
+    caller = gate.caller_of(request)
+    if not caller.person_id or "x-organization" in request.headers:
+        return set()
+    query = (
+        select(Account.id)
+        .join(Membership)
+        .where(
+            Membership.person_id == caller.person_id,
+            Account.deleted_at.is_(None),
+        )
+    )
+    if caller.signin_session is not None:
+        query = query.where(
+            func.signin_requirement(
+                Account.id, Membership.role, caller.signin_method, caller.email
+            ).is_(None)
+        )
+    return set(db.scalars(query))
+
+
+def phone_sources(
+    request: Request, db: Session, *, offered: bool
+) -> Iterator[tuple[Session, set[UUID]]]:
+    """Only the home scope lists by installation. Other scopes match offered IDs."""
+    if "tenant_scope" not in db.info:
+        yield db, named_owners(request, db)
+        return
+    yield db, set()
+    if not offered or not gate.caller_of(request).person_id or "x-organization" in request.headers:
+        return
+
+    settings = request.app.state.settings
+    with Session(db.get_bind()) as identity:
+        if settings.billing != "off":
+            identity.scalar(select(func.set_config("teloverse.billing", settings.billing, True)))
+        teams = named_owners(request, identity) - {gate.creator(request)}
+
+    for team in teams:
+        with Session(
+            db.get_bind(), info={"tenant_person": db.info["tenant_person"], "billing": settings}
+        ) as reader:
+            tenant_scope.bind(reader, team, None)
+            yield reader, {team}
+
+
 @router.post("/phone/history", dependencies=[RequireWriteOrPhoneKey])
 def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.HistoryPage:
     """This installation's visits, newest first. Retry-safe. An offered legacy id
     is claimed for this installation on its first lookup (docs/live-protocol.md)."""
     phone = request.state.api_credential == "phone"
-    found = phone_history_service.rows(
-        db, device_hash(request), value, phone=phone, owner=gate.creator(request)
-    )
+    device = device_hash(request)
+    found = []
+    offered = bool(value.scan_ids or value.capture_ids)
+    for reader, named in phone_sources(request, db, offered=offered):
+        found.extend(
+            phone_history_service.rows(
+                reader,
+                device,
+                value,
+                phone=phone,
+                owner=gate.creator(request),
+                named=named,
+            )
+        )
     return phone_history_service.page(found, value.cursor)
 
 
@@ -49,16 +110,21 @@ def phone_stored(
     """Which of these scans the phone may delete its raw files of: every byte is in
     storage now. A scan left out is not confirmed, and the phone keeps it."""
     phone = request.state.api_credential == "phone"
-    return s.StoredCaptures(
-        captures=stored_captures.confirmed(
-            db,
-            storage,
-            device_hash(request),
-            value.capture_ids,
-            phone=phone,
-            owner=gate.creator(request),
+    device = device_hash(request)
+    captures = []
+    for reader, named in phone_sources(request, db, offered=bool(device and value.capture_ids)):
+        captures.extend(
+            stored_captures.confirmed(
+                reader,
+                storage,
+                device,
+                value.capture_ids,
+                phone=phone,
+                owner=gate.creator(request),
+                named=named,
+            )
         )
-    )
+    return s.StoredCaptures(captures=captures)
 
 
 @router.delete("/{place_id}", dependencies=operator, status_code=204)

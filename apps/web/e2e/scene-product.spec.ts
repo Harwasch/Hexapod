@@ -73,8 +73,10 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
           expectedMisses.set(url.href, 409);
         }
         if (url.pathname === "/api/v1/scenes/" + scene + "/agent/options") {
-          expect(response.status()).toBe(401);
-          expectedMisses.set(url.href, 401);
+          // The Teams configuration saves a key in the browser, and that key is not an owner.
+          const refused = process.env.VITE_ORGANIZATIONS === "true" ? 403 : 401;
+          expect(response.status()).toBe(refused);
+          expectedMisses.set(url.href, refused);
         }
         if (url.pathname === cameraOffer) {
           expect(response.status()).toBe(404);

@@ -1120,6 +1120,9 @@ dialog {
   font-size: 12px;
   cursor: default;
 }
+#found .from a {
+  margin-right: 6px;
+}
 .lines label {
   display: grid;
   align-content: center;

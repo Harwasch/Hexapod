@@ -34,6 +34,7 @@ def test_tenant_upgrade(engine: Engine) -> None:
         str(Path(app.__file__).resolve().parents[1] / "alembic/versions/0077_organizations.py")
     )
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        load("alembic/versions/0083_shared_guard.py").downgrade()
         load("alembic/versions/0081_staff.py").downgrade()
         rights = load(
             str(Path(app.__file__).resolve().parents[1] / "alembic/versions/0079_data_rights.py")
