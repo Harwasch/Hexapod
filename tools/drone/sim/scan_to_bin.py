@@ -11,6 +11,7 @@ import io
 import json
 import struct
 import sys
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -20,7 +21,7 @@ GREY = 0x8A8A86
 
 
 def main(source: str, target: str) -> None:
-    raw = open(source, "rb").read()
+    raw = Path(source).read_bytes()
     head = struct.unpack_from("<I", raw, 12)[0]
     doc = json.loads(raw[20 : 20 + head])
     body = raw[28 + head :]
@@ -54,7 +55,9 @@ def main(source: str, target: str) -> None:
     photos: dict[int, np.ndarray] = {}
 
     def colours(part: dict, faces: np.ndarray) -> np.ndarray:
-        entry = doc.get("materials", [{}])[part.get("material", 0)].get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        entry = (
+            doc.get("materials", [{}])[part.get("material", 0)].get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        )
         if not entry or "TEXCOORD_0" not in part["attributes"]:
             return np.full(faces.shape, GREY, np.uint32)
         texture = doc["textures"][entry["index"]]
@@ -62,7 +65,9 @@ def main(source: str, target: str) -> None:
         if k not in photos:
             v = doc["bufferViews"][doc["images"][k]["bufferView"]]
             at = v.get("byteOffset", 0)
-            photos[k] = np.asarray(Image.open(io.BytesIO(body[at : at + v["byteLength"]])).convert("RGB")).astype(np.uint32)
+            photos[k] = np.asarray(Image.open(io.BytesIO(body[at : at + v["byteLength"]])).convert("RGB")).astype(
+                np.uint32
+            )
         photo = photos[k]
         move = entry.get("extensions", {}).get("KHR_texture_transform", {})
         uv = values(part["attributes"]["TEXCOORD_0"]) * move.get("scale", [1, 1]) + move.get("offset", [0, 0])
