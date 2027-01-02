@@ -20,13 +20,22 @@ CHECK = (
 BASE = Path.home() / ".cache/drone-scan/out/real/e24edbfc2-b0046a143"
 
 
-def recorded(name):
+def recorded(name, root):
     import tum
 
     assert name in DEV + CHECK
     rec = tum.Recording(name, controls=True)
     with (BASE / f"{name}-joint.csv").open() as f:
         rows = list(csv.DictReader(f))
+    if name in CHECK:
+        # Reuse this single decode for all predeclared interventions.
+        from swaps import trial
+
+        rows = trial((root, name), rec)
+        with (root / f"swaps-{name}.csv").open("x") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
     t = rec.times[rec.sample]
     assert np.allclose(t, [float(row["t"]) for row in rows], rtol=0, atol=1e-6)
     cover = np.array([float(row["covered"]) >= 0.2 for row in rows])
@@ -46,30 +55,57 @@ def recorded(name):
     )
 
 
+def channels(keys, k):
+    from swaps import rgb
+
+    # Split the scan BEFORE optical flow, including the other endpoint
+    # of each triangulation. Preserve timestamps for the same drift proxy.
+    def stripped(i, key, proof):
+        key = bytearray(key[: 64 + 640 * 480])
+        img = np.frombuffer(key, np.uint8, 640 * 480, 64).reshape(480, 640)
+        if i % 2:
+            if not proof:
+                img[:] = 128
+        else:
+            col = np.arange(640)
+            img[:, ((col < 96) | (col >= 544)) != proof] = 128
+        return key
+
+    yield "depth", keys, keys, 0.02
+    a, b = [
+        rgb([stripped(i, key, proof) for i, key in enumerate(keys)], k[1])
+        for proof in [False, True]
+    ]
+    yield "rgb", a, b, 0.08
+
+
 def collect(task):
+    from swaps import rgb
+
     name, root = task
     cv2.setNumThreads(1)
     dest = root / f"{name}.npz"
     if dest.exists():
         raise FileExistsError(dest)
     sim = isinstance(name, int)
-    keys, images, k, data = attacks.flight(name) if sim else recorded(name)
-    if not sim:
-        data["full"] = evidence.proposals(root / "proposal", keys, images, k, True)
-    data["split"] = p = evidence.proposals(root / "proposal", keys, images, k)
-    select = np.ones(len(images), bool) if sim else np.isfinite(p[:, 0])
-    w = np.full((len(images), 12), np.nan)
-    if select.any():
-        w[select] = evidence.measure(keys, images[select], k)
-    data["witness"] = w
+    keys, images, k, data = attacks.flight(name) if sim else recorded(name, root)
+    for tag, proposal, verify, sigma in channels(keys, k):
+        if not sim:
+            full = keys if tag == "depth" else rgb(keys, k[1])
+            data[tag + "full"] = evidence.proposals(
+                root / "proposal", full, images, k, True, sigma
+            )
+        data[tag + "split"] = p = evidence.proposals(
+            root / "proposal", proposal, images, k, sigma=sigma
+        )
+        select = np.ones(len(images), bool) if sim else np.isfinite(p[:, 0])
+        w = np.full((len(images), 12), np.nan)
+        if select.any():
+            w[select] = evidence.measure(verify, images[select], k, sigma)
+        data[tag + "witness"] = w
     with dest.open("xb") as f:
         np.savez(f, **data)
-    return (
-        name,
-        len(p),
-        int(np.isfinite(p[:, 0]).sum()),
-        int(np.isfinite(w[:, 0]).sum()),
-    )
+    return name, len(images)
 
 
 if __name__ == "__main__":

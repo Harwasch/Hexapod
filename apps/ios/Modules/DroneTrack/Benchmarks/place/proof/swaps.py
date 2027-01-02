@@ -121,10 +121,11 @@ def replay(root, rec, keys, sigma):
     }
 
 
-def trial(args):
+def trial(args, rec=None):
     root, name = args
     cv2.setNumThreads(1)
-    rec = tum.Recording(name, controls=True)
+    if rec is None:
+        rec = tum.Recording(name, controls=True)
     pos, rot, ok = [v[rec.sample] for v in rec.pose]
     truth = np.c_[pos, rot.as_quat()]
     with (BASE / f"{name}-joint.csv").open() as f:

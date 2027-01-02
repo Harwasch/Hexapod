@@ -177,3 +177,41 @@ class Tests(unittest.TestCase):
                 components(v["common"][0])[2] > 0, components(v["depth"][0])[2] > 0
             )
         )
+
+    def test_no_skipped_picture(self):
+        self.w[5, :] = np.nan
+        self.assertNotIn(6, self.accepted()["3-1-1.5"])
+
+    def test_subthreshold_tile(self):
+        from report import outcomes
+
+        self.p[0, 0] += 0.16
+        n = len(self.t)
+        result = outcomes(
+            self.p,
+            self.w[:, :7],
+            np.ones(n, bool),
+            np.zeros(n),
+            np.ones(n),
+            np.ones(n),
+            0.16,
+        )
+        self.assertTrue(result[2][0])
+        self.assertFalse(result[4][0])
+
+    def test_scan_partition_before_flow(self):
+        from unittest.mock import patch
+
+        import collect
+
+        key = bytes(64) + bytes([1]) * (640 * 480) + bytes(640 * 480 * 4)
+        with patch("swaps.rgb", side_effect=lambda keys, lens: keys):
+            _, a, b, _ = list(collect.channels([key] * 2, (None, None)))[1]
+        for v, w in zip(a, b, strict=True):
+            self.assertEqual(len(v), 64 + 640 * 480)
+            self.assertTrue(
+                np.all(
+                    (np.frombuffer(v, np.uint8)[64:] == 1)
+                    ^ (np.frombuffer(w, np.uint8)[64:] == 1)
+                )
+            )

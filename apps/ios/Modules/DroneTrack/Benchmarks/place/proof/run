@@ -21,10 +21,11 @@ case "$1" in
     "$PY" -B "$P/diagnose.py" "$A" > "$A/why"
   ' ;;
   rotation) exec "$D/bin/compile" timeout 450 bash "$P/rotation" "$A" "$PYTHONPATH" ;;
-  dev) exec "$D/bin/compile" timeout 650 bash -euc '
+  dev) exec "$D/bin/compile" timeout 1100 bash -euc '
     clang++ -std=c++17 -O3 -I"$C" -I"$C/include" "$P/../Propose.cpp" -o "$A/proposal"
     (cd "$P"; "$PY" -B -m unittest test_proof.py)
     "$PY" -B "$P/collect.py" "$A" dev
+    "$PY" -B "$P/collect.py" "$A" 0 78
     "$PY" -B "$P/report.py" "$A" dev
   ' ;;
   check) exec "$D/bin/compile" timeout 1100 bash -euc '

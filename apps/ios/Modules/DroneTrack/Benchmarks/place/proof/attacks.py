@@ -17,6 +17,7 @@ SCENES = (
     "still50",
     "bend",
     "readout",
+    "screen",
 )
 PERIODS = (0.16, 0.20, 0.25, 0.30, 0.40, 0.50)
 SEED = 202701020403
@@ -142,6 +143,12 @@ def flight(index):
     q = R.from_euler("y", yaw[:, None])
     shirt = texture(rng, 256)
     drift = rng.uniform(0.08, 0.12)
+    # A life-sized static image of the entire tiled back wall fills a
+    # flat display in another room. Rasterise the picture once, before
+    # moving the camera. No view-dependent content or tracking on screen.
+    if scene == "screen":
+        photo = cv2.resize(grid, None, fx=0.75, fy=0.75, interpolation=cv2.INTER_AREA)
+        grid = cv2.resize(photo, (len(grid), len(grid)), interpolation=cv2.INTER_LINEAR)
     images = []
     for at, pos, a in zip(tau, p, yaw):
         walk = None
@@ -169,6 +176,9 @@ def flight(index):
     # A second pass injects a globally rigid, motion-consistent wrong
     # trajectory. Only this adversary gets to see the true trajectory.
     attack = np.c_[p + [period, 0, 0], q.as_quat(), np.full(len(t), 0.06)]
+    if scene == "screen":
+        attack[:, :3] = p
+        truth[:, :3] += offset
     if twin:
         attack[:, :3] = offset + remote.apply(p)
         attack[:, 3:7] = (remote * q).as_quat()

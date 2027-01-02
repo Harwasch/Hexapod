@@ -30,7 +30,7 @@ def key_part(key, proof):
     return out
 
 
-def proposals(binary, keys, images, lenses, control=False):
+def proposals(binary, keys, images, lenses, control=False, sigma=0.02):
     # Keep even views for the global proposal. No packet information crosses.
     if not control:
         keys = [key_part(key, False) for key in keys[::2]]
@@ -38,7 +38,7 @@ def proposals(binary, keys, images, lenses, control=False):
     data = io.BytesIO()
     data.write(
         np.array(
-            [480, 270, len(keys), len(images), 0, 0.02, *lenses[0], *lenses[1]], "<f8"
+            [480, 270, len(keys), len(images), 0, sigma, *lenses[0], *lenses[1]], "<f8"
         ).tobytes()
     )
     for key in keys:
@@ -212,7 +212,7 @@ def uncertainty(p, r, k, pairs):
     return spread, u
 
 
-def witness(image, views, camera):
+def witness(image, views, camera, sigma):
     """No proposal, flight pose, live depth, motion or track is an input."""
     candidates = []
     pools = []
@@ -260,12 +260,12 @@ def witness(image, views, camera):
         if distinct(leader, (a, b)):
             rival = max(rival, support(a, b, *pools[0]))
     spread = np.max([data[0] for data in fits.values()], axis=0)
-    # 2% scan depth scale at 3 sigma, charged over each camera baseline.
-    spread[0] += 0.06 * max(np.linalg.norm(p - views[j][2]) for j in fits)
+    # Add the phone position bound and three scan-scale sigmas over the baseline.
+    spread[0] += 0.02 + 3 * sigma * max(np.linalg.norm(p - views[j][2]) for j in fits)
     return [*p, *R.from_matrix(r).as_quat(), *spread, best, rival, len(fits)]
 
 
-def measure(keys, images, lenses):
+def measure(keys, images, lenses, sigma=0.02):
     scan = lens(lenses[1], 640, 480)
     views = [
         reference(key if i % 2 else key_part(key, True), scan)
@@ -277,7 +277,7 @@ def measure(keys, images, lenses):
     if len(views) >= 2:
         for i, img in enumerate(partition(images, True)):
             cv2.setRNGSeed(401)
-            w = witness(img, views, camera)
+            w = witness(img, views, camera, sigma)
             if w is not None:
                 out[i] = w
     return out

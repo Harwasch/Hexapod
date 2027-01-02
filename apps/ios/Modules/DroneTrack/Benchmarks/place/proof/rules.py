@@ -72,6 +72,12 @@ def edges(t, proposal, m):
     # The minimum baseline is AFTER uncertainty. A moving distraction in
     # front of a stationary camera cannot supply this displacement.
     baseline = np.linalg.norm(dp, axis=1) - eps
+    # Consecutive exposures, even between the longer-baseline anchors,
+    # must agree with the packets. A stale/missing tick breaks the chain.
+    adj = np.zeros(len(t), bool)
+    adj[i[ok & (i == j + 1) & (t[i] - t[j] <= 0.15)]] = True
+    broken = np.cumsum(~adj)
+    ok &= broken[i] == broken[j]
     for time, metres in BASELINES:
         use = ok & (baseline >= metres) & (t[i] - t[j] >= time)
         graph = [set() for _ in t]
@@ -87,7 +93,9 @@ def agreement(t, graph, eligible, n):
     for i in np.flatnonzero(eligible):
         prev = sorted((j for j in graph[i] if eligible[j]), reverse=True)
         for indices in combinations(prev, n - 1):
-            if all(b in graph[a] for a, b in combinations(indices, 2)):
+            if eligible[indices[-1] : i + 1].all() and all(
+                b in graph[a] for a, b in combinations(indices, 2)
+            ):
                 dt = t[i] - t[indices[-1]]
                 span[i] = np.fmin(span[i], dt)
     return span
